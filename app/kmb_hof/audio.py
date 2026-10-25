@@ -1,0 +1,280 @@
+"""Audio assembly for OMSI HOF generation.
+
+Resolves workbook audio filenames against audio root, validates FFmpeg availability,
+assembles three-language WAV files with precise timing matching legacy try.py behavior.
+"""
+
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydub import AudioSegment
+
+
+class AudioError(Exception):
+    """Base exception for audio operations."""
+
+
+class AudioValidationError(AudioError):
+    """Raised when audio validation fails."""
+
+
+class AudioAssemblyError(AudioError):
+    """Raised when audio assembly fails."""
+
+
+@dataclass(frozen=True)
+class AudioAssemblyResult:
+    """Result of audio assembly operation."""
+    
+    output_path: Path
+    status: Literal["complete", "partial"]
+    cantonese_duration_sec: float
+    english_duration_sec: float
+    mandarin_duration_sec: float
+    missing_files: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+def _check_ffmpeg_available() -> bool:
+    """Check if FFmpeg is available on PATH."""
+    return shutil.which("ffmpeg") is not None
+
+
+def _normalize_english_filename(text: str) -> str:
+    """Normalize English text into safe filename stem.
+    
+    Converts non-alphanumeric to spaces, collapses whitespace, strips edges.
+    Rejects empty, unsafe, or reserved names.
+    
+    Args:
+        text: English stop name
+        
+    Returns:
+        Normalized filename stem
+        
+    Raises:
+        AudioValidationError: If result is empty, unsafe, or reserved
+    """
+    if not text or not text.strip():
+        raise AudioValidationError("Empty English text cannot be normalized")
+    
+    # Check for path traversal BEFORE normalization
+    if ".." in text:
+        raise AudioValidationError(f"Unsafe filename: '{text}'")
+    
+    # Convert non-alphanumeric (except spaces) to spaces
+    normalized = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
+    
+    # Collapse multiple spaces to single space
+    normalized = re.sub(r'\s+', ' ', normalized)
+    
+    # Strip leading/trailing whitespace
+    normalized = normalized.strip()
+    
+    if not normalized:
+        raise AudioValidationError(f"Normalized English text is empty: '{text}'")
+    
+    # Check for reserved names (Windows)
+    reserved_names = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    }
+    
+    if normalized.upper() in reserved_names:
+        raise AudioValidationError(f"Reserved filename: '{normalized}'")
+    
+    return normalized
+
+
+def _resolve_audio_filename(
+    filename: str,
+    audio_root: Path,
+) -> Path | None:
+    """Resolve non-empty relative filename beneath audio root.
+    
+    Args:
+        filename: Relative audio filename from workbook
+        audio_root: Audio root directory
+        
+    Returns:
+        Resolved absolute path, or None if filename empty/whitespace
+        
+    Raises:
+        AudioValidationError: If filename is absolute, URL, or escapes root
+    """
+    if not filename or not filename.strip():
+        return None
+    
+    filename = filename.strip()
+    
+    # Reject absolute paths
+    if os.path.isabs(filename):
+        raise AudioValidationError(f"Absolute path not allowed: '{filename}'")
+    
+    # Reject URLs
+    if filename.startswith(("http://", "https://", "ftp://", "file://")):
+        raise AudioValidationError(f"URL not allowed: '{filename}'")
+    
+    # Resolve relative to audio root
+    try:
+        resolved = (audio_root / filename).resolve()
+    except (ValueError, OSError) as exc:
+        raise AudioValidationError(f"Invalid path: '{filename}': {exc}") from exc
+    
+    # Ensure resolved path is beneath audio root
+    try:
+        resolved.relative_to(audio_root.resolve())
+    except ValueError:
+        raise AudioValidationError(
+            f"Path escapes audio root: '{filename}' resolves to '{resolved}'"
+        )
+    
+    return resolved
+
+
+def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
+    """Load audio file or return silence marker.
+    
+    Args:
+        path: Resolved audio file path, or None for missing
+        
+    Returns:
+        Tuple of (AudioSegment or None, duration_seconds)
+        None segment means file missing/unreadable
+    """
+    if path is None:
+        return None, 0.0
+    
+    if not path.exists():
+        return None, 0.0
+    
+    try:
+        segment = AudioSegment.from_file(str(path))
+        duration_sec = len(segment) / 1000.0
+        return segment, duration_sec
+    except Exception:
+        # Corrupt or unreadable
+        return None, 0.0
+
+
+def assemble_audio(
+    cantonese_file: str,
+    english_file: str,
+    mandarin_file: str,
+    audio_root: Path,
+    output_dir: Path,
+    english_stem: str,
+) -> AudioAssemblyResult:
+    """Assemble three-language audio file with legacy timing.
+    
+    Matches try.py timing behavior:
+    - 1000ms leading silence
+    - Cantonese clip + 4ms + inter-language silence (round Cantonese up to next second + 2000ms)
+    - English clip + 4ms + inter-language silence (round English up to next second + 2000ms)
+    - Mandarin clip + 4ms
+    
+    Inserts silence for missing language clips, marks result partial.
+    
+    Args:
+        cantonese_file: Cantonese audio filename from workbook
+        english_file: English audio filename from workbook
+        mandarin_file: Mandarin audio filename from workbook
+        audio_root: Audio root directory
+        output_dir: Output directory for WAV
+        english_stem: Normalized English filename stem
+        
+    Returns:
+        AudioAssemblyResult with output path and metadata
+        
+    Raises:
+        AudioValidationError: If FFmpeg unavailable or validation fails
+        AudioAssemblyError: If assembly fails
+    """
+    if not _check_ffmpeg_available():
+        raise AudioValidationError("FFmpeg not found on PATH")
+    
+    # Validate and normalize stem
+    normalized_stem = _normalize_english_filename(english_stem)
+    
+    # Resolve filenames
+    canton_path = _resolve_audio_filename(cantonese_file, audio_root)
+    english_path = _resolve_audio_filename(english_file, audio_root)
+    mandarin_path = _resolve_audio_filename(mandarin_file, audio_root)
+    
+    # Load segments
+    canton_seg, canton_dur = _load_audio_segment(canton_path)
+    english_seg, english_dur = _load_audio_segment(english_path)
+    mandarin_seg, mandarin_dur = _load_audio_segment(mandarin_path)
+    
+    # Track missing files
+    missing_files = []
+    if canton_path and canton_seg is None:
+        missing_files.append(cantonese_file)
+    if english_path and english_seg is None:
+        missing_files.append(english_file)
+    if mandarin_path and mandarin_seg is None:
+        missing_files.append(mandarin_file)
+    
+    # Replace None segments with silence (preserve timing slots)
+    if canton_seg is None:
+        canton_seg = AudioSegment.silent(duration=0)
+        canton_dur = 0.0
+    if english_seg is None:
+        english_seg = AudioSegment.silent(duration=0)
+        english_dur = 0.0
+    if mandarin_seg is None:
+        mandarin_seg = AudioSegment.silent(duration=0)
+        mandarin_dur = 0.0
+    
+    # Calculate inter-language silences (match try.py lines 160-163)
+    # Formula: ((duration_ms) // 1000 * 1000) - duration_ms + 2000
+    # This rounds DOWN to previous second boundary, adds remaining to next + 2000ms
+    canton_silence_ms = ((canton_dur * 1000) // 1000) * 1000 - (canton_dur * 1000) + 2000
+    english_silence_ms = ((english_dur * 1000) // 1000) * 1000 - (english_dur * 1000) + 2000
+    
+    # Create silence segments
+    leading_silence = AudioSegment.silent(duration=1000)  # 1000ms lead
+    canton_inter_silence = AudioSegment.silent(duration=int(canton_silence_ms))
+    english_inter_silence = AudioSegment.silent(duration=int(english_silence_ms))
+    
+    # Assemble: leading + canton + 4ms + silence + english + 4ms + silence + mandarin + 4ms
+    # Note: AudioSegment + int adds milliseconds
+    try:
+        combined = (
+            leading_silence
+            + canton_seg + 4
+            + canton_inter_silence
+            + english_seg + 4
+            + english_inter_silence
+            + mandarin_seg + 4
+        )
+    except Exception as exc:
+        raise AudioAssemblyError(f"Failed to combine audio segments: {exc}") from exc
+    
+    # Export WAV
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{normalized_stem}.wav"
+    
+    try:
+        combined.export(str(output_path), format="wav")
+    except Exception as exc:
+        raise AudioAssemblyError(f"Failed to export WAV: {exc}") from exc
+    
+    # Determine status
+    status: Literal["complete", "partial"] = "complete"
+    if missing_files:
+        status = "partial"
+    
+    return AudioAssemblyResult(
+        output_path=output_path,
+        status=status,
+        cantonese_duration_sec=canton_dur,
+        english_duration_sec=english_dur,
+        mandarin_duration_sec=mandarin_dur,
+        missing_files=tuple(missing_files),
+    )
