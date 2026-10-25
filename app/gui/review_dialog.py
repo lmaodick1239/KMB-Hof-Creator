@@ -5,7 +5,7 @@ from typing import Mapping
 
 from PySide6.QtCore import Qt
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem
 
 from ..kmb_hof.hof_builder import UnresolvedField
 
@@ -15,39 +15,56 @@ class UnresolvedReviewDialog(QDialog):
     
     Shows a table of fields that require manual input with their context and reason.
     User can provide values which are returned but not saved persistently.
+    
+    Loads ReviewUnresolved.ui and uses the loaded dialog directly.
     """
     
     def __init__(self, unresolved_fields: tuple[UnresolvedField, ...], parent=None):
-        super().__init__(parent)
-        
+        # Don't call super().__init__ yet - we'll use the loaded dialog
         self.unresolved_fields = unresolved_fields
-        self._load_ui()
+        self._dialog = self._load_ui(parent)
         self._populate_table()
     
-    def _load_ui(self):
-        """Load UI from ReviewUnresolved.ui file."""
+    def _load_ui(self, parent) -> QDialog:
+        """Load UI from ReviewUnresolved.ui file and return the dialog."""
         ui_file = Path(__file__).parent.parent.parent / "ReviewUnresolved.ui"
         
         loader = QUiLoader()
-        loader.registerCustomWidget(QDialog)
         
-        # Load UI
-        widget = loader.load(str(ui_file), self)
+        # Load UI - returns a fully formed QDialog with layout from Designer
+        dialog: QDialog = loader.load(str(ui_file), parent)
         
-        # Get widgets
-        self.tableWidget_fields: QTableWidget = widget.findChild(QTableWidget, "tableWidget_fields")
-        self.buttonBox: QDialogButtonBox = widget.findChild(QDialogButtonBox, "buttonBox")
+        # Get widgets from the loaded dialog  
+        self.tableWidget_fields: QTableWidget = dialog.findChild(QTableWidget, "tableWidget_fields")
+        self.buttonBox: QDialogButtonBox = dialog.findChild(QDialogButtonBox, "buttonBox")
         
-        # Set layout from loaded widget
-        if widget.layout():
-            self.setLayout(widget.layout())
-        
-        # Set window properties
-        self.setWindowTitle("Review Unresolved HOF Fields")
-        self.resize(800, 400)
+        return dialog
+    
+    def exec(self) -> int:
+        """Execute the dialog modally."""
+        return self._dialog.exec()
+    
+    def accept(self):
+        """Accept the dialog."""
+        self._dialog.accept()
+    
+    def reject(self):
+        """Reject the dialog."""
+        self._dialog.reject()
+    
+    def close(self):
+        """Close the dialog."""
+        return self._dialog.close()
+    
+    def windowTitle(self) -> str:
+        """Get window title."""
+        return self._dialog.windowTitle()
     
     def _populate_table(self):
         """Populate table with unresolved fields."""
+        if not self.tableWidget_fields:
+            return
+            
         self.tableWidget_fields.setRowCount(len(self.unresolved_fields))
         
         for row, field in enumerate(self.unresolved_fields):
@@ -80,6 +97,9 @@ class UnresolvedReviewDialog(QDialog):
         Returns a mapping of field_name to user-provided value.
         Only includes fields where user provided a non-empty value.
         """
+        if not self.tableWidget_fields:
+            return {}
+            
         values = {}
         
         for row in range(self.tableWidget_fields.rowCount()):

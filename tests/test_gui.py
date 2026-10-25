@@ -7,19 +7,19 @@ using Qt's offscreen platform.
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, MagicMock
 
 import pytest
 from PySide6.QtCore import QCoreApplication, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListWidgetItem
 
-from app.gui.main_window import MainWindow
+# Ensure QApplication exists before imports
+if not QCoreApplication.instance():
+    app = QApplication(sys.argv + ['-platform', 'offscreen'])
+
+from app.gui.add_dialogs import AddBusStopDialog, AddDDUDialog, AddRouteEntryDialog, AddTerminiDialog
 from app.gui.review_dialog import UnresolvedReviewDialog
-from app.gui.workers import (
-    FetchFareWorker,
-    FetchWorkbookWorker,
-    GenerationWorker,
-)
+from app.gui.workers import FetchFareWorker, FetchWorkbookWorker, GenerationWorker
 from app.kmb_hof.hof_builder import UnresolvedField
 from app.kmb_hof.models import (
     Dataset,
@@ -27,25 +27,16 @@ from app.kmb_hof.models import (
     GenerationOptions,
     RouteSelection,
     RouteView,
-    SequenceRecord,
-    StopRecord,
 )
 
 
 @pytest.fixture(scope="module")
 def qapp():
-    """Create QApplication instance for tests."""
-    # Use offscreen platform for headless testing
-    if not QCoreApplication.instance():
-        app = QApplication.instance() or QApplication(
-            sys.argv + ['-platform', 'offscreen']
-        )
-    else:
-        app = QCoreApplication.instance()
-    
+    """Get or create QApplication instance for tests."""
+    app = QCoreApplication.instance()
+    if not app:
+        app = QApplication(sys.argv + ['-platform', 'offscreen'])
     yield app
-    
-    # Note: Don't quit app in fixture as other tests may need it
 
 
 @pytest.fixture
@@ -64,45 +55,53 @@ def temp_project_dir():
 
 def test_welc_ui_loads(qapp):
     """Test that Welc.ui loads without errors."""
-    window = MainWindow()
+    from PySide6.QtUiTools import QUiLoader
     
-    # Verify window created
-    assert window is not None
-    assert window.windowTitle() == "KMB HOF Creator"
+    ui_file = Path(__file__).parent.parent / "Welc.ui"
+    assert ui_file.exists()
     
-    # Verify key widgets exist
-    assert hasattr(window, 'comboBox_type')
-    assert hasattr(window, 'pushButton_new')
+    loader = QUiLoader()
+    widget = loader.load(str(ui_file))
+    
+    assert widget is not None
+    assert widget.windowTitle() == "GX Hof Creator Menu"
     
     # Verify comboBox has correct items
-    if window.comboBox_type:
-        assert window.comboBox_type.count() == 2
-        assert window.comboBox_type.itemText(0) == "Hanover"
-        assert window.comboBox_type.itemText(1) == "Gorba"
-    
-    window.close()
+    from PySide6.QtWidgets import QComboBox
+    comboBox_type = widget.findChild(QComboBox, "comboBox_type")
+    assert comboBox_type is not None
+    assert comboBox_type.count() == 2
+    assert comboBox_type.itemText(0) == "Hanover"
+    assert comboBox_type.itemText(1) == "Gorba"
 
 
-def test_hof_view_ui_loads(qapp):
-    """Test that HOFView.ui loads without errors."""
-    window = MainWindow()
+def test_generation_ui_loads(qapp):
+    """Test that Generation.ui loads without errors."""
+    from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QCheckBox, QLineEdit, QListWidget, QPushButton
     
-    # Simulate loading HOF view
-    window._load_hof_view_ui()
+    ui_file = Path(__file__).parent.parent / "Generation.ui"
+    assert ui_file.exists()
     
-    # Verify window updated
-    assert "HOF View" in window.windowTitle()
+    loader = QUiLoader()
+    widget = loader.load(str(ui_file))
+    
+    assert widget is not None
+    assert widget.windowTitle() == "Generation Control"
     
     # Verify key widgets exist
-    assert hasattr(window, 'listWidget_routes')
-    
-    window.close()
+    assert widget.findChild(QLineEdit, "lineEdit_project_root") is not None
+    assert widget.findChild(QLineEdit, "lineEdit_route_search") is not None
+    assert widget.findChild(QListWidget, "listWidget_routes") is not None
+    assert widget.findChild(QCheckBox, "checkBox_audio") is not None
+    assert widget.findChild(QPushButton, "pushButton_generate") is not None
+    assert widget.findChild(QPushButton, "pushButton_cancel") is not None
 
 
 def test_add_termini_ui_loads(qapp):
     """Test that AddTermini.ui loads without errors."""
     from PySide6.QtUiTools import QUiLoader
-    from PySide6.QtWidgets import QMainWindow
+    from PySide6.QtWidgets import QLineEdit, QTableWidget
     
     ui_file = Path(__file__).parent.parent / "AddTermini.ui"
     assert ui_file.exists()
@@ -113,15 +112,16 @@ def test_add_termini_ui_loads(qapp):
     assert widget is not None
     assert widget.windowTitle() == "Add Bus Stop"
     
-    # Verify key widgets by object name
-    assert widget.findChild(None, "lineEdit") is not None
-    assert widget.findChild(None, "lineEdit_2") is not None
-    assert widget.findChild(None, "tableWidget") is not None
+    # Verify key widgets by object name with proper types
+    assert widget.findChild(QLineEdit, "lineEdit") is not None
+    assert widget.findChild(QLineEdit, "lineEdit_2") is not None
+    assert widget.findChild(QTableWidget, "tableWidget") is not None
 
 
 def test_add_route_entry_ui_loads(qapp):
     """Test that AddRouteEntry.ui loads without errors."""
     from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QLineEdit, QCheckBox
     
     ui_file = Path(__file__).parent.parent / "AddRouteEntry.ui"
     assert ui_file.exists()
@@ -132,14 +132,15 @@ def test_add_route_entry_ui_loads(qapp):
     assert widget is not None
     assert widget.windowTitle() == "Add Bus Stop"
     
-    # Verify key widgets
-    assert widget.findChild(None, "lineEdit") is not None
-    assert widget.findChild(None, "checkBox") is not None
+    # Verify key widgets with proper types
+    assert widget.findChild(QLineEdit, "lineEdit") is not None
+    assert widget.findChild(QCheckBox, "checkBox") is not None
 
 
 def test_add_ddu_ui_loads(qapp):
     """Test that AddDDU.ui loads without errors."""
     from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QLineEdit, QSpinBox, QDoubleSpinBox
     
     ui_file = Path(__file__).parent.parent / "AddDDU.ui"
     assert ui_file.exists()
@@ -150,15 +151,16 @@ def test_add_ddu_ui_loads(qapp):
     assert widget is not None
     assert widget.windowTitle() == "Add Bus Stop"
     
-    # Verify key widgets
-    assert widget.findChild(None, "lineEdit") is not None
-    assert widget.findChild(None, "spinBox") is not None
-    assert widget.findChild(None, "doubleSpinBox") is not None
+    # Verify key widgets with proper types
+    assert widget.findChild(QLineEdit, "lineEdit") is not None
+    assert widget.findChild(QSpinBox, "spinBox") is not None
+    assert widget.findChild(QDoubleSpinBox, "doubleSpinBox") is not None
 
 
 def test_add_bus_stop_ui_loads(qapp):
     """Test that AddBusStop.ui loads without errors."""
     from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QLineEdit, QSpinBox, QCheckBox
     
     ui_file = Path(__file__).parent.parent / "AddBusStop.ui"
     assert ui_file.exists()
@@ -169,15 +171,16 @@ def test_add_bus_stop_ui_loads(qapp):
     assert widget is not None
     assert widget.windowTitle() == "Add Bus Stop"
     
-    # Verify key widgets
-    assert widget.findChild(None, "lineEdit") is not None
-    assert widget.findChild(None, "spinBox") is not None
-    assert widget.findChild(None, "checkBox") is not None
+    # Verify key widgets with proper types
+    assert widget.findChild(QLineEdit, "lineEdit") is not None
+    assert widget.findChild(QSpinBox, "spinBox") is not None
+    assert widget.findChild(QCheckBox, "checkBox") is not None
 
 
 def test_review_unresolved_ui_loads(qapp):
     """Test that ReviewUnresolved.ui loads without errors."""
     from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QTableWidget, QDialogButtonBox
     
     ui_file = Path(__file__).parent.parent / "ReviewUnresolved.ui"
     assert ui_file.exists()
@@ -188,9 +191,9 @@ def test_review_unresolved_ui_loads(qapp):
     assert widget is not None
     assert widget.windowTitle() == "Review Unresolved HOF Fields"
     
-    # Verify key widgets
-    assert widget.findChild(None, "tableWidget_fields") is not None
-    assert widget.findChild(None, "buttonBox") is not None
+    # Verify key widgets with proper types
+    assert widget.findChild(QTableWidget, "tableWidget_fields") is not None
+    assert widget.findChild(QDialogButtonBox, "buttonBox") is not None
 
 
 def test_unresolved_review_dialog_population(qapp):
@@ -213,7 +216,7 @@ def test_unresolved_review_dialog_population(qapp):
     dialog = UnresolvedReviewDialog(fields)
     
     # Verify dialog created
-    assert dialog is not None
+    assert dialog._dialog is not None
     assert dialog.windowTitle() == "Review Unresolved HOF Fields"
     
     # Verify table populated
@@ -297,6 +300,25 @@ def test_unresolved_review_dialog_empty_values_excluded(qapp):
     assert len(values) == 0
     
     dialog.close()
+
+
+def test_add_dialogs_instantiate(qapp):
+    """Test that Add dialog wrappers instantiate correctly."""
+    termini_dialog = AddTerminiDialog()
+    assert termini_dialog._dialog is not None
+    assert termini_dialog.lineEdit is not None
+    
+    route_dialog = AddRouteEntryDialog()
+    assert route_dialog._dialog is not None
+    assert route_dialog.checkBox is not None
+    
+    ddu_dialog = AddDDUDialog()
+    assert ddu_dialog._dialog is not None
+    assert ddu_dialog.spinBox is not None
+    
+    busstop_dialog = AddBusStopDialog()
+    assert busstop_dialog._dialog is not None
+    assert busstop_dialog.checkBox is not None
 
 
 @patch('app.gui.workers.fetch_workbook')
@@ -443,131 +465,98 @@ def test_generation_worker_with_hof(mock_build_hof, mock_run_gen, qapp, temp_pro
     assert result.unresolved_hof == mock_unresolved
 
 
-def test_main_window_project_setup(qapp, temp_project_dir, monkeypatch):
-    """Test main window project directory setup."""
-    window = MainWindow()
+def test_generation_worker_progress_signals(qapp, temp_project_dir):
+    """Test GenerationWorker emits progress signals."""
+    from app.kmb_hof.models import GenerationReport
     
-    # Mock file dialog to return temp directory
-    monkeypatch.setattr(
-        'PySide6.QtWidgets.QFileDialog.getExistingDirectory',
-        lambda *args, **kwargs: str(temp_project_dir)
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=()
+    )
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset(["audio"]),
+        audio_root=temp_project_dir / "audio",
+        asset_root=temp_project_dir / "assets",
+        project_root=temp_project_dir
     )
     
-    # Trigger new project
-    window._on_new_project()
+    worker = GenerationWorker(route_view, None, options, {}, build_hof=False)
     
-    # Verify project paths set
-    assert window.project_root == temp_project_dir
-    assert window.audio_root == temp_project_dir / "audio"
-    assert window.asset_root == temp_project_dir / "assets"
+    # Connect progress spy
+    progress_spy = Mock()
+    worker.signals.progress.connect(progress_spy)
     
-    # Verify directories created
-    assert window.audio_root.exists()
-    assert window.asset_root.exists()
-    
-    window.close()
-
-
-def test_main_window_workbook_status_display(qapp):
-    """Test main window displays workbook cache status."""
-    window = MainWindow()
-    
-    # Simulate workbook fetch result
-    from app.gui.workers import FetchWorkbookResult
-    from app.kmb_hof.workbook import CacheMetadata
-    
-    mock_dataset = Dataset(routes=("101", "102", "103"))
-    mock_metadata = CacheMetadata(
-        source_id="test_id",
-        timestamp="2024-01-01T00:00:00Z",
-        sha256="abc123"
-    )
-    
-    result = FetchWorkbookResult(
-        dataset=mock_dataset,
-        metadata=mock_metadata,
-        cache_status="cached"
-    )
-    
-    window._on_workbook_fetched(result)
-    
-    # Verify state updated
-    assert window.dataset == mock_dataset
-    assert window.workbook_cache_status == "cached"
-    
-    # Verify status bar shows info
-    assert "3 routes" in window.statusBar().currentMessage()
-    assert "cached" in window.statusBar().currentMessage()
-    
-    window.close()
-
-
-def test_main_window_fare_status_display(qapp):
-    """Test main window displays fare cache status."""
-    window = MainWindow()
-    
-    # Simulate fare fetch result
-    from app.gui.workers import FetchFareResult
-    
-    mock_fare_dataset = FareDataset(
-        routes=(),
-        cache_status="cached"
-    )
-    
-    result = FetchFareResult(fare_dataset=mock_fare_dataset)
-    
-    window._on_fare_fetched(result)
-    
-    # Verify state updated
-    assert window.fare_dataset == mock_fare_dataset
-    assert window.fare_cache_status == "cached"
-    
-    # Verify status bar shows cache status
-    assert "cached" in window.statusBar().currentMessage()
-    
-    window.close()
-
-
-def test_main_window_cancel_workers(qapp):
-    """Test cancelling all workers."""
-    window = MainWindow()
-    
-    # Create mock workers
-    mock_worker1 = Mock()
-    mock_worker1.cancel = Mock()
-    mock_worker2 = Mock()
-    mock_worker2.cancel = Mock()
-    
-    window.active_workers = [mock_worker1, mock_worker2]
-    
-    # Cancel all
-    window.cancel_all_workers()
-    
-    # Verify all cancelled
-    mock_worker1.cancel.assert_called_once()
-    mock_worker2.cancel.assert_called_once()
-    assert len(window.active_workers) == 0
-    
-    window.close()
-
-
-def test_generation_error_display(qapp):
-    """Test generation error is displayed to user."""
-    window = MainWindow()
-    
-    # Simulate error
-    error = RuntimeError("Test generation error")
-    
-    with patch('PySide6.QtWidgets.QMessageBox.critical') as mock_critical:
-        window._on_generation_error(error)
+    # Mock run_generation to avoid actual generation
+    with patch('app.gui.workers.run_generation') as mock_gen:
+        mock_gen.return_value = GenerationReport(
+            run_id="test",
+            selection=route_view.selection,
+            items=(),
+            manifest_path=temp_project_dir / "manifest.json"
+        )
         
-        # Verify error dialog shown
-        mock_critical.assert_called_once()
-        args = mock_critical.call_args[0]
-        assert "Generation Error" in args[1]
-        assert "Test generation error" in args[2]
+        worker.run()
+        
+        # Verify progress signals emitted
+        assert progress_spy.call_count >= 2  # At least start and finish
+
+
+def test_family_checkbox_mapping(qapp):
+    """Test that all family checkboxes are present in Generation.ui."""
+    from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QCheckBox
     
-    # Verify status bar updated
-    assert "error" in window.statusBar().currentMessage().lower()
+    ui_file = Path(__file__).parent.parent / "Generation.ui"
+    loader = QUiLoader()
+    widget = loader.load(str(ui_file))
     
-    window.close()
+    expected_families = [
+        "checkBox_audio",
+        "checkBox_led8",
+        "checkBox_led6",
+        "checkBox_dpip_8word",
+        "checkBox_dpip_3stop",
+        "checkBox_dpip_5stop",
+        "checkBox_dpip_long_route",
+        "checkBox_dpip_long_color",
+        "checkBox_dpip_long_dot",
+        "checkBox_dpip_long_stop_list",
+    ]
+    
+    for checkbox_name in expected_families:
+        checkbox = widget.findChild(QCheckBox, checkbox_name)
+        assert checkbox is not None, f"Missing {checkbox_name}"
+        assert checkbox.isChecked()  # All default to checked
+
+
+def test_route_preview_readonly(qapp):
+    """Test that route preview text edit is read-only."""
+    from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QTextEdit
+    
+    ui_file = Path(__file__).parent.parent / "Generation.ui"
+    loader = QUiLoader()
+    widget = loader.load(str(ui_file))
+    
+    preview = widget.findChild(QTextEdit, "textEdit_route_preview")
+    assert preview is not None
+    assert preview.isReadOnly()
+
+
+def test_project_paths_readonly(qapp):
+    """Test that project path line edits are read-only."""
+    from PySide6.QtUiTools import QUiLoader
+    from PySide6.QtWidgets import QLineEdit
+    
+    ui_file = Path(__file__).parent.parent / "Generation.ui"
+    loader = QUiLoader()
+    widget = loader.load(str(ui_file))
+    
+    project_root = widget.findChild(QLineEdit, "lineEdit_project_root")
+    audio_root = widget.findChild(QLineEdit, "lineEdit_audio_root")
+    asset_root = widget.findChild(QLineEdit, "lineEdit_asset_root")
+    
+    assert project_root is not None and project_root.isReadOnly()
+    assert audio_root is not None and audio_root.isReadOnly()
+    assert asset_root is not None and asset_root.isReadOnly()

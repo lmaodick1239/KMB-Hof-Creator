@@ -7,22 +7,30 @@ background workers, progress tracking, and unresolved field review.
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThreadPool, Slot
+from PySide6.QtCore import QThreadPool, Slot, Qt
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStatusBar,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
 
 from ..kmb_hof.fare_data import FareDataset
 from ..kmb_hof.models import Dataset, GenerationOptions, RouteSelection, RouteView
 from ..kmb_hof.route_data import RouteDataService
+from .add_dialogs import AddBusStopDialog, AddDDUDialog, AddRouteEntryDialog, AddTerminiDialog
 from .review_dialog import UnresolvedReviewDialog
 from .workers import (
     FetchFareResult,
@@ -45,6 +53,7 @@ class MainWindow(QMainWindow):
         self.workbook_metadata: dict[str, str] | None = None
         self.fare_dataset: FareDataset | None = None
         self.current_route_view: RouteView | None = None
+        self.route_data_service: RouteDataService | None = None
         self.project_root: Path | None = None
         self.audio_root: Path | None = None
         self.asset_root: Path | None = None
@@ -57,6 +66,32 @@ class MainWindow(QMainWindow):
         self.thread_pool = QThreadPool()
         self.active_workers: list[Any] = []
         
+        # Generation panel widgets (loaded from Generation.ui)
+        self.generation_panel: QWidget | None = None
+        self.lineEdit_project_root: QLineEdit | None = None
+        self.lineEdit_audio_root: QLineEdit | None = None
+        self.lineEdit_asset_root: QLineEdit | None = None
+        self.lineEdit_route_search: QLineEdit | None = None
+        self.listWidget_routes: QListWidget | None = None
+        self.textEdit_route_preview: QTextEdit | None = None
+        self.checkBox_audio: QCheckBox | None = None
+        self.checkBox_led8: QCheckBox | None = None
+        self.checkBox_led6: QCheckBox | None = None
+        self.checkBox_dpip_8word: QCheckBox | None = None
+        self.checkBox_dpip_3stop: QCheckBox | None = None
+        self.checkBox_dpip_5stop: QCheckBox | None = None
+        self.checkBox_dpip_long_route: QCheckBox | None = None
+        self.checkBox_dpip_long_color: QCheckBox | None = None
+        self.checkBox_dpip_long_dot: QCheckBox | None = None
+        self.checkBox_dpip_long_stop_list: QCheckBox | None = None
+        self.pushButton_generate: QPushButton | None = None
+        self.pushButton_cancel: QPushButton | None = None
+        self.progressBar_generation: QProgressBar | None = None
+        self.textEdit_status: QTextEdit | None = None
+        
+        # Welcome screen widgets
+        self.comboBox_type: QComboBox | None = None
+        
         # Load UI
         self._load_welcome_ui()
         
@@ -65,31 +100,30 @@ class MainWindow(QMainWindow):
         ui_file = Path(__file__).parent.parent.parent / "Welc.ui"
         
         loader = QUiLoader()
-        loader.registerCustomWidget(QMainWindow)
         
         # Load UI
         widget = loader.load(str(ui_file), self)
         
-        # Get widgets from welcome screen
-        self.comboBox_type: QComboBox = widget.findChild(QComboBox, "comboBox_type")
-        self.pushButton_new: QPushButton = widget.findChild(QPushButton, "pushButton_4")
-        self.pushButton_import: QPushButton = widget.findChild(QPushButton, "pushButton_3")
-        self.pushButton_open_db: QPushButton = widget.findChild(QPushButton, "pushButton_2")
-        self.pushButton_open_hof: QPushButton = widget.findChild(QPushButton, "pushButton")
+        # Get widgets from welcome screen using proper Qt types
+        self.comboBox_type = widget.findChild(QComboBox, "comboBox_type")
+        pushButton_new = widget.findChild(QPushButton, "pushButton_4")
+        pushButton_import = widget.findChild(QPushButton, "pushButton_3")
+        pushButton_open_db = widget.findChild(QPushButton, "pushButton_2")
+        pushButton_open_hof = widget.findChild(QPushButton, "pushButton")
         
         # Set central widget
         if widget.centralWidget():
             self.setCentralWidget(widget.centralWidget())
         
         # Connect signals
-        if self.pushButton_new:
-            self.pushButton_new.clicked.connect(self._on_new_project)
-        if self.pushButton_import:
-            self.pushButton_import.clicked.connect(self._on_import_map)
-        if self.pushButton_open_db:
-            self.pushButton_open_db.clicked.connect(self._on_open_database)
-        if self.pushButton_open_hof:
-            self.pushButton_open_hof.clicked.connect(self._on_open_hof)
+        if pushButton_new:
+            pushButton_new.clicked.connect(self._on_new_project)
+        if pushButton_import:
+            pushButton_import.clicked.connect(self._on_import_map)
+        if pushButton_open_db:
+            pushButton_open_db.clicked.connect(self._on_open_database)
+        if pushButton_open_hof:
+            pushButton_open_hof.clicked.connect(self._on_open_hof)
         
         # Set window properties
         self.setWindowTitle("KMB HOF Creator")
@@ -181,8 +215,8 @@ class MainWindow(QMainWindow):
         workbook_id, ok = QInputDialog.getText(
             self,
             "Fetch Workbook",
-            "Enter Workbook ID (URL or local path):",
-            text="https://res.data.gov.hk/api/get-download-file?name=..."
+            "Enter Workbook ID (URL or Google Sheets ID):",
+            text="1NzdI7ktcv2G8Ly2BHd-Hih-nnJPtSMg2d7BQCWt5Am4"
         )
         
         if not ok or not workbook_id:
@@ -190,11 +224,11 @@ class MainWindow(QMainWindow):
         
         self._start_workbook_fetch(workbook_id)
     
-    def _start_workbook_fetch(self, workbook_id: str):
+    def _start_workbook_fetch(self, sheets_id: str):
         """Start background workbook fetch."""
         self.statusBar().showMessage("Fetching workbook...")
         
-        worker = FetchWorkbookWorker(workbook_id)
+        worker = FetchWorkbookWorker(sheets_id)
         worker.signals.progress.connect(self._on_fetch_progress)
         worker.signals.finished.connect(self._on_workbook_fetched)
         worker.signals.error.connect(self._on_fetch_error)
@@ -206,6 +240,9 @@ class MainWindow(QMainWindow):
     def _on_fetch_progress(self, current: int, total: int, message: str):
         """Handle fetch progress update."""
         self.statusBar().showMessage(f"{message} ({current}/{total})")
+        if self.progressBar_generation:
+            self.progressBar_generation.setMaximum(total)
+            self.progressBar_generation.setValue(current)
     
     @Slot(object)
     def _on_workbook_fetched(self, result: FetchWorkbookResult):
@@ -217,6 +254,9 @@ class MainWindow(QMainWindow):
             "timestamp": result.metadata.timestamp
         }
         self.workbook_cache_status = result.cache_status
+        
+        # Create RouteDataService
+        self.route_data_service = RouteDataService(self.dataset)
         
         self.statusBar().showMessage(
             f"Workbook loaded: {len(self.dataset.routes)} routes ({result.cache_status})"
@@ -247,8 +287,8 @@ class MainWindow(QMainWindow):
             f"Fare data loaded: {len(self.fare_dataset.routes)} routes ({self.fare_cache_status})"
         )
         
-        # Switch to HOF view
-        self._load_hof_view_ui()
+        # Switch to generation panel
+        self._load_generation_panel()
     
     @Slot(Exception)
     def _on_fetch_error(self, error: Exception):
@@ -260,29 +300,69 @@ class MainWindow(QMainWindow):
             f"Failed to fetch data:\n\n{str(error)}"
         )
     
-    def _load_hof_view_ui(self):
-        """Load HOFView.ui as the main editing interface."""
-        ui_file = Path(__file__).parent.parent.parent / "HOFView.ui"
+    def _load_generation_panel(self):
+        """Load Generation.ui as the main generation interface."""
+        ui_file = Path(__file__).parent.parent.parent / "Generation.ui"
         
         loader = QUiLoader()
-        loader.registerCustomWidget(QMainWindow)
         
         # Load UI
-        widget = loader.load(str(ui_file), self)
+        self.generation_panel = loader.load(str(ui_file), self)
         
-        # Get key widgets (simplified - would need full wiring in production)
-        self.listWidget_routes = widget.findChild("QListWidget", "listWidget_2")
+        # Get widgets using proper Qt types
+        self.lineEdit_project_root = self.generation_panel.findChild(QLineEdit, "lineEdit_project_root")
+        self.lineEdit_audio_root = self.generation_panel.findChild(QLineEdit, "lineEdit_audio_root")
+        self.lineEdit_asset_root = self.generation_panel.findChild(QLineEdit, "lineEdit_asset_root")
+        self.lineEdit_route_search = self.generation_panel.findChild(QLineEdit, "lineEdit_route_search")
+        self.listWidget_routes = self.generation_panel.findChild(QListWidget, "listWidget_routes")
+        self.textEdit_route_preview = self.generation_panel.findChild(QTextEdit, "textEdit_route_preview")
+        
+        # Family checkboxes
+        self.checkBox_audio = self.generation_panel.findChild(QCheckBox, "checkBox_audio")
+        self.checkBox_led8 = self.generation_panel.findChild(QCheckBox, "checkBox_led8")
+        self.checkBox_led6 = self.generation_panel.findChild(QCheckBox, "checkBox_led6")
+        self.checkBox_dpip_8word = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_8word")
+        self.checkBox_dpip_3stop = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_3stop")
+        self.checkBox_dpip_5stop = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_5stop")
+        self.checkBox_dpip_long_route = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_route")
+        self.checkBox_dpip_long_color = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_color")
+        self.checkBox_dpip_long_dot = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_dot")
+        self.checkBox_dpip_long_stop_list = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_stop_list")
+        
+        # Control buttons
+        self.pushButton_generate = self.generation_panel.findChild(QPushButton, "pushButton_generate")
+        self.pushButton_cancel = self.generation_panel.findChild(QPushButton, "pushButton_cancel")
+        
+        # Status widgets
+        self.progressBar_generation = self.generation_panel.findChild(QProgressBar, "progressBar_generation")
+        self.textEdit_status = self.generation_panel.findChild(QTextEdit, "textEdit_status")
         
         # Set central widget
-        if widget.centralWidget():
-            self.setCentralWidget(widget.centralWidget())
+        self.setCentralWidget(self.generation_panel)
+        
+        # Populate project paths (read-only display)
+        if self.lineEdit_project_root and self.project_root:
+            self.lineEdit_project_root.setText(str(self.project_root))
+        if self.lineEdit_audio_root and self.audio_root:
+            self.lineEdit_audio_root.setText(str(self.audio_root))
+        if self.lineEdit_asset_root and self.asset_root:
+            self.lineEdit_asset_root.setText(str(self.asset_root))
+        
+        # Populate route list
+        self._populate_route_list()
+        
+        # Connect signals
+        if self.lineEdit_route_search:
+            self.lineEdit_route_search.textChanged.connect(self._on_route_search_changed)
+        if self.listWidget_routes:
+            self.listWidget_routes.currentItemChanged.connect(self._on_route_selection_changed)
+        if self.pushButton_generate:
+            self.pushButton_generate.clicked.connect(self._on_generate_clicked)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.clicked.connect(self._on_cancel_clicked)
         
         # Update window title
-        self.setWindowTitle("KMB HOF Creator - HOF View")
-        
-        # Populate route list if we have data
-        if self.dataset:
-            self._populate_route_list()
+        self.setWindowTitle("KMB HOF Creator - Generation")
     
     def _populate_route_list(self):
         """Populate route list with available routes."""
@@ -290,27 +370,115 @@ class MainWindow(QMainWindow):
             return
         
         self.listWidget_routes.clear()
-        for route in self.dataset.routes:
-            self.listWidget_routes.addItem(route)
+        for route in sorted(self.dataset.routes):
+            item = QListWidgetItem(route)
+            self.listWidget_routes.addItem(item)
     
-    def start_generation(
-        self,
-        route_view: RouteView,
-        families: frozenset[str],
-        build_hof: bool = False
-    ):
-        """Start background generation for a route.
+    @Slot(str)
+    def _on_route_search_changed(self, search_text: str):
+        """Filter route list based on search text."""
+        if not self.listWidget_routes:
+            return
         
-        Args:
-            route_view: Route view to generate
-            families: Set of family names to enable
-            build_hof: Whether to build HOF structure
-        """
+        search_lower = search_text.lower()
+        for i in range(self.listWidget_routes.count()):
+            item = self.listWidget_routes.item(i)
+            if item:
+                # Show item if search text matches
+                matches = search_lower in item.text().lower()
+                item.setHidden(not matches)
+    
+    @Slot(QListWidgetItem, QListWidgetItem)
+    def _on_route_selection_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None):
+        """Handle route selection change - build RouteView and update preview."""
+        if not current or not self.route_data_service:
+            self.current_route_view = None
+            if self.textEdit_route_preview:
+                self.textEdit_route_preview.clear()
+            if self.pushButton_generate:
+                self.pushButton_generate.setEnabled(False)
+            return
+        
+        route_id = current.text()
+        
+        # For now, assume outbound (O) and route_type "1" as defaults
+        # In a full implementation, user would select these
+        selection = RouteSelection(route=route_id, bound="O", route_type="1")
+        
+        try:
+            self.current_route_view = self.route_data_service.select(selection)
+            
+            # Update read-only preview
+            if self.textEdit_route_preview:
+                preview_text = f"Route: {self.current_route_view.selection.route}\n"
+                preview_text += f"Bound: {self.current_route_view.selection.bound}\n"
+                preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
+                preview_text += f"Stops: {len(self.current_route_view.stops)}\n"
+                preview_text += f"Sequences: {len(self.current_route_view.sequences)}\n"
+                preview_text += f"Termini: {len(self.current_route_view.termini)}\n"
+                self.textEdit_route_preview.setPlainText(preview_text)
+            
+            # Enable generate button
+            if self.pushButton_generate:
+                self.pushButton_generate.setEnabled(True)
+                
+        except Exception as e:
+            if self.textEdit_status:
+                self.textEdit_status.append(f"Error selecting route: {str(e)}")
+            self.current_route_view = None
+            if self.pushButton_generate:
+                self.pushButton_generate.setEnabled(False)
+    
+    def _get_enabled_families(self) -> frozenset[str]:
+        """Get set of enabled family names from checkboxes."""
+        families = set()
+        
+        family_checkboxes = {
+            "audio": self.checkBox_audio,
+            "led8": self.checkBox_led8,
+            "led6": self.checkBox_led6,
+            "dpip_8word": self.checkBox_dpip_8word,
+            "dpip_3stop": self.checkBox_dpip_3stop,
+            "dpip_5stop": self.checkBox_dpip_5stop,
+            "dpip_long_route": self.checkBox_dpip_long_route,
+            "dpip_long_color": self.checkBox_dpip_long_color,
+            "dpip_long_dot": self.checkBox_dpip_long_dot,
+            "dpip_long_stop_list": self.checkBox_dpip_long_stop_list,
+        }
+        
+        for family_name, checkbox in family_checkboxes.items():
+            if checkbox and checkbox.isChecked():
+                families.add(family_name)
+        
+        return frozenset(families)
+    
+    @Slot()
+    def _on_generate_clicked(self):
+        """Handle Generate button click."""
+        if not self.current_route_view:
+            QMessageBox.warning(
+                self,
+                "No Route Selected",
+                "Please select a route first."
+            )
+            return
+        
         if not self.project_root or not self.audio_root or not self.asset_root:
             QMessageBox.warning(
                 self,
                 "No Project",
-                "Please create or open a project first."
+                "Project paths not configured."
+            )
+            return
+        
+        # Get enabled families
+        families = self._get_enabled_families()
+        
+        if not families:
+            QMessageBox.warning(
+                self,
+                "No Families",
+                "Please enable at least one family."
             )
             return
         
@@ -319,7 +487,19 @@ class MainWindow(QMainWindow):
         if self.comboBox_type:
             display_system = self.comboBox_type.currentText()
         
-        # Create generation options
+        # Disable generate, enable cancel
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(False)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.setEnabled(True)
+        
+        # Clear status
+        if self.textEdit_status:
+            self.textEdit_status.clear()
+            self.textEdit_status.append(f"Starting generation for route {self.current_route_view.selection.route}...")
+            self.textEdit_status.append(f"Enabled families: {', '.join(sorted(families))}")
+        
+        # Start generation
         options = GenerationOptions(
             display_system=display_system,  # type: ignore
             families=families,
@@ -336,15 +516,12 @@ class MainWindow(QMainWindow):
             "cache_status": self.workbook_cache_status
         }
         
-        # Start generation worker
-        self.statusBar().showMessage("Starting generation...")
-        
         worker = GenerationWorker(
-            route_view,
+            self.current_route_view,
             self.fare_dataset,
             options,
             workbook_metadata,
-            build_hof=build_hof
+            build_hof=True
         )
         worker.signals.progress.connect(self._on_generation_progress)
         worker.signals.finished.connect(self._on_generation_finished)
@@ -353,34 +530,72 @@ class MainWindow(QMainWindow):
         self.active_workers.append(worker)
         self.thread_pool.start(worker)
     
+    @Slot()
+    def _on_cancel_clicked(self):
+        """Handle Cancel button click."""
+        self.cancel_all_workers()
+        if self.textEdit_status:
+            self.textEdit_status.append("Generation cancelled by user.")
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(True)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.setEnabled(False)
+    
     @Slot(int, int, str)
     def _on_generation_progress(self, current: int, total: int, message: str):
         """Handle generation progress update."""
         self.statusBar().showMessage(f"{message} ({current}/{total})")
+        if self.progressBar_generation:
+            self.progressBar_generation.setMaximum(total)
+            self.progressBar_generation.setValue(current)
+        if self.textEdit_status:
+            self.textEdit_status.append(f"[{current}/{total}] {message}")
     
     @Slot(object)
     def _on_generation_finished(self, result: GenerationWorkerResult):
         """Handle generation completion."""
         report = result.report
         
+        # Re-enable controls
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(True)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.setEnabled(False)
+        
         # Show unresolved fields dialog if needed
         if result.unresolved_hof and result.unresolved_hof.unresolved:
             dialog = UnresolvedReviewDialog(result.unresolved_hof.unresolved, self)
             
-            if dialog.exec():
-                reviewed_values = dialog.get_reviewed_values()
-                # Note: values are only for this run, not saved
-                self.statusBar().showMessage(
-                    f"Generation complete: {len(report.items)} items, "
-                    f"{len(reviewed_values)} fields resolved"
-                )
-            else:
+            if not dialog.exec():
+                if self.textEdit_status:
+                    self.textEdit_status.append("Generation cancelled - unresolved fields not provided.")
                 self.statusBar().showMessage("Generation cancelled by user")
                 return
+            
+            reviewed_values = dialog.get_reviewed_values()
+            if self.textEdit_status:
+                self.textEdit_status.append(f"Resolved {len(reviewed_values)} HOF fields (not saved).")
         
-        # Show completion message
+        # Show completion summary
         complete_count = sum(1 for item in report.items if item.status == "complete")
+        partial_count = sum(1 for item in report.items if item.status == "partial")
+        failed_count = sum(1 for item in report.items if item.status == "failed")
         warning_count = sum(len(item.warnings) for item in report.items)
+        
+        if self.textEdit_status:
+            self.textEdit_status.append("")
+            self.textEdit_status.append("=" * 50)
+            self.textEdit_status.append("Generation Complete!")
+            self.textEdit_status.append(f"Total items: {len(report.items)}")
+            self.textEdit_status.append(f"Complete: {complete_count}")
+            if partial_count:
+                self.textEdit_status.append(f"Partial: {partial_count}")
+            if failed_count:
+                self.textEdit_status.append(f"Failed: {failed_count}")
+            if warning_count:
+                self.textEdit_status.append(f"Total warnings: {warning_count}")
+            self.textEdit_status.append(f"Manifest: {report.manifest_path}")
+            self.textEdit_status.append("=" * 50)
         
         QMessageBox.information(
             self,
@@ -397,11 +612,21 @@ class MainWindow(QMainWindow):
     @Slot(Exception)
     def _on_generation_error(self, error: Exception):
         """Handle generation error."""
-        self.statusBar().showMessage(f"Generation error: {str(error)}")
+        # Re-enable controls
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(True)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.setEnabled(False)
+        
+        error_msg = str(error)
+        if self.textEdit_status:
+            self.textEdit_status.append(f"\nERROR: {error_msg}")
+        
+        self.statusBar().showMessage(f"Generation error: {error_msg}")
         QMessageBox.critical(
             self,
             "Generation Error",
-            f"Generation failed:\n\n{str(error)}"
+            f"Generation failed:\n\n{error_msg}"
         )
     
     def cancel_all_workers(self):
