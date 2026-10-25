@@ -149,9 +149,9 @@ The application requires a KMB route/stop workbook in Excel format:
 
 ### Fare Data
 
-- **Automatic Resolution**: Fetches fare data from approved GeoJSON source
-- **Section-Level Pricing**: Uses exact fares when available
-- **Fallback Behavior**: Reports unresolved section fares clearly in manifest
+- **Automatic Full Fare**: Approved JSON_BUS GeoJSON supplies route full fare automatically
+- **Section Fares**: Section-level pricing resolves **only when** a separately approved or user-configured FARE source is provided. The GeoJSON source does **not** supply section FARE records.
+- **Unresolved Section Fares**: When section FARE source is unavailable, manifest records section fares as unresolved and UI review is required before HOF export
 - **Manual Review**: Unresolved fares can be reviewed and corrected in the UI
 
 ### Output Structure

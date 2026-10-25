@@ -52,7 +52,11 @@ data_files = [
 datas = ui_files + data_files
 
 # Hidden imports for PySide6 modules loaded dynamically
+# IMPORTANT: HOF module (root-level HOF.py) is explicitly imported by app.kmb_hof.hof_builder
+# and must be packaged. PyInstaller should detect it via import analysis, but we include
+# it in hiddenimports as a smoke-test assertion that it's accounted for.
 hiddenimports = [
+    'HOF',  # Root-level HOF.py - runtime dependency for hof_builder
     'PySide6.QtCore',
     'PySide6.QtGui',
     'PySide6.QtWidgets',

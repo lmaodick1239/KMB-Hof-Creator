@@ -246,6 +246,43 @@ def test_font_and_template_requirements_documented():
         return False
 
 
+def test_hof_module_packaged():
+    """Test that HOF.py is explicitly accounted for in hiddenimports."""
+    print("\nTesting that HOF.py runtime dependency is packaged...")
+    spec_file = Path(__file__).parent.parent / "KMB-Hof-Creator.spec"
+    hof_file = Path(__file__).parent.parent / "HOF.py"
+    
+    try:
+        # Verify HOF.py exists at root
+        if not hof_file.exists():
+            print(f"  ✗ HOF.py not found at project root")
+            return False
+        print(f"  ✓ HOF.py exists at project root")
+        
+        # Verify it's in hiddenimports
+        with open(spec_file, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        # Check for 'HOF' in hiddenimports list
+        hiddenimports_start = content.find('hiddenimports = [')
+        if hiddenimports_start == -1:
+            print(f"  ✗ hiddenimports list not found in spec")
+            return False
+        
+        hiddenimports_end = content.find(']', hiddenimports_start)
+        hiddenimports_section = content[hiddenimports_start:hiddenimports_end]
+        
+        if "'HOF'" in hiddenimports_section or '"HOF"' in hiddenimports_section:
+            print(f"  ✓ 'HOF' explicitly listed in hiddenimports")
+            return True
+        else:
+            print(f"  ✗ 'HOF' not found in hiddenimports (may still be auto-detected, but should be explicit)")
+            return False
+    except Exception as e:
+        print(f"  ✗ Error checking HOF.py packaging: {e}")
+        return False
+
+
 def main():
     """Run all smoke tests."""
     print("=" * 70)
@@ -261,6 +298,7 @@ def main():
         test_readme_completeness,
         test_no_gitignore_in_spec,
         test_font_and_template_requirements_documented,
+        test_hof_module_packaged,
     ]
     
     results = []
