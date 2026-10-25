@@ -1,2 +1,354 @@
-# KMB-Hof-Creator
-KMB-Hof-Creator
+# KMB HOF Creator
+
+A GUI application for generating Hanover and Gorba HOF (IBIS) files for KMB bus routes, with integrated texture generation, audio processing, and fare data integration.
+
+## Features
+
+- **Route Management**: Load KMB route data from Excel workbook or cached copies
+- **HOF Generation**: Create Hanover or Gorba format HOF files with automatic ERIC encoding
+- **Fare Integration**: Automatic fare resolution from GeoJSON sources with section-level pricing
+- **Texture Generation**: Generate 9 different display textures (DPIP Basic, DPIP Long, LED)
+- **Audio Processing**: Multi-language audio with FFmpeg-powered normalization and timing preservation
+- **Unresolved Field Review**: Interactive review and resolution of missing or ambiguous data
+- **Comprehensive Manifest**: JSON output tracking every generated item with status and metadata
+
+## Requirements
+
+### System Requirements
+
+- **Operating System**: Windows 10+ or Linux (Ubuntu 20.04+, Debian 11+, Fedora 35+, or equivalent)
+- **Python**: 3.11 or later (for source installation)
+- **Memory**: 4GB RAM minimum, 8GB recommended
+- **Disk Space**: 500MB for application + generated outputs
+
+### Python Dependencies
+
+See `requirements.txt` for the complete list. Key dependencies:
+
+- **PySide6** (>=6.5.0): Qt-based GUI framework
+- **Pillow** (>=10.0.0): Image processing for texture generation
+- **openpyxl** (>=3.1.0): Excel workbook parsing
+- **pydub** (>=0.25.1): Audio processing
+- **mutagen** (>=1.47.0): Audio metadata handling
+- **requests** (>=2.31.0): HTTP requests for workbook/fare data fetching
+
+### Optional Dependencies
+
+- **FFmpeg**: Required for audio normalization and format conversion
+  - Windows: Download from [ffmpeg.org](https://ffmpeg.org/download.html) or use `winget install FFmpeg.FFmpeg`
+  - Linux: Install via package manager: `sudo apt install ffmpeg` (Ubuntu/Debian) or `sudo dnf install ffmpeg` (Fedora)
+  - Verify installation: `ffmpeg -version`
+  - **Note**: The application will detect FFmpeg availability and gracefully degrade if not present
+
+## Installation
+
+### Option 1: Pre-built Binaries (Recommended)
+
+#### Windows
+
+1. Download `KMB-Hof-Creator-Windows.zip` from releases
+2. Extract to desired location
+3. Run `KMB-Hof-Creator.exe`
+4. (Optional) Install FFmpeg for audio processing
+
+#### Linux
+
+1. Download `KMB-Hof-Creator-Linux.tar.gz` from releases
+2. Extract: `tar -xzf KMB-Hof-Creator-Linux.tar.gz`
+3. Navigate to extracted directory: `cd KMB-Hof-Creator`
+4. Run: `./KMB-Hof-Creator`
+5. (Optional) Install FFmpeg: `sudo apt install ffmpeg` or equivalent
+
+### Option 2: Run from Source
+
+#### All Platforms
+
+1. **Clone the repository**:
+   ```bash
+   git clone https://github.com/yourusername/KMB-Hof-Creator.git
+   cd KMB-Hof-Creator
+   ```
+
+2. **Create and activate virtual environment**:
+   
+   **Windows (PowerShell)**:
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   ```
+   
+   **Linux/macOS**:
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
+
+3. **Install dependencies**:
+   ```bash
+   pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+
+4. **Run the application**:
+   ```bash
+   python -m app
+   ```
+
+## Building from Source
+
+### Windows Build
+
+1. Ensure Python 3.11+ is installed
+2. Open PowerShell in project directory
+3. Run build script:
+   ```powershell
+   .\build_windows.ps1
+   ```
+4. Output will be in `dist/KMB-Hof-Creator/`
+5. Create release package:
+   ```powershell
+   Compress-Archive -Path dist\KMB-Hof-Creator -DestinationPath KMB-Hof-Creator-Windows.zip
+   ```
+
+### Linux Build
+
+1. Ensure Python 3.11+ is installed
+2. Open terminal in project directory
+3. Run build script:
+   ```bash
+   ./build_linux.sh
+   ```
+4. Output will be in `dist/KMB-Hof-Creator/`
+5. Create release package:
+   ```bash
+   tar -czf KMB-Hof-Creator-Linux.tar.gz -C dist KMB-Hof-Creator
+   ```
+
+## Usage
+
+### Workbook Management
+
+The application requires a KMB route/stop workbook in Excel format:
+
+- **Fetch Online**: Automatically download the latest workbook (requires workbook ID/URL)
+- **Use Cached**: Load previously fetched workbook from cache
+- **Load Local**: Select a local Excel file
+
+**Cache Behavior**: 
+- Cached workbooks are stored in the system's temporary directory
+- Cache is automatically validated and refreshed when stale
+- Manual refresh available via "Fetch Workbook" button
+
+### Route Selection
+
+1. **Select Route**: Choose from loaded routes (e.g., "101", "81C", "N270")
+2. **Select Bound**: Choose direction (I - Inbound, O - Outbound, S - Special)
+3. **Select Terminus**: Choose destination terminus
+
+### Output Configuration
+
+1. **HOF Type**: Select Hanover or Gorba format
+2. **Output Folder**: Choose destination for generated files
+3. **Output Families**: Select which outputs to generate:
+   - **HOF File**: Main IBIS data file
+   - **Textures**: Display images (DPIP Basic, DPIP Long, LED)
+   - **Audio**: Multi-language announcements (requires source audio files)
+   - **Manifest**: JSON summary of all outputs
+
+### Generation
+
+1. Click **Generate** to start
+2. Progress tracked in status window
+3. Review unresolved fields if prompted
+4. Check manifest JSON for detailed results
+
+### Fare Data
+
+- **Automatic Resolution**: Fetches fare data from approved GeoJSON source
+- **Section-Level Pricing**: Uses exact fares when available
+- **Fallback Behavior**: Reports unresolved section fares clearly in manifest
+- **Manual Review**: Unresolved fares can be reviewed and corrected in the UI
+
+### Output Structure
+
+Generated outputs follow this structure:
+
+```
+<OutputFolder>/
+├── <Route>_<Bound>_<Terminus>.hof       # HOF file
+├── textures/
+│   ├── <Route>_<Bound>_DPIP_Basic.bmp
+│   ├── <Route>_<Bound>_DPIP_Long.bmp
+│   └── <Route>_<Bound>_LED.png
+├── audio/
+│   └── <Route>_<Bound>_<Language>_<Stop>.wav
+└── manifest.json                         # Complete generation report
+```
+
+**Filename Normalization**: All filenames use normalized English text with spaces removed and special characters sanitized. No repository-relative or ignored-reference-derived paths are used.
+
+## Templates and Fonts
+
+### Texture Templates
+
+The application includes default templates for texture generation. Custom templates can be placed in the `app/kmb_hof/textures/` directory:
+
+- DPIP templates use BMP format with specific size requirements
+- LED templates use PNG format with transparency support
+
+**Licensing**: Default templates are included with the application. Custom templates must have compatible licensing.
+
+### Fonts
+
+System fonts are used for text rendering. Required font families:
+
+- **Windows**: Typically uses Arial, Segoe UI, or MS Gothic (pre-installed)
+- **Linux**: Install via package manager if missing:
+  - Ubuntu/Debian: `sudo apt install fonts-dejavu fonts-noto-cjk`
+  - Fedora: `sudo dnf install dejavu-fonts google-noto-cjk-fonts`
+
+**Fallback Behavior**: The application gracefully degrades if preferred fonts are unavailable, using system default fonts.
+
+## Testing
+
+### Run All Tests
+
+```bash
+python -m pytest
+```
+
+### Run Specific Test Suite
+
+```bash
+# Unit tests
+python -m pytest tests/test_*.py
+
+# Integration tests
+python -m pytest tests/test_integration_*.py
+
+# GUI smoke tests (standalone, no pytest)
+python tests/smoke_test_gui.py
+```
+
+### Test Categories
+
+- **Unit Tests**: Individual component testing (HOF, fare data, audio, textures)
+- **Integration Tests**: End-to-end workflow testing
+- **Generator Golden Tests**: Output validation against reference samples
+- **GUI Smoke Tests**: UI component loading and instantiation
+- **Package Tests**: Verify resource resolution in packaged builds
+
+## Troubleshooting
+
+### Common Issues
+
+**"No module named 'PySide6'"**
+- Ensure virtual environment is activated
+- Run: `pip install -r requirements.txt`
+
+**"UI file not found"**
+- Verify all `.ui` files are in project root (source) or distribution root (packaged)
+- Re-run build script to regenerate package
+
+**"FFmpeg not found"**
+- Audio generation requires FFmpeg
+- Install FFmpeg (see Optional Dependencies section)
+- Application will continue without audio if FFmpeg unavailable
+
+**"Workbook fetch failed"**
+- Check internet connection
+- Verify workbook URL/ID is correct
+- Try using a local workbook file instead
+
+**"Unresolved fare data"**
+- Some routes may have incomplete fare data in the GeoJSON source
+- Review and manually correct in the Unresolved Fields dialog
+- Manifest will clearly report which fares were unresolved
+
+**"Texture generation failed"**
+- Verify Pillow is installed: `pip show Pillow`
+- Check that system fonts are available
+- Review manifest for specific error details
+
+### Debug Mode
+
+For verbose output, run from terminal/command prompt:
+
+```bash
+# Windows
+dist\KMB-Hof-Creator\KMB-Hof-Creator.exe
+
+# Linux
+dist/KMB-Hof-Creator/KMB-Hof-Creator
+```
+
+Error messages and stack traces will be printed to the console.
+
+## Development
+
+### Project Structure
+
+```
+KMB-Hof-Creator/
+├── app/                           # Application package
+│   ├── gui/                       # GUI components (MainWindow, dialogs, workers)
+│   ├── kmb_hof/                   # Core logic
+│   │   ├── assets/                # Data files (termini.json)
+│   │   ├── textures/              # Texture generators
+│   │   ├── audio.py               # Audio processing
+│   │   ├── fare_data.py           # Fare resolution
+│   │   ├── generation.py          # Main generation coordinator
+│   │   ├── hof_builder.py         # HOF file construction
+│   │   ├── models.py              # Data models
+│   │   ├── route_data.py          # Route/stop data handling
+│   │   ├── stop_names.py          # Stop name encoding
+│   │   ├── termini.py             # Terminus management
+│   │   └── workbook.py            # Excel workbook parsing
+│   └── __main__.py                # Application entry point
+├── tests/                         # Test suite
+├── *.ui                           # Qt Designer UI forms
+├── HOF.py                         # Legacy HOF utilities
+├── requirements.txt               # Python dependencies
+├── KMB-Hof-Creator.spec           # PyInstaller build spec
+├── build_windows.ps1              # Windows build script
+├── build_linux.sh                 # Linux build script
+└── README.md                      # This file
+```
+
+### Adding Features
+
+1. Implement feature in appropriate module under `app/`
+2. Add tests in `tests/`
+3. Update UI forms if needed (`.ui` files)
+4. Update `KMB-Hof-Creator.spec` if new data files are required
+5. Run full test suite: `python -m pytest`
+6. Test packaged build on target platform
+
+### Code Style
+
+- Follow PEP 8 conventions
+- Use type hints for function signatures
+- Document public APIs with docstrings
+- Keep GUI logic separate from business logic
+
+## License
+
+This project is licensed under the MIT License. See LICENSE file for details.
+
+## Contributing
+
+Contributions are welcome! Please:
+
+1. Fork the repository
+2. Create a feature branch
+3. Add tests for new functionality
+4. Ensure all tests pass
+5. Submit a pull request
+
+## Support
+
+For issues, questions, or feature requests, please open an issue on GitHub.
+
+---
+
+**Note**: This application generates IBIS-compatible HOF files for KMB bus routes. Ensure you have the necessary permissions and data sources before use.
