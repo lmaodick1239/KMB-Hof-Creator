@@ -1,0 +1,51 @@
+{
+  "type": "FeatureCollection",
+  "version": "1.0",
+  "generated_timestamp": "2026-10-26T00:00:00Z",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[114.1577, 22.2793], [114.1650, 22.2820]]
+      },
+      "properties": {
+        "ROUTE_ID": 101,
+        "COMPANY_CODE": "KMB",
+        "ROUTE_NAMEC": "101R",
+        "ROUTE_NAMEE": "101R",
+        "ROUTE_TYPE": 1,
+        "SERVICE_MODE": "R",
+        "FULL_FARE": 12.0,
+        "LOC_START_NAMEC": "中環",
+        "LOC_START_NAMEE": "Central",
+        "LOC_END_NAMEC": "觀塘",
+        "LOC_END_NAMEE": "Kwun Tong",
+        "ROUTE_SEQ": 1,
+        "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[114.1577, 22.2793], [114.1650, 22.2820]]
+      },
+      "properties": {
+        "ROUTE_ID": 5,
+        "COMPANY_CODE": "KMB",
+        "ROUTE_NAMEC": "5X",
+        "ROUTE_NAMEE": "5X",
+        "ROUTE_TYPE": 1,
+        "SERVICE_MODE": "R",
+        "FULL_FARE": 8.5,
+        "LOC_START_NAMEC": "尖沙咀",
+        "LOC_START_NAMEE": "Tsim Sha Tsui",
+        "LOC_END_NAMEC": "旺角",
+        "LOC_END_NAMEE": "Mong Kok",
+        "ROUTE_SEQ": 1,
+        "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+      }
+    }
+  ]
+}

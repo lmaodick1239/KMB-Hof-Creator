@@ -1,0 +1,38 @@
+[
+  {
+    "ROUTE_ID": 101,
+    "ROUTE_SEQ": 1,
+    "DAY_CODE": 1,
+    "ON_SEQ": 1,
+    "OFF_SEQ": 2,
+    "PRICE": 5.4,
+    "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+  },
+  {
+    "ROUTE_ID": 101,
+    "ROUTE_SEQ": 1,
+    "DAY_CODE": 1,
+    "ON_SEQ": 1,
+    "OFF_SEQ": 5,
+    "PRICE": 12.0,
+    "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+  },
+  {
+    "ROUTE_ID": 101,
+    "ROUTE_SEQ": 1,
+    "DAY_CODE": 31,
+    "ON_SEQ": 3,
+    "OFF_SEQ": 5,
+    "PRICE": 8.2,
+    "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+  },
+  {
+    "ROUTE_ID": 5,
+    "ROUTE_SEQ": 1,
+    "DAY_CODE": 1,
+    "ON_SEQ": 1,
+    "OFF_SEQ": 3,
+    "PRICE": 8.5,
+    "LAST_UPDATE_DATE": "2026-10-25 12:00:00"
+  }
+]
