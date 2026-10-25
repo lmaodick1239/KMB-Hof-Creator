@@ -14,6 +14,7 @@ from .models import (
     StopRecord,
     TerminusRecord,
 )
+from .termini import TerminusError, load_termini
 
 __all__ = [
     "Dataset",
@@ -28,4 +29,6 @@ __all__ = [
     "SequenceRecord",
     "StopRecord",
     "TerminusRecord",
+    "TerminusError",
+    "load_termini",
 ]

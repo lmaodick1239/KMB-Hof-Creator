@@ -1,0 +1,30 @@
+[
+  {
+    "code": "6W-OLY",
+    "route": "6W",
+    "destination": "Olympic",
+    "busfull": "Olympic (Full)",
+    "flip_pages": ["flip/6W_OLY_1.bmp", "flip/6W_OLY_2.bmp"]
+  },
+  {
+    "code": "6W-CHR",
+    "route": "6W",
+    "destination": "Cherryland",
+    "busfull": "Cherryland (Full)",
+    "flip_pages": ["flip/6W_CHR_1.bmp"]
+  },
+  {
+    "code": "101-OB",
+    "route": "101",
+    "destination": "Observatory",
+    "busfull": "",
+    "flip_pages": []
+  },
+  {
+    "code": "101R-ST",
+    "route": "101R",
+    "destination": "Station",
+    "busfull": "Station (Full)",
+    "flip_pages": ["flip/101R_ST.bmp"]
+  }
+]

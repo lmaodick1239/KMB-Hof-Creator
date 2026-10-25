@@ -1,0 +1,16 @@
+[
+  {
+    "code": "TEST-A",
+    "route": "1",
+    "destination": "Terminus A",
+    "busfull": "Terminus A (Full)",
+    "flip_pages": []
+  },
+  {
+    "code": "TEST-B",
+    "route": "1",
+    "destination": "Terminus B",
+    "busfull": "",
+    "flip_pages": []
+  }
+]
