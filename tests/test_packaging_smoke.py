@@ -202,6 +202,50 @@ def test_no_gitignore_in_spec():
         return False
 
 
+def test_font_and_template_requirements_documented():
+    """Test that spec file documents required font and template filenames."""
+    print("\nTesting that font and template requirements are documented...")
+    spec_file = Path(__file__).parent.parent / "KMB-Hof-Creator.spec"
+    
+    try:
+        with open(spec_file, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        required_fonts = [
+            'MicrosoftJhengHei-Bold.ttf',
+            'NewKailun_MingLiU.ttf',
+        ]
+        
+        required_templates = [
+            'pixel.png',
+            'rail.png',
+            'blank_3stop.png',
+            'base_5stop.png',
+            'end_5stop.png',
+        ]
+        
+        all_documented = True
+        
+        for font in required_fonts:
+            if font in content:
+                print(f"  ✓ {font} documented in spec")
+            else:
+                print(f"  ✗ {font} not documented in spec")
+                all_documented = False
+        
+        for template in required_templates:
+            if template in content:
+                print(f"  ✓ {template} documented in spec")
+            else:
+                print(f"  ✗ {template} not documented in spec")
+                all_documented = False
+        
+        return all_documented
+    except Exception as e:
+        print(f"  ✗ Error reading spec file: {e}")
+        return False
+
+
 def main():
     """Run all smoke tests."""
     print("=" * 70)
@@ -216,6 +260,7 @@ def main():
         test_build_scripts_exist,
         test_readme_completeness,
         test_no_gitignore_in_spec,
+        test_font_and_template_requirements_documented,
     ]
     
     results = []

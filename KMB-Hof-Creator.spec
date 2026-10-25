@@ -8,6 +8,19 @@ Builds a one-folder distribution with all required resources:
 - PySide6 plugins
 
 Excludes .gitignorefolder and test fixtures from production bundle.
+
+IMPORTANT: Font and template assets for texture generation are NOT included.
+Users must provide:
+  - app/kmb_hof/fonts/MicrosoftJhengHei-Bold.ttf
+  - app/kmb_hof/fonts/NewKailun_MingLiU.ttf
+  - app/kmb_hof/templates/pixel.png
+  - app/kmb_hof/templates/rail.png
+  - app/kmb_hof/templates/blank_3stop.png
+  - app/kmb_hof/templates/base_5stop.png
+  - app/kmb_hof/templates/end_5stop.png
+
+If these assets are missing, texture generation will fail at preflight with
+clear error messages. HOF and audio generation will continue normally.
 """
 
 import sys

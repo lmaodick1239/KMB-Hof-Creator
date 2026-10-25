@@ -42,30 +42,15 @@ See `requirements.txt` for the complete list. Key dependencies:
 
 ## Installation
 
-### Option 1: Pre-built Binaries (Recommended)
+**Note**: Pre-built binaries are not currently available. Native platform builds and clean-install smoke tests are required before release packages can be published. See [Building from Source](#building-from-source) below.
 
-#### Windows
-
-1. Download `KMB-Hof-Creator-Windows.zip` from releases
-2. Extract to desired location
-3. Run `KMB-Hof-Creator.exe`
-4. (Optional) Install FFmpeg for audio processing
-
-#### Linux
-
-1. Download `KMB-Hof-Creator-Linux.tar.gz` from releases
-2. Extract: `tar -xzf KMB-Hof-Creator-Linux.tar.gz`
-3. Navigate to extracted directory: `cd KMB-Hof-Creator`
-4. Run: `./KMB-Hof-Creator`
-5. (Optional) Install FFmpeg: `sudo apt install ffmpeg` or equivalent
-
-### Option 2: Run from Source
+### Run from Source
 
 #### All Platforms
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/yourusername/KMB-Hof-Creator.git
+   git clone https://github.com/lmaodick1239/KMB-Hof-Creator.git
    cd KMB-Hof-Creator
    ```
 
@@ -189,25 +174,43 @@ Generated outputs follow this structure:
 
 ## Templates and Fonts
 
-### Texture Templates
+**Important**: Texture generation requires licensed font and template assets that are **NOT included** in this repository or packaged builds. You must provide these files before enabling texture output families.
 
-The application includes default templates for texture generation. Custom templates can be placed in the `app/kmb_hof/textures/` directory:
+### Required Fonts
 
-- DPIP templates use BMP format with specific size requirements
-- LED templates use PNG format with transparency support
+Texture generators require two specific font files in `app/kmb_hof/fonts/`:
 
-**Licensing**: Default templates are included with the application. Custom templates must have compatible licensing.
+- **MicrosoftJhengHei-Bold.ttf** - Microsoft JhengHei Bold for Chinese text rendering
+- **NewKailun_MingLiU.ttf** - New Kailun MingLiU for traditional Chinese characters
 
-### Fonts
+**Installation**:
+1. Obtain licensed copies of these fonts
+2. Create directory: `mkdir -p app/kmb_hof/fonts`
+3. Copy font files to `app/kmb_hof/fonts/`
+4. Verify: Files must be readable by Pillow's ImageFont
 
-System fonts are used for text rendering. Required font families:
+**Licensing**: These fonts are proprietary and **must be licensed separately**. The application does not include or redistribute these fonts. Consult the font vendors for licensing terms.
 
-- **Windows**: Typically uses Arial, Segoe UI, or MS Gothic (pre-installed)
-- **Linux**: Install via package manager if missing:
-  - Ubuntu/Debian: `sudo apt install fonts-dejavu fonts-noto-cjk`
-  - Fedora: `sudo dnf install dejavu-fonts google-noto-cjk-fonts`
+**Preflight Failure**: If fonts are missing when texture families are enabled, generation will fail at preflight with status "failed" and clear error messages in the manifest. HOF and audio generation (if enabled) will continue.
 
-**Fallback Behavior**: The application gracefully degrades if preferred fonts are unavailable, using system default fonts.
+### Required Templates
+
+Texture generators require template image files in `app/kmb_hof/templates/`:
+
+- **pixel.png** - LED pixel template
+- **rail.png** - DPIP rail overlay
+- **blank_3stop.png** - 3-stop blank DPIP template
+- **base_5stop.png** - 5-stop base DPIP template  
+- **end_5stop.png** - 5-stop end DPIP template
+
+**Installation**:
+1. Obtain or create compatible template images
+2. Create directory: `mkdir -p app/kmb_hof/templates`
+3. Place template PNG/BMP files in `app/kmb_hof/templates/`
+
+**Licensing**: Template licensing depends on source. If you create custom templates, you control the license. If using third-party templates, ensure you have appropriate usage rights.
+
+**Preflight Failure**: If templates are missing when texture families are enabled, generation will fail at preflight with status "failed". The manifest will clearly report missing assets.
 
 ## Testing
 
