@@ -1,0 +1,1175 @@
+"""Generation orchestration and manifest publishing.
+
+Runs independent family jobs, isolates failures, stages files, publishes valid items,
+and writes atomic manifest with run metadata, input hashes, output paths, and warnings.
+"""
+
+import hashlib
+import json
+import tempfile
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+from .audio import AudioAssemblyResult, assemble_audio
+from .models import (
+    FareDataset,
+    GenerationItemResult,
+    GenerationOptions,
+    GenerationReport,
+    RouteView,
+    StopRecord,
+)
+from .textures.common import (
+    AssetValidationError,
+    FontAssets,
+    TemplateAssets,
+    check_font_assets,
+    check_template_assets,
+    normalize_output_name,
+)
+from .textures.dpip_basic import (
+    DPIPItemResult,
+    generate_dpip_3stop_item,
+    generate_dpip_5stop_item,
+    generate_dpip_8word_item,
+)
+from .textures.dpip_long import (
+    DPIPLongItemResult,
+    generate_dpip_long_color,
+    generate_dpip_long_dot,
+    generate_dpip_long_route,
+    generate_dpip_long_stop_list,
+)
+from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item
+
+
+class GenerationError(Exception):
+    """Base exception for generation operations."""
+
+
+@dataclass(frozen=True)
+class ManifestMetadata:
+    """Manifest metadata for a generation run."""
+
+    run_id: str
+    route: str
+    bound: str
+    route_type: str
+    workbook_id: str
+    workbook_sha256: str
+    workbook_cache_status: str
+    fare_source_url: str
+    fare_source_sha256: str
+    fare_cache_status: str
+    full_fare: str
+    resolved_section_fares: tuple[dict, ...]
+    unresolved_section_fares: tuple[dict, ...]
+    enabled_families: tuple[str, ...]
+    display_system: str
+    audio_root: str
+    asset_root: str
+    project_root: str
+    reviewed_hof_values: dict
+    input_asset_hashes: dict
+    output_items: tuple[dict, ...]
+    warnings: tuple[str, ...]
+
+
+def _compute_file_hash(path: Path) -> str:
+    """Compute SHA-256 hash of file."""
+    if not path.exists():
+        return ""
+    sha256 = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
+def _run_audio_family(
+    route_view: RouteView,
+    audio_root: Path,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run audio generation family.
+    
+    Args:
+        route_view: Route view with stops
+        audio_root: Audio root directory
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="audio",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            audio_result = assemble_audio(
+                cantonese_file=stop.audio_tc,
+                english_file=stop.audio_en,
+                mandarin_file=stop.audio_pth,
+                audio_root=audio_root,
+                output_dir=staging_dir / "audio",
+                english_stem=output_stem,
+            )
+            
+            results.append(
+                GenerationItemResult(
+                    family="audio",
+                    item_key=stop.stop_id,
+                    status=audio_result.status,
+                    output_paths=(audio_result.output_path,),
+                    warnings=audio_result.warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="audio",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Audio assembly failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_led8_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run LED8 generation family.
+    
+    Args:
+        route_view: Route view with stops
+        fonts: Font assets
+        templates: Template assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="led8",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            led_results = generate_led8_item(
+                stop_name=stop.name_tc,
+                chi_text=stop.name_tc,
+                output_stem=output_stem,
+                output_dir=staging_dir / "led8",
+                fonts=fonts,
+                templates=templates,
+            )
+            
+            output_paths = tuple(r.output_path for r in led_results)
+            warnings = tuple(w for r in led_results for w in r.warnings)
+            status = "complete" if all(r.status == "complete" for r in led_results) else "partial"
+            
+            results.append(
+                GenerationItemResult(
+                    family="led8",
+                    item_key=stop.stop_id,
+                    status=status,
+                    output_paths=output_paths,
+                    warnings=warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="led8",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"LED8 generation failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_led6_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run LED6 generation family.
+    
+    Args:
+        route_view: Route view with stops
+        fonts: Font assets
+        templates: Template assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="led6",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            led_results = generate_led6_item(
+                stop_name=stop.name_tc,
+                chi_text=stop.name_tc,
+                output_stem=output_stem,
+                output_dir=staging_dir / "led6",
+                fonts=fonts,
+                templates=templates,
+            )
+            
+            output_paths = tuple(r.output_path for r in led_results)
+            warnings = tuple(w for r in led_results for w in r.warnings)
+            status = "complete" if all(r.status == "complete" for r in led_results) else "partial"
+            
+            results.append(
+                GenerationItemResult(
+                    family="led6",
+                    item_key=stop.stop_id,
+                    status=status,
+                    output_paths=output_paths,
+                    warnings=warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="led6",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"LED6 generation failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_dpip_8word_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP 8-word generation family.
+    
+    Args:
+        route_view: Route view with stops
+        fonts: Font assets
+        templates: Template assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_8word",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            dpip_result = generate_dpip_8word_item(
+                chi_text=stop.name_tc,
+                output_stem=output_stem,
+                output_dir=staging_dir / "dpip_8word",
+                fonts=fonts,
+                templates=templates,
+            )
+            
+            results.append(
+                GenerationItemResult(
+                    family="dpip_8word",
+                    item_key=stop.stop_id,
+                    status=dpip_result.status,
+                    output_paths=(dpip_result.output_path,),
+                    warnings=dpip_result.warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_8word",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"DPIP 8-word generation failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_dpip_3stop_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP 3-stop generation family.
+    
+    Args:
+        route_view: Route view with stops
+        fonts: Font assets
+        templates: Template assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_3stop",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            dpip_result = generate_dpip_3stop_item(
+                chi_text=stop.name_tc,
+                eng_text=stop.name_en,
+                output_stem=output_stem,
+                output_dir=staging_dir / "dpip_3stop",
+                fonts=fonts,
+                templates=templates,
+            )
+            
+            results.append(
+                GenerationItemResult(
+                    family="dpip_3stop",
+                    item_key=stop.stop_id,
+                    status=dpip_result.status,
+                    output_paths=(dpip_result.output_path,),
+                    warnings=dpip_result.warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_3stop",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"DPIP 3-stop generation failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_dpip_5stop_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP 5-stop generation family.
+    
+    Args:
+        route_view: Route view with stops
+        fonts: Font assets
+        templates: Template assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult
+    """
+    results = []
+    
+    for stop in route_view.stops:
+        try:
+            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_5stop",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"Failed to normalize output name: {exc}",),
+                )
+            )
+            continue
+        
+        try:
+            dpip_result = generate_dpip_5stop_item(
+                chi_text=stop.name_tc,
+                eng_text=stop.name_en,
+                output_stem=output_stem,
+                output_dir=staging_dir / "dpip_5stop",
+                fonts=fonts,
+                templates=templates,
+            )
+            
+            results.append(
+                GenerationItemResult(
+                    family="dpip_5stop",
+                    item_key=stop.stop_id,
+                    status=dpip_result.status,
+                    output_paths=(dpip_result.output_path,),
+                    warnings=dpip_result.warnings,
+                )
+            )
+        except Exception as exc:
+            results.append(
+                GenerationItemResult(
+                    family="dpip_5stop",
+                    item_key=stop.stop_id,
+                    status="failed",
+                    output_paths=(),
+                    warnings=(f"DPIP 5-stop generation failed: {exc}",),
+                )
+            )
+    
+    return results
+
+
+def _run_dpip_long_route_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP long-route generation family.
+    
+    Args:
+        route_view: Route view
+        fonts: Font assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult (single item for route)
+    """
+    route_text = route_view.selection.route
+    
+    # Get terminus destination (use first terminus if available)
+    destination_tc = ""
+    destination_en = ""
+    if route_view.termini:
+        destination_tc = route_view.termini[0].destination
+        destination_en = route_view.termini[0].destination
+    
+    try:
+        output_stem = normalize_output_name(f"{route_text}_long_route")
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_route",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"Failed to normalize output name: {exc}",),
+            )
+        ]
+    
+    try:
+        dpip_result = generate_dpip_long_route(
+            route_text=route_text,
+            destination_tc=destination_tc,
+            destination_en=destination_en,
+            output_stem=output_stem,
+            output_dir=staging_dir / "dpip_long_route",
+            fonts=fonts,
+        )
+        
+        return [
+            GenerationItemResult(
+                family="dpip_long_route",
+                item_key=route_text,
+                status=dpip_result.status,
+                output_paths=(dpip_result.output_path,),
+                warnings=dpip_result.warnings,
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_route",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"DPIP long-route generation failed: {exc}",),
+            )
+        ]
+
+
+def _run_dpip_long_color_family(
+    route_view: RouteView,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP long-color generation family.
+    
+    Args:
+        route_view: Route view
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult (single item for route)
+    """
+    route_text = route_view.selection.route
+    
+    try:
+        output_stem = normalize_output_name(f"{route_text}_long_color")
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_color",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"Failed to normalize output name: {exc}",),
+            )
+        ]
+    
+    try:
+        dpip_results = generate_dpip_long_color(
+            served_stops=route_view.stops,
+            output_stem=output_stem,
+            output_dir=staging_dir / "dpip_long_color",
+        )
+        
+        # Handle list result
+        if isinstance(dpip_results, list):
+            output_paths = tuple(r.output_path for r in dpip_results)
+            warnings = tuple(w for r in dpip_results for w in r.warnings)
+            status = "complete" if all(r.status == "complete" for r in dpip_results) else "failed"
+        else:
+            output_paths = (dpip_results.output_path,)
+            warnings = dpip_results.warnings
+            status = dpip_results.status
+        
+        return [
+            GenerationItemResult(
+                family="dpip_long_color",
+                item_key=route_text,
+                status=status,
+                output_paths=output_paths,
+                warnings=warnings,
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_color",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"DPIP long-color generation failed: {exc}",),
+            )
+        ]
+
+
+def _run_dpip_long_dot_family(
+    route_view: RouteView,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP long-dot generation family.
+    
+    Args:
+        route_view: Route view
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult (single item for route)
+    """
+    route_text = route_view.selection.route
+    
+    try:
+        output_stem = normalize_output_name(f"{route_text}_long_dot")
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_dot",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"Failed to normalize output name: {exc}",),
+            )
+        ]
+    
+    try:
+        dpip_results = generate_dpip_long_dot(
+            served_stops=route_view.stops,
+            output_stem=output_stem,
+            output_dir=staging_dir / "dpip_long_dot",
+        )
+        
+        # Handle list result
+        if isinstance(dpip_results, list):
+            output_paths = tuple(r.output_path for r in dpip_results)
+            warnings = tuple(w for r in dpip_results for w in r.warnings)
+            status = "complete" if all(r.status == "complete" for r in dpip_results) else "failed"
+        else:
+            output_paths = (dpip_results.output_path,)
+            warnings = dpip_results.warnings
+            status = dpip_results.status
+        
+        return [
+            GenerationItemResult(
+                family="dpip_long_dot",
+                item_key=route_text,
+                status=status,
+                output_paths=output_paths,
+                warnings=warnings,
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_dot",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"DPIP long-dot generation failed: {exc}",),
+            )
+        ]
+
+
+def _run_dpip_long_stop_list_family(
+    route_view: RouteView,
+    fonts: FontAssets,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run DPIP long-stop-list generation family.
+    
+    Args:
+        route_view: Route view
+        fonts: Font assets
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult (single item for route)
+    """
+    route_text = route_view.selection.route
+    
+    try:
+        output_stem = normalize_output_name(f"{route_text}_long_stop_list")
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_stop_list",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"Failed to normalize output name: {exc}",),
+            )
+        ]
+    
+    try:
+        dpip_results = generate_dpip_long_stop_list(
+            served_stops=route_view.stops,
+            output_stem=output_stem,
+            output_dir=staging_dir / "dpip_long_stop_list",
+            fonts=fonts,
+        )
+        
+        # Handle list result
+        if isinstance(dpip_results, list):
+            output_paths = tuple(r.output_path for r in dpip_results)
+            warnings = tuple(w for r in dpip_results for w in r.warnings)
+            status = "complete" if all(r.status == "complete" for r in dpip_results) else "failed"
+        else:
+            output_paths = (dpip_results.output_path,)
+            warnings = dpip_results.warnings
+            status = dpip_results.status
+        
+        return [
+            GenerationItemResult(
+                family="dpip_long_stop_list",
+                item_key=route_text,
+                status=status,
+                output_paths=output_paths,
+                warnings=warnings,
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_stop_list",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"DPIP long-stop-list generation failed: {exc}",),
+            )
+        ]
+
+
+def run_generation(
+    route_view: RouteView,
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+) -> GenerationReport:
+    """Orchestrate generation families and publish manifest.
+    
+    Runs independent family jobs in isolation, stages files, publishes valid items
+    to stable subfolders, and writes atomic manifest with comprehensive metadata.
+    
+    Args:
+        route_view: Route view with stops, sequences, termini
+        fare_dataset: Fare dataset with routes and section fares
+        options: Generation options with families, paths, display system
+        workbook_metadata: Workbook metadata (id, sha256, cache_status)
+        
+    Returns:
+        GenerationReport with run ID, items, and manifest path
+        
+    Raises:
+        GenerationError: If generation setup fails
+    """
+    run_id = str(uuid.uuid4())
+    
+    # Create staging directory
+    staging_dir = options.project_root / f".staging_{run_id}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        # Preflight asset checks
+        fonts = None
+        templates = None
+        
+        texture_families = {
+            "led8",
+            "led6",
+            "dpip_8word",
+            "dpip_3stop",
+            "dpip_5stop",
+            "dpip_long_route",
+            "dpip_long_stop_list",
+        }
+        
+        if options.families & texture_families:
+            try:
+                fonts = check_font_assets(options.asset_root)
+                templates = check_template_assets(options.asset_root)
+            except AssetValidationError as exc:
+                # If assets fail, disable texture families
+                all_results = []
+                for family in sorted(options.families & texture_families):
+                    all_results.append(
+                        GenerationItemResult(
+                            family=family,
+                            item_key="preflight",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"Asset validation failed: {exc}",),
+                        )
+                    )
+                
+                # Still run audio if enabled
+                if "audio" in options.families:
+                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
+                    all_results.extend(audio_results)
+                
+                manifest_path = options.project_root / "manifest.json"
+                _write_manifest(
+                    manifest_path=manifest_path,
+                    run_id=run_id,
+                    route_view=route_view,
+                    fare_dataset=fare_dataset,
+                    options=options,
+                    workbook_metadata=workbook_metadata,
+                    items=tuple(all_results),
+                )
+                
+                return GenerationReport(
+                    run_id=run_id,
+                    selection=route_view.selection,
+                    items=tuple(all_results),
+                    manifest_path=manifest_path,
+                )
+        
+        # Run families
+        all_results = []
+        
+        # Audio family
+        if "audio" in options.families:
+            try:
+                audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
+                all_results.extend(audio_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="audio",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"Audio family failed: {exc}",),
+                    )
+                )
+        
+        # LED8 family
+        if "led8" in options.families and fonts and templates:
+            try:
+                led8_results = _run_led8_family(route_view, fonts, templates, staging_dir)
+                all_results.extend(led8_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="led8",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"LED8 family failed: {exc}",),
+                    )
+                )
+        
+        # LED6 family
+        if "led6" in options.families and fonts and templates:
+            try:
+                led6_results = _run_led6_family(route_view, fonts, templates, staging_dir)
+                all_results.extend(led6_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="led6",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"LED6 family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP 8-word family
+        if "dpip_8word" in options.families and fonts and templates:
+            try:
+                dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir)
+                all_results.extend(dpip_8word_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_8word",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP 8-word family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP 3-stop family
+        if "dpip_3stop" in options.families and fonts and templates:
+            try:
+                dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
+                all_results.extend(dpip_3stop_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_3stop",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP 3-stop family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP 5-stop family
+        if "dpip_5stop" in options.families and fonts and templates:
+            try:
+                dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
+                all_results.extend(dpip_5stop_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_5stop",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP 5-stop family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP long-route family
+        if "dpip_long_route" in options.families and fonts:
+            try:
+                dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, staging_dir)
+                all_results.extend(dpip_long_route_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_long_route",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP long-route family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP long-color family
+        if "dpip_long_color" in options.families:
+            try:
+                dpip_long_color_results = _run_dpip_long_color_family(route_view, staging_dir)
+                all_results.extend(dpip_long_color_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_long_color",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP long-color family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP long-dot family
+        if "dpip_long_dot" in options.families:
+            try:
+                dpip_long_dot_results = _run_dpip_long_dot_family(route_view, staging_dir)
+                all_results.extend(dpip_long_dot_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_long_dot",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP long-dot family failed: {exc}",),
+                    )
+                )
+        
+        # DPIP long-stop-list family
+        if "dpip_long_stop_list" in options.families and fonts:
+            try:
+                dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, staging_dir)
+                all_results.extend(dpip_long_stop_list_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="dpip_long_stop_list",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"DPIP long-stop-list family failed: {exc}",),
+                    )
+                )
+        
+        # Publish valid items to stable folders
+        _publish_valid_items(staging_dir, options.project_root, all_results)
+        
+        # Write manifest
+        manifest_path = options.project_root / "manifest.json"
+        _write_manifest(
+            manifest_path=manifest_path,
+            run_id=run_id,
+            route_view=route_view,
+            fare_dataset=fare_dataset,
+            options=options,
+            workbook_metadata=workbook_metadata,
+            items=tuple(all_results),
+        )
+        
+        return GenerationReport(
+            run_id=run_id,
+            selection=route_view.selection,
+            items=tuple(all_results),
+            manifest_path=manifest_path,
+        )
+    
+    finally:
+        # Clean up staging directory
+        import shutil
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def _publish_valid_items(
+    staging_dir: Path,
+    project_root: Path,
+    items: list[GenerationItemResult],
+) -> None:
+    """Publish valid items from staging to stable folders.
+    
+    Args:
+        staging_dir: Staging directory
+        project_root: Project root directory
+        items: Generation items
+    """
+    import shutil
+    
+    for item in items:
+        if item.status in ("complete", "partial") and item.output_paths:
+            for output_path in item.output_paths:
+                if output_path.exists():
+                    # Determine target folder
+                    relative_path = output_path.relative_to(staging_dir)
+                    target_path = project_root / relative_path
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    
+                    # Copy to target
+                    shutil.copy2(output_path, target_path)
+
+
+def _write_manifest(
+    manifest_path: Path,
+    run_id: str,
+    route_view: RouteView,
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+    items: tuple[GenerationItemResult, ...],
+) -> None:
+    """Write manifest atomically.
+    
+    Args:
+        manifest_path: Manifest path
+        run_id: Run ID
+        route_view: Route view
+        fare_dataset: Fare dataset
+        options: Generation options
+        workbook_metadata: Workbook metadata
+        items: Generation items
+    """
+    # Compute input asset hashes
+    input_hashes = {}
+    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
+        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        )
+    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
+        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
+        )
+    
+    # Get full fare
+    route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
+    full_fare = ""
+    for route in fare_dataset.routes:
+        if route.route_id == route_id:
+            full_fare = route.full_fare
+            break
+    
+    # Get resolved section fares
+    resolved_fares = []
+    unresolved_fares = []
+    for seq in route_view.sequences:
+        if seq.record_kind == "section":
+            # Section fare lookup would go here
+            # For now, mark as unresolved
+            unresolved_fares.append(
+                {
+                    "route_id": route_id,
+                    "on_seq": seq.sequence,
+                    "reason": "Section fare lookup not implemented",
+                }
+            )
+    
+    # Convert items to dict
+    output_items = []
+    for item in sorted(items, key=lambda x: (x.family, x.item_key)):
+        output_hashes = {}
+        for output_path in item.output_paths:
+            if output_path.exists():
+                output_hashes[str(output_path.relative_to(options.project_root))] = _compute_file_hash(output_path)
+        
+        output_items.append(
+            {
+                "family": item.family,
+                "item_key": item.item_key,
+                "status": item.status,
+                "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
+                "output_hashes": output_hashes,
+                "warnings": list(item.warnings),
+            }
+        )
+    
+    # Build manifest
+    manifest = {
+        "run_id": run_id,
+        "route": route_view.selection.route,
+        "bound": route_view.selection.bound,
+        "route_type": route_view.selection.route_type,
+        "workbook_id": workbook_metadata.get("source_id", ""),
+        "workbook_sha256": workbook_metadata.get("sha256", ""),
+        "workbook_cache_status": workbook_metadata.get("cache_status", ""),
+        "fare_source_url": fare_dataset.source_url,
+        "fare_source_sha256": fare_dataset.source_sha256,
+        "fare_cache_status": fare_dataset.cache_status,
+        "full_fare": full_fare,
+        "resolved_section_fares": resolved_fares,
+        "unresolved_section_fares": unresolved_fares,
+        "enabled_families": sorted(options.families),
+        "display_system": options.display_system,
+        "audio_root": str(options.audio_root),
+        "asset_root": str(options.asset_root),
+        "project_root": str(options.project_root),
+        "reviewed_hof_values": dict(options.reviewed_hof_values),
+        "input_asset_hashes": input_hashes,
+        "output_items": output_items,
+        "warnings": [],
+    }
+    
+    # Write atomically
+    temp_path = manifest_path.with_suffix(".tmp")
+    with open(temp_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    
+    temp_path.replace(manifest_path)

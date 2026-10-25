@@ -1,0 +1,620 @@
+"""Tests for generation orchestration and manifest publishing."""
+
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from app.kmb_hof.generation import run_generation
+from app.kmb_hof.models import (
+    FareDataset,
+    FareRecord,
+    GenerationOptions,
+    RouteFareRecord,
+    RouteSelection,
+    RouteView,
+    SequenceRecord,
+    StopRecord,
+    TerminusRecord,
+)
+
+
+@pytest.fixture
+def temp_project_dir(tmp_path):
+    """Create temporary project directory."""
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    return project_dir
+
+
+@pytest.fixture
+def temp_audio_dir(tmp_path):
+    """Create temporary audio directory with test files."""
+    audio_dir = tmp_path / "audio"
+    audio_dir.mkdir()
+    
+    # Create minimal audio files (stub MP3 headers)
+    for name in ["canton.mp3", "english.mp3", "mandarin.mp3"]:
+        audio_file = audio_dir / name
+        # Write minimal MP3 header (ID3v2 + frame header)
+        audio_file.write_bytes(
+            b"ID3\x04\x00\x00\x00\x00\x00\x00"  # ID3v2.4 header
+            b"\xff\xfb\x90\x00"  # MPEG frame header
+            + b"\x00" * 100  # Padding
+        )
+    
+    return audio_dir
+
+
+@pytest.fixture
+def temp_asset_dir(tmp_path):
+    """Create temporary asset directory with stub fonts/templates."""
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    
+    # Create fonts directory with stub files
+    fonts_dir = asset_dir / "fonts"
+    fonts_dir.mkdir()
+    (fonts_dir / "MicrosoftJhengHei-Bold.ttf").write_bytes(b"stub font")
+    (fonts_dir / "NewKailun_MingLiU.ttf").write_bytes(b"stub font")
+    
+    # Create templates directory with stub files
+    templates_dir = asset_dir / "templates"
+    templates_dir.mkdir()
+    
+    from PIL import Image
+    
+    # Create minimal template images
+    Image.new("RGB", (7, 7), color="white").save(templates_dir / "pixel.png")
+    Image.new("RGB", (1080, 181), color="#e1e6ed").save(templates_dir / "rail.png")
+    Image.new("RGB", (2598, 558), color="#e1e6ed").save(templates_dir / "blank_3stop.png")
+    Image.new("RGB", (2598, 1088), color="#e1e6ed").save(templates_dir / "base_5stop.png")
+    Image.new("RGB", (2598, 307), color="#e1e6ed").save(templates_dir / "end_5stop.png")
+    
+    return asset_dir
+
+
+@pytest.fixture
+def sample_stops():
+    """Sample stop records."""
+    return (
+        StopRecord(
+            stop_id="S001",
+            name_tc="中環碼頭",
+            name_en="Central Ferry Pier",
+            name_pth="Zhonghuan Matou",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S002",
+            name_tc="金鐘站",
+            name_en="Admiralty Station",
+            name_pth="Jinzhong Zhan",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+    )
+
+
+@pytest.fixture
+def sample_route_view(sample_stops):
+    """Sample route view."""
+    return RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=2,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(
+            TerminusRecord(
+                code="T001",
+                route="101",
+                destination="Central",
+                busfull="Bus Full",
+            ),
+        ),
+    )
+
+
+@pytest.fixture
+def sample_fare_dataset():
+    """Sample fare dataset."""
+    return FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+
+
+@pytest.fixture
+def workbook_metadata():
+    """Sample workbook metadata."""
+    return {
+        "source_id": "test_workbook",
+        "sha256": "def456",
+        "cache_status": "fresh",
+    }
+
+
+def test_run_generation_success_audio_only(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test successful generation with audio family only."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    assert report.run_id
+    assert report.selection.route == "101"
+    assert len(report.items) == 2  # Two stops
+    
+    # Check manifest exists
+    assert report.manifest_path.exists()
+    
+    # Parse manifest
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert manifest["run_id"] == report.run_id
+    assert manifest["route"] == "101"
+    assert manifest["bound"] == "O"
+    assert manifest["enabled_families"] == ["audio"]
+    assert len(manifest["output_items"]) == 2
+    
+    # Check audio files published
+    audio_dir = temp_project_dir / "audio"
+    assert audio_dir.exists()
+    assert (audio_dir / "Central Ferry Pier.wav").exists()
+    assert (audio_dir / "Admiralty Station.wav").exists()
+
+
+def test_run_generation_disabled_family(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test generation with disabled family (not in enabled set)."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),  # Only audio, no LED
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check only audio items generated
+    assert all(item.family == "audio" for item in report.items)
+    assert not any(item.family == "led8" for item in report.items)
+    
+    # Check manifest reflects enabled families
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert "led8" not in manifest["enabled_families"]
+    assert "audio" in manifest["enabled_families"]
+
+
+def test_run_generation_one_family_failure_others_succeed(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+    monkeypatch,
+):
+    """Test one family failure does not affect other families."""
+    # Make audio generation fail by removing audio files
+    shutil.rmtree(temp_audio_dir)
+    temp_audio_dir.mkdir()
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio", "dpip_long_color", "dpip_long_dot"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check audio items are partial (missing files)
+    audio_items = [item for item in report.items if item.family == "audio"]
+    assert all(item.status == "partial" for item in audio_items)
+    
+    # Check long color/dot items still generated
+    long_color_items = [item for item in report.items if item.family == "dpip_long_color"]
+    assert len(long_color_items) == 1
+    assert long_color_items[0].status in ("complete", "failed")
+    
+    long_dot_items = [item for item in report.items if item.family == "dpip_long_dot"]
+    assert len(long_dot_items) == 1
+    assert long_dot_items[0].status in ("complete", "failed")
+
+
+def test_run_generation_partial_item_publishing(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test partial items are published with warnings."""
+    # Remove mandarin audio to create partial items
+    (temp_audio_dir / "mandarin.mp3").unlink()
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check items are marked partial
+    assert all(item.status == "partial" for item in report.items if item.family == "audio")
+    
+    # Check audio files still published
+    audio_dir = temp_project_dir / "audio"
+    assert (audio_dir / "Central Ferry Pier.wav").exists()
+    assert (audio_dir / "Admiralty Station.wav").exists()
+    
+    # Check manifest records partial status
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    audio_items = [item for item in manifest["output_items"] if item["family"] == "audio"]
+    assert all(item["status"] == "partial" for item in audio_items)
+
+
+def test_run_generation_manifest_deterministic_order(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test manifest output items are in deterministic order."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio", "dpip_long_color"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    # Check items are sorted by family then item_key
+    items = manifest["output_items"]
+    families = [item["family"] for item in items]
+    
+    # Audio items should come before dpip_long_color (alphabetical)
+    audio_idx = next(i for i, f in enumerate(families) if f == "audio")
+    dpip_idx = next((i for i, f in enumerate(families) if f == "dpip_long_color"), None)
+    
+    if dpip_idx is not None:
+        assert audio_idx < dpip_idx
+    
+    # Within audio family, items should be sorted by item_key
+    audio_items = [item for item in items if item["family"] == "audio"]
+    item_keys = [item["item_key"] for item in audio_items]
+    assert item_keys == sorted(item_keys)
+
+
+def test_run_generation_manifest_includes_full_metadata(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test manifest includes comprehensive metadata."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={"test_key": "test_value"},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    # Check required metadata fields
+    assert manifest["run_id"]
+    assert manifest["route"] == "101"
+    assert manifest["bound"] == "O"
+    assert manifest["route_type"] == "1"
+    assert manifest["workbook_id"] == "test_workbook"
+    assert manifest["workbook_sha256"] == "def456"
+    assert manifest["workbook_cache_status"] == "fresh"
+    assert manifest["fare_source_url"] == "https://example.com/fares.json"
+    assert manifest["fare_source_sha256"] == "abc123"
+    assert manifest["fare_cache_status"] == "fresh"
+    assert manifest["full_fare"] == "4.90"
+    assert manifest["enabled_families"] == ["audio"]
+    assert manifest["display_system"] == "Hanover"
+    assert manifest["audio_root"] == str(temp_audio_dir)
+    assert manifest["asset_root"] == str(temp_asset_dir)
+    assert manifest["project_root"] == str(temp_project_dir)
+    assert manifest["reviewed_hof_values"] == {"test_key": "test_value"}
+    assert isinstance(manifest["input_asset_hashes"], dict)
+    assert isinstance(manifest["output_items"], list)
+    assert isinstance(manifest["warnings"], list)
+
+
+def test_run_generation_manifest_includes_output_hashes(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test manifest includes output file hashes."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    # Check output hashes exist
+    for item in manifest["output_items"]:
+        if item["output_paths"]:
+            assert "output_hashes" in item
+            assert isinstance(item["output_hashes"], dict)
+            
+            # Check each output path has a hash
+            for output_path in item["output_paths"]:
+                assert output_path in item["output_hashes"]
+                assert len(item["output_hashes"][output_path]) == 64  # SHA-256 hex
+
+
+def test_run_generation_missing_assets_fails_texture_families(
+    temp_project_dir,
+    temp_audio_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+    tmp_path,
+):
+    """Test missing assets fail texture families but not audio."""
+    # Create asset dir without fonts
+    empty_asset_dir = tmp_path / "empty_assets"
+    empty_asset_dir.mkdir()
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio", "led8", "dpip_8word"}),
+        audio_root=temp_audio_dir,
+        asset_root=empty_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check audio items succeeded
+    audio_items = [item for item in report.items if item.family == "audio"]
+    assert len(audio_items) == 2
+    assert all(item.status in ("complete", "partial") for item in audio_items)
+    
+    # Check texture families failed with asset errors
+    texture_items = [item for item in report.items if item.family in ("led8", "dpip_8word")]
+    assert all(item.status == "failed" for item in texture_items)
+    assert all("Asset validation failed" in str(item.warnings) for item in texture_items)
+
+
+def test_run_generation_empty_route_view(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test generation with empty route view (no stops)."""
+    empty_route_view = RouteView(
+        selection=RouteSelection(route="999", bound="I", route_type="1"),
+        stops=(),
+        sequences=(),
+        termini=(),
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=empty_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check no items generated (no stops)
+    audio_items = [item for item in report.items if item.family == "audio"]
+    assert len(audio_items) == 0
+    
+    # Check manifest still written
+    assert report.manifest_path.exists()
+
+
+def test_run_generation_staging_cleanup(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test staging directory is cleaned up after generation."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check no staging directories remain
+    staging_dirs = list(temp_project_dir.glob(".staging_*"))
+    assert len(staging_dirs) == 0
+
+
+def test_run_generation_long_families_single_item(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test long families generate single route-level item."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"dpip_long_color", "dpip_long_dot"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check one item per long family (route-level, not per-stop)
+    long_color_items = [item for item in report.items if item.family == "dpip_long_color"]
+    assert len(long_color_items) == 1
+    assert long_color_items[0].item_key == "101"
+    
+    long_dot_items = [item for item in report.items if item.family == "dpip_long_dot"]
+    assert len(long_dot_items) == 1
+    assert long_dot_items[0].item_key == "101"
