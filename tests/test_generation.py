@@ -618,3 +618,424 @@ def test_run_generation_long_families_single_item(
     long_dot_items = [item for item in report.items if item.family == "dpip_long_dot"]
     assert len(long_dot_items) == 1
     assert long_dot_items[0].item_key == "101"
+
+
+def test_section_fare_resolution_exact_match(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test section fare exact match resolution."""
+    # Create route view with section marker BETWEEN stops
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=50,
+                stop_id="SECT_A",
+                record_kind="section",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=100,
+                stop_id="S002",
+
+                record_kind="stop",
+
+            ),
+        ),
+        termini=(),
+    )
+    
+    # Create fare dataset with section fare
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(
+                    FareRecord(
+                        route_id="101-O",
+                        route_seq=1,
+                        day_code=1,
+                        on_seq=1,
+                        off_seq=100,
+                        price="2.50",
+                        last_update_date="2024-01-01",
+                    ),
+                ),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has resolved section fare
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert len(manifest["resolved_section_fares"]) == 1
+    resolved = manifest["resolved_section_fares"][0]
+    assert resolved["route_id"] == "101-O"
+    assert resolved["route_seq"] == 1
+    assert resolved["section_seq"] == 50
+    assert resolved["on_seq"] == 1
+    assert resolved["off_seq"] == 100
+    assert resolved["day_code"] == 1
+    assert resolved["price"] == "2.50"
+    assert resolved["last_update_date"] == "2024-01-01"
+    
+    assert len(manifest["unresolved_section_fares"]) == 0
+
+
+def test_section_fare_resolution_no_match(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test section fare unresolved when no matching fare record."""
+    # Create route view with section marker
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=50,
+                stop_id="SECT_A",
+                record_kind="section",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=100,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    # Create fare dataset WITHOUT section fare
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(),  # Empty
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has unresolved section fare
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert len(manifest["resolved_section_fares"]) == 0
+    assert len(manifest["unresolved_section_fares"]) == 1
+    
+    unresolved = manifest["unresolved_section_fares"][0]
+    assert unresolved["route_id"] == "101-O"
+    assert unresolved["route_seq"] == 1
+    assert unresolved["section_seq"] == 50
+    assert unresolved["on_seq"] == 1
+    assert unresolved["off_seq"] == 100
+    assert "No matching fare record found" in unresolved["reason"]
+
+
+def test_section_fare_resolution_conflicting_records(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test section fare unresolved when conflicting fare records exist."""
+    # Create route view with section marker
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=50,
+                stop_id="SECT_A",
+                record_kind="section",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=100,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    # Create fare dataset with CONFLICTING section fares (different day_code)
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(
+                    FareRecord(
+                        route_id="101-O",
+                        route_seq=1,
+                        day_code=1,
+                        on_seq=1,
+                        off_seq=100,
+                        price="2.50",
+                        last_update_date="2024-01-01",
+                    ),
+                    FareRecord(
+                        route_id="101-O",
+                        route_seq=1,
+                        day_code=2,
+                        on_seq=1,
+                        off_seq=100,
+                        price="3.00",
+                        last_update_date="2024-01-01",
+                    ),
+                ),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has unresolved with conflict reason
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert len(manifest["resolved_section_fares"]) == 0
+    assert len(manifest["unresolved_section_fares"]) == 1
+    
+    unresolved = manifest["unresolved_section_fares"][0]
+    assert unresolved["route_id"] == "101-O"
+    assert unresolved["section_seq"] == 50
+    assert "Conflicting fares: 2 records" in unresolved["reason"]
+    assert "conflicting_fares" in unresolved
+    assert len(unresolved["conflicting_fares"]) == 2
+
+
+def test_section_fare_resolution_route_not_in_dataset(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test section fare unresolved when route not in FareDataset."""
+    # Create route view with section marker
+    route_view = RouteView(
+        selection=RouteSelection(route="999", bound="I", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(
+                route="999",
+                bound="I",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="999",
+                bound="I",
+                route_type="1",
+                sequence=50,
+                stop_id="SECT_A",
+                record_kind="section",
+            ),
+            SequenceRecord(
+                route="999",
+                bound="I",
+                route_type="1",
+                sequence=100,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    # Create fare dataset WITHOUT route 999-I
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has unresolved with route not found reason
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert len(manifest["resolved_section_fares"]) == 0
+    assert len(manifest["unresolved_section_fares"]) == 1
+    
+    unresolved = manifest["unresolved_section_fares"][0]
+    assert unresolved["route_id"] == "999-I"
+    assert "Route 999-I not found in FareDataset" in unresolved["reason"]
+
+
+def test_section_fare_resolution_no_sections(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test section fare resolution with no section markers."""
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has no section fares
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert len(manifest["resolved_section_fares"]) == 0
+    assert len(manifest["unresolved_section_fares"]) == 0

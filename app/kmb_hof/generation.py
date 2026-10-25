@@ -1110,17 +1110,118 @@ def _write_manifest(
     # Get resolved section fares
     resolved_fares = []
     unresolved_fares = []
+    
+    # Find matching route fare record
+    route_fare_record = None
+    for route in fare_dataset.routes:
+        if route.route_id == route_id:
+            route_fare_record = route
+            break
+    
+    # Build served stop sequence map (sequence -> position)
+    served_stop_sequences = []
+    for seq in route_view.sequences:
+        if seq.record_kind == "stop":
+            served_stop_sequences.append(seq.sequence)
+    
+    # Process section markers
     for seq in route_view.sequences:
         if seq.record_kind == "section":
-            # Section fare lookup would go here
-            # For now, mark as unresolved
-            unresolved_fares.append(
-                {
-                    "route_id": route_id,
-                    "on_seq": seq.sequence,
-                    "reason": "Section fare lookup not implemented",
-                }
-            )
+            section_seq = seq.sequence
+            
+            # Find on_seq (last served stop before section)
+            on_seq = None
+            for served_seq in reversed(served_stop_sequences):
+                if served_seq < section_seq:
+                    on_seq = served_seq
+                    break
+            
+            # Find off_seq (first served stop after section)
+            off_seq = None
+            for served_seq in served_stop_sequences:
+                if served_seq > section_seq:
+                    off_seq = served_seq
+                    break
+            
+            # If we have both on_seq and off_seq, look up fare
+            if on_seq is not None and off_seq is not None:
+                if route_fare_record is None:
+                    unresolved_fares.append(
+                        {
+                            "route_id": route_id,
+                            "section_seq": section_seq,
+                            "on_seq": on_seq,
+                            "off_seq": off_seq,
+                            "reason": f"Route {route_id} not found in FareDataset",
+                        }
+                    )
+                else:
+                    # Search section_fares for exact match
+                    matched_fares = []
+                    for fare in route_fare_record.section_fares:
+                        if (
+                            fare.route_id == route_id
+                            and fare.route_seq == route_fare_record.route_seq
+                            and fare.on_seq == on_seq
+                            and fare.off_seq == off_seq
+                        ):
+                            matched_fares.append(fare)
+                    
+                    if len(matched_fares) == 0:
+                        unresolved_fares.append(
+                            {
+                                "route_id": route_id,
+                                "route_seq": route_fare_record.route_seq,
+                                "section_seq": section_seq,
+                                "on_seq": on_seq,
+                                "off_seq": off_seq,
+                                "reason": "No matching fare record found",
+                            }
+                        )
+                    elif len(matched_fares) == 1:
+                        resolved_fares.append(
+                            {
+                                "route_id": route_id,
+                                "route_seq": route_fare_record.route_seq,
+                                "section_seq": section_seq,
+                                "on_seq": on_seq,
+                                "off_seq": off_seq,
+                                "day_code": matched_fares[0].day_code,
+                                "price": matched_fares[0].price,
+                                "last_update_date": matched_fares[0].last_update_date,
+                            }
+                        )
+                    else:
+                        # Multiple conflicting matches
+                        unresolved_fares.append(
+                            {
+                                "route_id": route_id,
+                                "route_seq": route_fare_record.route_seq,
+                                "section_seq": section_seq,
+                                "on_seq": on_seq,
+                                "off_seq": off_seq,
+                                "reason": f"Conflicting fares: {len(matched_fares)} records with different day_code/price",
+                                "conflicting_fares": [
+                                    {
+                                        "day_code": fare.day_code,
+                                        "price": fare.price,
+                                        "last_update_date": fare.last_update_date,
+                                    }
+                                    for fare in matched_fares
+                                ],
+                            }
+                        )
+            else:
+                # Missing on_seq or off_seq
+                unresolved_fares.append(
+                    {
+                        "route_id": route_id,
+                        "section_seq": section_seq,
+                        "on_seq": on_seq,
+                        "off_seq": off_seq,
+                        "reason": f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}",
+                    }
+                )
     
     # Convert items to dict
     output_items = []
