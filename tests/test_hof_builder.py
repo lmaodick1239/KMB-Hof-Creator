@@ -1,0 +1,660 @@
+"""Tests for HOF builder that creates Hanover/Gorba objects from canonical data."""
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from HOF import HOF_Gorba, HOF_Hanover
+from app.kmb_hof.hof_builder import (
+    HOFBuilderError,
+    UnresolvedField,
+    UnresolvedHOFResult,
+    build_hof_from_route,
+)
+from app.kmb_hof.models import (
+    FareDataset,
+    FareRecord,
+    RouteFareRecord,
+    RouteSelection,
+    RouteView,
+    SequenceRecord,
+    StopRecord,
+    TerminusRecord,
+)
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def sample_route_view() -> RouteView:
+    """Create sample RouteView with 3 stops."""
+    stops = (
+        StopRecord(
+            stop_id="S001",
+            name_tc="中環",
+            name_en="Central",
+            name_pth="",
+            audio_tc="central_tc.mp3",
+            audio_en="central_en.mp3",
+            audio_pth=""
+        ),
+        StopRecord(
+            stop_id="S002",
+            name_tc="金鐘",
+            name_en="Admiralty",
+            name_pth="",
+            audio_tc="admiralty_tc.mp3",
+            audio_en="admiralty_en.mp3",
+            audio_pth="phth.mp3"
+        ),
+        StopRecord(
+            stop_id="S003",
+            name_tc="灣仔",
+            name_en="Wan Chai",
+            name_pth="",
+            audio_tc="wanchai_tc.mp3",
+            audio_en="wanchai_en.mp3",
+            audio_pth=""
+        ),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 3, "S003", record_kind="stop"),
+    )
+    
+    return RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+
+
+@pytest.fixture
+def sample_termini() -> tuple[TerminusRecord, ...]:
+    """Create sample terminus records."""
+    return (
+        TerminusRecord(
+            code="101R-Y",
+            route="101R",
+            destination="Wan Chai",
+            busfull="Bus Full",
+            flip_pages=()
+        ),
+        TerminusRecord(
+            code="101R-Z",
+            route="101R",
+            destination="Central",
+            busfull="",
+            flip_pages=()
+        ),
+    )
+
+
+@pytest.fixture
+def sample_fare_dataset() -> FareDataset:
+    """Create sample fare dataset."""
+    section1 = FareRecord("101R", 1, 1, 1, 2, "5.4")
+    section2 = FareRecord("101R", 1, 1, 2, 3, "8.2")
+    
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        company_code="KMB",
+        full_fare="12.0",
+        section_fares=(section1, section2)
+    )
+    
+    return FareDataset(routes=(route_fare,))
+
+
+def test_build_hanover_hof_creates_hanover_instance(sample_route_view, sample_termini):
+    """Test that building Hanover HOF returns HOF_Hanover instance."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Hanover"
+    )
+    
+    assert isinstance(result, UnresolvedHOFResult)
+    assert isinstance(result.hof, HOF_Hanover)
+    assert not isinstance(result.hof, HOF_Gorba)
+
+
+def test_build_gorba_hof_creates_gorba_instance(sample_route_view, sample_termini):
+    """Test that building Gorba HOF returns HOF_Gorba instance."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Gorba"
+    )
+    
+    assert isinstance(result, UnresolvedHOFResult)
+    assert isinstance(result.hof, HOF_Gorba)
+
+
+def test_hof_has_correct_name_from_route(sample_route_view, sample_termini):
+    """Test that HOF name defaults to route string."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert result.hof.name == "101R-Y"
+
+
+def test_hof_uses_custom_name_when_provided(sample_route_view, sample_termini):
+    """Test that HOF uses custom name when provided."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        name="Custom Route Name"
+    )
+    
+    assert result.hof.name == "Custom Route Name"
+
+
+def test_hof_has_correct_servicetrip(sample_route_view, sample_termini):
+    """Test that HOF has correct service trip text."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        servicetrip="Test Service"
+    )
+    
+    assert result.hof.servicetrip == "Test Service"
+
+
+def test_terminus_records_added_to_hof(sample_route_view, sample_termini):
+    """Test that terminus records are added to HOF."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert len(result.hof.termini) == 2
+    assert result.hof.termini[0].destination == "Wan Chai"
+    assert result.hof.termini[1].destination == "Central"
+
+
+def test_stopreporter_records_added_for_each_stop(sample_route_view, sample_termini):
+    """Test that stopreporter records are added for each served stop."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert len(result.hof.stopreporter) == 3
+    assert result.hof.stopreporter[0].name == "Central"
+    assert result.hof.stopreporter[1].name == "Admiralty"
+    assert result.hof.stopreporter[2].name == "Wan Chai"
+
+
+def test_stopreporter_uses_stop_id_as_busstopid(sample_route_view, sample_termini):
+    """Test that stopreporter uses stop_id as busstopID."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert result.hof.stopreporter[0].busstopID == "S001"
+    assert result.hof.stopreporter[1].busstopID == "S002"
+    assert result.hof.stopreporter[2].busstopID == "S003"
+
+
+def test_stopreporter_eng_display_from_stop_name_en(sample_route_view, sample_termini):
+    """Test that stopreporter EngDisplay uses stop name_en."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert result.hof.stopreporter[0].EngDisplay == "Central"
+    assert result.hof.stopreporter[1].EngDisplay == "Admiralty"
+    assert result.hof.stopreporter[2].EngDisplay == "Wan Chai"
+
+
+def test_ddu_record_added_for_route(sample_route_view, sample_termini):
+    """Test that DDU record is added for the route."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert len(result.hof.ddu) == 1
+    assert result.hof.ddu[0].RTNO == "101R"
+
+
+def test_ddu_section_times_match_stop_count(sample_route_view, sample_termini):
+    """Test that DDU section times match number of stops."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert result.hof.ddu[0].sectiontimes_Y == 3
+    assert result.hof.ddu[0].sectiontimes_Z == 3
+
+
+def test_infosystem_records_added(sample_route_view, sample_termini):
+    """Test that infosystem records are added."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    assert len(result.hof.infosystem) == 1
+    assert result.hof.infosystem[0].route == "101R"
+
+
+def test_infosystem_stop_lists_populated(sample_route_view, sample_termini):
+    """Test that infosystem stop lists are populated."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    info = result.hof.infosystem[0]
+    assert len(info.busstop_list1_class._busstops) == 3
+    assert info.busstop_list1_class._busstops[0] == "Central"
+    assert info.busstop_list1_class._busstops[1] == "Admiralty"
+    assert info.busstop_list1_class._busstops[2] == "Wan Chai"
+
+
+def test_infosystem_direction_names_from_termini(sample_route_view, sample_termini):
+    """Test that infosystem direction names come from terminus destinations."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    info = result.hof.infosystem[0]
+    assert info.direction1 == "Wan Chai"
+    assert info.direction2 == "Central"
+
+
+def test_unresolved_flip_pages_when_empty(sample_route_view, sample_termini):
+    """Test that empty flip pages are tracked as unresolved."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini
+    )
+    
+    # Both termini have empty flip_pages
+    flip_unresolved = [u for u in result.unresolved if u.field_name == "flip_pages"]
+    assert len(flip_unresolved) == 2
+    assert "terminus 101R-Y" in flip_unresolved[0].context
+    assert "No flip page images" in flip_unresolved[0].reason
+
+
+def test_unresolved_audio_when_no_audio_root(sample_route_view, sample_termini):
+    """Test that audio durations are unresolved when no audio_root provided."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        audio_root=None
+    )
+    
+    # Without audio_root, audio durations default to 0
+    assert result.hof.stopreporter[0].ChiSeconds == 0
+    assert result.hof.stopreporter[0].EngSeconds == 0
+
+
+def test_unresolved_audio_when_files_missing(sample_route_view, sample_termini):
+    """Test that missing audio files are tracked as unresolved."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audio_root = Path(tmpdir)
+        
+        result = build_hof_from_route(
+            route_view=sample_route_view,
+            termini=sample_termini,
+            audio_root=audio_root
+        )
+        
+        # All audio files are missing, so should have unresolved entries
+        audio_unresolved = [u for u in result.unresolved 
+                           if u.field_name in ("ChiSeconds", "EngSeconds", "ManSeconds")]
+        
+        # 3 stops × 2-3 audio files each = multiple unresolved
+        assert len(audio_unresolved) > 0
+        assert any("Audio file not found" in u.reason for u in audio_unresolved)
+
+
+def test_unresolved_full_fare_when_no_fare_dataset(sample_route_view, sample_termini):
+    """Test that full fare is tracked as unresolved when no fare data."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        fare_dataset=None
+    )
+    
+    fare_unresolved = [u for u in result.unresolved if u.field_name == "full_fare"]
+    assert len(fare_unresolved) == 1
+    assert "route 101R" in fare_unresolved[0].context
+    assert "No fare data available" in fare_unresolved[0].reason
+
+
+def test_ddu_prices_from_fare_dataset(sample_route_view, sample_termini, sample_fare_dataset):
+    """Test that DDU prices are populated from fare dataset."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        fare_dataset=sample_fare_dataset
+    )
+    
+    # Full fare should be used for DDU prices
+    assert result.hof.ddu[0].Outbound_price == 12.0
+    assert result.hof.ddu[0].Inbound_price == 12.0
+
+
+def test_no_unresolved_full_fare_when_fare_dataset_provided(sample_route_view, sample_termini, sample_fare_dataset):
+    """Test that full fare is not unresolved when fare dataset has the route."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        fare_dataset=sample_fare_dataset
+    )
+    
+    fare_unresolved = [u for u in result.unresolved if u.field_name == "full_fare"]
+    assert len(fare_unresolved) == 0
+
+
+def test_warnings_for_unknown_stops():
+    """Test that warnings are issued for stops not in dataset."""
+    # Create route view with sequence referencing unknown stop
+    stops = (
+        StopRecord(stop_id="S001", name_en="Central"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S999", record_kind="stop"),  # Unknown
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=()
+    )
+    
+    assert len(result.warnings) > 0
+    assert any("S999" in w for w in result.warnings)
+    assert any("not found in dataset" in w for w in result.warnings)
+
+
+def test_section_records_ignored():
+    """Test that section marker records are not added to stopreporter."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Central"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT-01", record_kind="section"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=()
+    )
+    
+    # Only 1 stop should be added, section marker ignored
+    assert len(result.hof.stopreporter) == 1
+    assert result.hof.stopreporter[0].name == "Central"
+
+
+def test_annotation_records_ignored():
+    """Test that annotation records are not added to stopreporter."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Central"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 999, "ATTEN-01", record_kind="annotation"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=()
+    )
+    
+    # Only 1 stop should be added, annotation ignored
+    assert len(result.hof.stopreporter) == 1
+
+
+def test_gorba_terminus_with_direction(sample_route_view):
+    """Test that Gorba terminus extracts direction from code."""
+    termini = (
+        TerminusRecord(
+            code="101R-Y",
+            route="101R",
+            destination="Wan Chai",
+            busfull="",
+            flip_pages=()
+        ),
+        TerminusRecord(
+            code="101R-Z",
+            route="101R",
+            destination="Central",
+            busfull="",
+            flip_pages=()
+        ),
+    )
+    
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=termini,
+        display_system="Gorba"
+    )
+    
+    # Gorba terminus should have direction set
+    assert isinstance(result.hof, HOF_Gorba)
+    assert len(result.hof.termini) == 2
+    # Direction is set through Gorba-specific terminus class
+    assert result.hof.termini[0].direction in (0, 1, 2)
+
+
+def test_hof_output_format_hanover(sample_route_view, sample_termini):
+    """Test that Hanover HOF can be exported to string format."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Hanover"
+    )
+    
+    output = result.hof.showfullhof()
+    
+    assert "[name]" in output
+    assert "101R-Y" in output
+    assert "[addterminus]" in output or "[addterminus_list]" in output
+    assert "[addbusstop]" in output or "[addbusstop_list]" in output
+    assert "[infosystem_trip]" in output
+    assert "[infosystem_busstop_list]" in output
+
+
+def test_hof_output_format_gorba(sample_route_view, sample_termini):
+    """Test that Gorba HOF can be exported to string format."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Gorba"
+    )
+    
+    output = result.hof.showfullhof()
+    
+    assert "[name]" in output
+    assert "101R-Y" in output
+    assert "Wan Chai" in output or "Central" in output
+
+
+def test_hanover_hof_snapshot(sample_route_view, sample_termini):
+    """Snapshot test for Hanover HOF output structure."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Hanover",
+        name="Test Route"
+    )
+    
+    output = result.hof.showfullhof()
+    
+    # Verify key sections are present in correct order
+    assert output.index("[name]") < output.index("[servicetrip]")
+    assert output.index("[servicetrip]") < output.index("stringcount_terminus")
+    assert "Test Route" in output
+    assert "Not In Service" in output
+    
+    # Verify terminus records
+    assert "Wan Chai" in output
+    assert "Central" in output
+    
+    # Verify stop records
+    assert "Central" in output
+    assert "Admiralty" in output
+    
+    # Verify infosystem
+    assert "[infosystem_trip]" in output
+    assert "[infosystem_busstop_list]" in output
+
+
+def test_gorba_hof_snapshot(sample_route_view, sample_termini):
+    """Snapshot test for Gorba HOF output structure."""
+    result = build_hof_from_route(
+        route_view=sample_route_view,
+        termini=sample_termini,
+        display_system="Gorba",
+        name="Test Route"
+    )
+    
+    output = result.hof.showfullhof()
+    
+    # Verify key sections
+    assert "[name]" in output
+    assert "Test Route" in output
+    assert "Not In Service" in output
+    
+    # Verify terminus records with Gorba encoding
+    assert "Wan Chai" in output
+    assert "Central" in output
+
+
+def test_empty_route_view():
+    """Test building HOF with no stops."""
+    route_view = RouteView(
+        selection=RouteSelection("999", "Y", "bus"),
+        stops=(),
+        sequences=()
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=()
+    )
+    
+    assert len(result.hof.stopreporter) == 0
+    assert len(result.hof.termini) == 0
+    assert len(result.hof.ddu) == 1  # DDU always added
+
+
+def test_stop_name_fallback_to_stop_id():
+    """Test that stop_id is used as name when name_en is empty."""
+    stops = (
+        StopRecord(stop_id="S001", name_tc="中環", name_en="", name_pth=""),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=()
+    )
+    
+    # Should use stop_id as name
+    assert result.hof.stopreporter[0].name == "S001"
+
+
+def test_eng_display_fallback_chain():
+    """Test EngDisplay fallback: name_en -> name_tc -> stop_id."""
+    # Test 1: name_en present
+    stops1 = (StopRecord(stop_id="S001", name_tc="中環", name_en="Central"),)
+    route_view1 = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops1,
+        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),)
+    )
+    result1 = build_hof_from_route(route_view1, termini=())
+    assert result1.hof.stopreporter[0].EngDisplay == "Central"
+    
+    # Test 2: name_en empty, name_tc present
+    stops2 = (StopRecord(stop_id="S002", name_tc="中環", name_en=""),)
+    route_view2 = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops2,
+        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S002", record_kind="stop"),)
+    )
+    result2 = build_hof_from_route(route_view2, termini=())
+    assert result2.hof.stopreporter[0].EngDisplay == "中環"
+    
+    # Test 3: Both empty, use stop_id
+    stops3 = (StopRecord(stop_id="S003", name_tc="", name_en=""),)
+    route_view3 = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops3,
+        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S003", record_kind="stop"),)
+    )
+    result3 = build_hof_from_route(route_view3, termini=())
+    assert result3.hof.stopreporter[0].EngDisplay == "S003"
+
+
+def test_unresolved_result_is_frozen():
+    """Test that UnresolvedHOFResult is immutable."""
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=(),
+        sequences=()
+    )
+    
+    result = build_hof_from_route(route_view, termini=())
+    
+    # Should be frozen dataclass
+    with pytest.raises(AttributeError):
+        result.unresolved = ()  # type: ignore
+
+
+def test_unresolved_field_is_frozen():
+    """Test that UnresolvedField is immutable."""
+    field = UnresolvedField(
+        field_name="test",
+        context="test context",
+        reason="test reason"
+    )
+    
+    with pytest.raises(AttributeError):
+        field.field_name = "modified"  # type: ignore
