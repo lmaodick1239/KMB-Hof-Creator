@@ -658,3 +658,291 @@ def test_unresolved_field_is_frozen():
     
     with pytest.raises(AttributeError):
         field.field_name = "modified"  # type: ignore
+
+
+def test_stopreporter_section_fares_from_exact_fare_records():
+    """Test that exact section fares populate from FareDataset."""
+    # Create route with 3 stops at sequences 1, 2, 3
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S002", name_en="Stop 2"),
+        StopRecord(stop_id="S003", name_en="Stop 3"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 3, "S003", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    # Create fare dataset with exact section records
+    # Outbound: seq 1→3 = $12.0, seq 2→3 = $8.2
+    # Inbound: seq 1→1 = $0.0, seq 1→2 = $5.4, seq 1→3 = $12.0
+    fare_records = (
+        FareRecord("101R", 1, 1, 1, 3, "12.0"),  # Stop 1 to Stop 3 (outbound)
+        FareRecord("101R", 1, 1, 2, 3, "8.2"),   # Stop 2 to Stop 3 (outbound)
+        FareRecord("101R", 1, 1, 1, 2, "5.4"),   # Stop 1 to Stop 2 (inbound)
+    )
+    
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="12.0",
+        section_fares=fare_records
+    )
+    
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=fare_dataset
+    )
+    
+    # Stop 1 (seq 1): outbound 1→3=$12.0, inbound N/A (origin)
+    assert result.hof.stopreporter[0].Outbound_sectionfare == 12.0
+    # Inbound for first stop should be unresolved (no fare record for 1→1)
+    
+    # Stop 2 (seq 2): outbound 2→3=$8.2, inbound 1→2=$5.4
+    assert result.hof.stopreporter[1].Outbound_sectionfare == 8.2
+    assert result.hof.stopreporter[1].Inbound_sectionfare == 5.4
+    
+    # Stop 3 (seq 3): outbound N/A (destination), inbound 1→3=$12.0
+    # Outbound for last stop should be unresolved (no fare record for 3→3)
+    assert result.hof.stopreporter[2].Inbound_sectionfare == 12.0
+
+
+def test_stopreporter_unresolved_section_fares_when_no_match():
+    """Test that unmatched section fares remain unresolved."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S002", name_en="Stop 2"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    # Create fare dataset with NO matching section records
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="10.0",
+        section_fares=()  # Empty section fares
+    )
+    
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=fare_dataset
+    )
+    
+    # All section fares should be unresolved (returns stop name, not numeric)
+    # When raw value is -1.0, HOF.py returns stop name as fallback
+    assert result.hof.stopreporter[0].Outbound_sectionfare == "Stop 1"
+    assert result.hof.stopreporter[0].Inbound_sectionfare == "Stop 1"
+    assert result.hof.stopreporter[1].Outbound_sectionfare == "Stop 2"
+    assert result.hof.stopreporter[1].Inbound_sectionfare == "Stop 2"
+    
+    # Should have unresolved entries
+    section_unresolved = [
+        u for u in result.unresolved
+        if "sectionfare" in u.field_name.lower()
+    ]
+    assert len(section_unresolved) > 0
+    assert any("No fare record" in u.reason for u in section_unresolved)
+
+
+def test_stopreporter_section_fares_unresolved_without_fare_dataset():
+    """Test that section fares are -1.0 when no fare dataset provided."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S002", name_en="Stop 2"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=None  # No fare dataset
+    )
+    
+    # All section fares should default to unresolved (returns stop name)
+    # When raw value is -1.0, HOF.py returns stop name as fallback
+    assert result.hof.stopreporter[0].Outbound_sectionfare == "Stop 1"
+    assert result.hof.stopreporter[0].Inbound_sectionfare == "Stop 1"
+    assert result.hof.stopreporter[1].Outbound_sectionfare == "Stop 2"
+    assert result.hof.stopreporter[1].Inbound_sectionfare == "Stop 2"
+
+
+def test_stopreporter_section_fares_partial_matches():
+    """Test that some section fares populate while others remain unresolved."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S002", name_en="Stop 2"),
+        StopRecord(stop_id="S003", name_en="Stop 3"),
+    )
+    
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 3, "S003", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    # Only some fare records available
+    fare_records = (
+        FareRecord("101R", 1, 1, 1, 3, "12.0"),  # Stop 1 outbound, Stop 3 inbound
+        FareRecord("101R", 1, 1, 1, 2, "5.4"),   # Stop 2 inbound
+    )
+    
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="12.0",
+        section_fares=fare_records
+    )
+    
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=fare_dataset
+    )
+    
+    # Stop 1 (seq=1): outbound 1→3=$12.0, inbound 1→1 (no match)
+    assert result.hof.stopreporter[0].Outbound_sectionfare == 12.0
+    # Unresolved fares return stop name (HOF.py default behavior for -1.0)
+    assert result.hof.stopreporter[0].Inbound_sectionfare == "Stop 1"
+    
+    # Stop 2 (seq=2): outbound 2→3 (no match), inbound 1→2=$5.4
+    assert result.hof.stopreporter[1].Outbound_sectionfare == "Stop 2"
+    assert result.hof.stopreporter[1].Inbound_sectionfare == 5.4
+    
+    # Stop 3 (seq=3): outbound 3→3 (no match), inbound 1→3=$12.0
+    assert result.hof.stopreporter[2].Outbound_sectionfare == "Stop 3"
+    assert result.hof.stopreporter[2].Inbound_sectionfare == 12.0
+
+
+def test_stopreporter_section_fares_with_non_contiguous_sequences():
+    """Test section fares with gaps in sequence numbers."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S005", name_en="Stop 5"),
+        StopRecord(stop_id="S010", name_en="Stop 10"),
+    )
+    
+    # Non-contiguous sequences: 1, 5, 10
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 5, "S005", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 10, "S010", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    # Fare records using actual sequence numbers
+    fare_records = (
+        FareRecord("101R", 1, 1, 1, 10, "15.0"),   # S001 → S010
+        FareRecord("101R", 1, 1, 5, 10, "10.0"),   # S005 → S010
+        FareRecord("101R", 1, 1, 1, 5, "7.0"),     # S001 → S005
+    )
+    
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="15.0",
+        section_fares=fare_records
+    )
+    
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=fare_dataset
+    )
+    
+    # Verify correct fare lookups with non-contiguous sequences
+    assert result.hof.stopreporter[0].Outbound_sectionfare == 15.0  # 1→10
+    assert result.hof.stopreporter[1].Outbound_sectionfare == 10.0  # 5→10
+    assert result.hof.stopreporter[1].Inbound_sectionfare == 7.0    # 1→5
+    assert result.hof.stopreporter[2].Inbound_sectionfare == 15.0   # 1→10
+
+
+def test_stopreporter_section_fares_ignore_section_markers():
+    """Test that section markers don't interfere with fare lookups."""
+    stops = (
+        StopRecord(stop_id="S001", name_en="Stop 1"),
+        StopRecord(stop_id="S002", name_en="Stop 2"),
+    )
+    
+    # Include section marker at seq=998
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT-01", record_kind="section"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("101R", "Y", "bus"),
+        stops=stops,
+        sequences=sequences
+    )
+    
+    fare_records = (
+        FareRecord("101R", 1, 1, 1, 2, "6.0"),
+    )
+    
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="6.0",
+        section_fares=fare_records
+    )
+    
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        termini=(),
+        fare_dataset=fare_dataset
+    )
+    
+    # Only 2 stopreporter entries (section marker excluded)
+    assert len(result.hof.stopreporter) == 2
+    
+    # Fare lookup should work correctly (1→2, not affected by seq=998)
+    assert result.hof.stopreporter[0].Outbound_sectionfare == 6.0
+    assert result.hof.stopreporter[1].Inbound_sectionfare == 6.0
+

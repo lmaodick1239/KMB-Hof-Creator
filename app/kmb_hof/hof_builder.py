@@ -149,6 +149,22 @@ def build_hof_from_route(
     # Build stop_id to StopRecord lookup
     stop_lookup = {stop.stop_id: stop for stop in route_view.stops}
     
+    # Build sequence position lookup for fare mapping
+    # Maps stop_id to sequence number for served stops only
+    stop_sequences = {
+        seq.stop_id: seq.sequence
+        for seq in route_view.sequences
+        if seq.record_kind == "stop"
+    }
+    
+    # Find first and last stop sequences for fare lookups
+    served_sequences = [
+        seq.sequence for seq in route_view.sequences
+        if seq.record_kind == "stop"
+    ]
+    first_seq = min(served_sequences) if served_sequences else 1
+    last_seq = max(served_sequences) if served_sequences else 1
+    
     # Add terminus records
     for terminus_rec in termini:
         # Extract direction from code (e.g., "101R-Y" or "101R-Z")
@@ -239,19 +255,56 @@ def build_hof_from_route(
                     suggested_value="0"
                 ))
         
-        # Try to find fare prices from FareDataset
-        # For now, use -1.0 to indicate unresolved (HOF.py handles this)
+        # Derive exact section fares from FareDataset
         outbound_fare = -1.0
         inbound_fare = -1.0
         
-        # If we have fare data, try to find section prices
-        # This is a simplified approach - real implementation would need
-        # to map sequence positions to fare on/off sequences
-        if fare_dataset:
-            # For outbound: try to find fare from this stop to end
-            # For inbound: try to find fare in reverse direction
-            # This is placeholder logic - needs proper sequence-to-fare mapping
-            pass
+        if fare_dataset and seq.stop_id in stop_sequences:
+            current_seq = stop_sequences[seq.stop_id]
+            
+            # Outbound: fare from current stop to last stop
+            outbound_price = _find_fare_price(
+                route_id=route_view.selection.route,
+                on_seq=current_seq,
+                off_seq=last_seq,
+                fare_dataset=fare_dataset
+            )
+            if outbound_price is not None:
+                outbound_fare = outbound_price
+            else:
+                # Track unresolved if we have fare data but no match
+                unresolved.append(UnresolvedField(
+                    field_name="Outbound_sectionfare",
+                    context=f"stop {stop.stop_id} ({stop.name_en})",
+                    reason=f"No fare record for seq {current_seq} to {last_seq}",
+                    suggested_value="0.0"
+                ))
+            
+            # Inbound: fare from first stop to current stop (reverse direction)
+            inbound_price = _find_fare_price(
+                route_id=route_view.selection.route,
+                on_seq=first_seq,
+                off_seq=current_seq,
+                fare_dataset=fare_dataset
+            )
+            if inbound_price is not None:
+                inbound_fare = inbound_price
+            else:
+                # Track unresolved if we have fare data but no match
+                unresolved.append(UnresolvedField(
+                    field_name="Inbound_sectionfare",
+                    context=f"stop {stop.stop_id} ({stop.name_en})",
+                    reason=f"No fare record for seq {first_seq} to {current_seq}",
+                    suggested_value="0.0"
+                ))
+        elif fare_dataset:
+            # Have fare dataset but stop not in sequences (shouldn't happen)
+            unresolved.append(UnresolvedField(
+                field_name="section_fare",
+                context=f"stop {stop.stop_id}",
+                reason="Stop sequence position not found",
+                suggested_value="0.0"
+            ))
         
         # Add stopreporter through public API
         eng_display = stop.name_en or stop.name_tc or stop.stop_id
