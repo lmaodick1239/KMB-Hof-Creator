@@ -7,3 +7,9 @@ Pillow>=10.0.0
 # Packaging and standalone executable generation (build.py, mainwindow.spec)
 pyinstaller>=6.0.0
 
+# Workbook, audio, metadata, and test support
+openpyxl>=3.1.0
+pydub>=0.25.1
+mutagen>=1.47.0
+pytest>=8.0.0
+
