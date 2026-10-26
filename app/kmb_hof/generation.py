@@ -1118,8 +1118,8 @@ def run_generation(
                     )
                 )
         
-        # Publish valid items to stable folders
-        _publish_valid_items(staging_dir, options.project_root, all_results)
+        # Publish valid items to stable folders and get updated paths
+        published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
         # Write manifest
         manifest_path = options.project_root / "manifest.json"
@@ -1130,13 +1130,13 @@ def run_generation(
             fare_dataset=fare_dataset,
             options=options,
             workbook_metadata=workbook_metadata,
-            items=tuple(all_results),
+            items=tuple(published_results),
         )
         
         return GenerationReport(
             run_id=run_id,
             selections=(route_view.selection,),
-            items=tuple(all_results),
+            items=tuple(published_results),
             manifest_path=manifest_path,
         )
     
@@ -1225,7 +1225,7 @@ def run_generation_multi(
             # Audio family
             if "audio" in options.families:
                 try:
-                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir / route_prefix)
+                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
                     all_results.extend(audio_results)
                 except Exception as exc:
                     all_results.append(
@@ -1242,7 +1242,7 @@ def run_generation_multi(
             if fonts and templates:
                 if "led8" in options.families:
                     try:
-                        led8_results = _run_led8_family(route_view, fonts, staging_dir / route_prefix)
+                        led8_results = _run_led8_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(led8_results)
                     except Exception as exc:
                         all_results.append(
@@ -1257,7 +1257,7 @@ def run_generation_multi(
                 
                 if "led6" in options.families:
                     try:
-                        led6_results = _run_led6_family(route_view, fonts, staging_dir / route_prefix)
+                        led6_results = _run_led6_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(led6_results)
                     except Exception as exc:
                         all_results.append(
@@ -1273,7 +1273,7 @@ def run_generation_multi(
                 # DPIP families
                 if "dpip_8word" in options.families:
                     try:
-                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_8word_results)
                     except Exception as exc:
                         all_results.append(
@@ -1288,7 +1288,7 @@ def run_generation_multi(
                 
                 if "dpip_3stop" in options.families:
                     try:
-                        dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_3stop_results)
                     except Exception as exc:
                         all_results.append(
@@ -1303,7 +1303,7 @@ def run_generation_multi(
                 
                 if "dpip_5stop" in options.families:
                     try:
-                        dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_5stop_results)
                     except Exception as exc:
                         all_results.append(
@@ -1318,7 +1318,7 @@ def run_generation_multi(
                 
                 if "dpip_long_route" in options.families:
                     try:
-                        dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, staging_dir)
                         all_results.extend(dpip_long_route_results)
                     except Exception as exc:
                         all_results.append(
@@ -1331,39 +1331,9 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_long_color" in options.families:
-                    try:
-                        dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir / route_prefix)
-                        all_results.extend(dpip_long_color_results)
-                    except Exception as exc:
-                        all_results.append(
-                            GenerationItemResult(
-                                family="dpip_long_color",
-                                item_key=f"{route_prefix}_all",
-                                status="failed",
-                                output_paths=(),
-                                warnings=(f"DPIP long-color family failed for {route_prefix}: {exc}",),
-                            )
-                        )
-                
-                if "dpip_long_dot" in options.families:
-                    try:
-                        dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir / route_prefix)
-                        all_results.extend(dpip_long_dot_results)
-                    except Exception as exc:
-                        all_results.append(
-                            GenerationItemResult(
-                                family="dpip_long_dot",
-                                item_key=f"{route_prefix}_all",
-                                status="failed",
-                                output_paths=(),
-                                warnings=(f"DPIP long-dot family failed for {route_prefix}: {exc}",),
-                            )
-                        )
-                
                 if "dpip_long_stop_list" in options.families:
                     try:
-                        dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, staging_dir)
                         all_results.extend(dpip_long_stop_list_results)
                     except Exception as exc:
                         all_results.append(
@@ -1375,6 +1345,37 @@ def run_generation_multi(
                                 warnings=(f"DPIP long-stop-list family failed for {route_prefix}: {exc}",),
                             )
                         )
+            
+            # DPIP long families that don't need fonts/templates
+            if "dpip_long_color" in options.families:
+                try:
+                    dpip_long_color_results = _run_dpip_long_color_family(route_view, staging_dir)
+                    all_results.extend(dpip_long_color_results)
+                except Exception as exc:
+                    all_results.append(
+                        GenerationItemResult(
+                            family="dpip_long_color",
+                            item_key=f"{route_prefix}_all",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"DPIP long-color family failed for {route_prefix}: {exc}",),
+                        )
+                    )
+            
+            if "dpip_long_dot" in options.families:
+                try:
+                    dpip_long_dot_results = _run_dpip_long_dot_family(route_view, staging_dir)
+                    all_results.extend(dpip_long_dot_results)
+                except Exception as exc:
+                    all_results.append(
+                        GenerationItemResult(
+                            family="dpip_long_dot",
+                            item_key=f"{route_prefix}_all",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"DPIP long-dot family failed for {route_prefix}: {exc}",),
+                        )
+                    )
             
             # HOF family - accumulate into project-level HOF
             if "hof" in options.families:
@@ -1453,8 +1454,8 @@ def run_generation_multi(
                     )
                 )
         
-        # Publish valid items
-        _publish_valid_items(staging_dir, options.project_root, all_results)
+        # Publish valid items and get updated paths
+        published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
         # Write manifest (use first route for now, will be updated to include all)
         manifest_path = options.project_root / "manifest.json"
@@ -1465,13 +1466,13 @@ def run_generation_multi(
             fare_dataset=fare_dataset,
             options=options,
             workbook_metadata=workbook_metadata,
-            items=tuple(all_results),
+            items=tuple(published_results),
         )
         
         return GenerationReport(
             run_id=run_id,
             selections=tuple(rv.selection for rv in route_views),
-            items=tuple(all_results),
+            items=tuple(published_results),
             manifest_path=manifest_path,
         )
     
@@ -1486,18 +1487,24 @@ def _publish_valid_items(
     staging_dir: Path,
     project_root: Path,
     items: list[GenerationItemResult],
-) -> None:
-    """Publish valid items from staging to stable folders.
+) -> list[GenerationItemResult]:
+    """Publish valid items from staging to stable folders and return updated items.
     
     Args:
         staging_dir: Staging directory
         project_root: Project root directory
-        items: Generation items
+        items: Generation items with staging paths
+        
+    Returns:
+        List of GenerationItemResult with published paths
     """
     import shutil
     
+    published_items = []
+    
     for item in items:
         if item.status in ("complete", "partial") and item.output_paths:
+            published_paths = []
             for output_path in item.output_paths:
                 if output_path.exists():
                     # Determine target folder
@@ -1507,6 +1514,26 @@ def _publish_valid_items(
                     
                     # Copy to target
                     shutil.copy2(output_path, target_path)
+                    published_paths.append(target_path)
+                else:
+                    # Keep original path if file doesn't exist
+                    published_paths.append(output_path)
+            
+            # Create new item with published paths
+            published_items.append(
+                GenerationItemResult(
+                    family=item.family,
+                    item_key=item.item_key,
+                    status=item.status,
+                    output_paths=tuple(published_paths),
+                    warnings=item.warnings,
+                )
+            )
+        else:
+            # Keep items with no outputs or failed status as-is
+            published_items.append(item)
+    
+    return published_items
 
 
 def _write_manifest(

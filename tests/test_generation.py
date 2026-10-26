@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.kmb_hof.generation import run_generation
+from app.kmb_hof.generation import run_generation, run_generation_multi
 from app.kmb_hof.models import (
     FareDataset,
     FareRecord,
@@ -1039,3 +1039,415 @@ def test_section_fare_resolution_no_sections(
     
     assert len(manifest["resolved_section_fares"]) == 0
     assert len(manifest["unresolved_section_fares"]) == 0
+
+
+def test_run_generation_multi_single_hof_output(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test multi-route generation produces single project-level HOF output."""
+    route1_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    route2_view = RouteView(
+        selection=RouteSelection(route="102", bound="I", route_type="1"),
+        stops=sample_stops[1:],
+        sequences=(
+            SequenceRecord(
+                route="102",
+                bound="I",
+                route_type="1",
+                sequence=1,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(),
+            ),
+            RouteFareRecord(
+                route_id="102-I",
+                company_code="KMB",
+                route_name_en="102",
+                full_fare="5.50",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation_multi(
+        route_views=(route1_view, route2_view),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check single project-level HOF item
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert len(hof_items) == 1
+    assert hof_items[0].item_key == "project"
+    assert hof_items[0].status in ("complete", "partial")
+    
+    # Check HOF outputs published to project root
+    hof_dir = temp_project_dir / "hof"
+    assert hof_dir.exists()
+    assert (hof_dir / "project_hof_v1.hof").exists()
+    assert (hof_dir / "project_hof_v2.hof").exists()
+    assert (hof_dir / "project_hof.db").exists()
+    
+    # Check manifest has multiple routes
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert "routes" in manifest
+    assert len(manifest["routes"]) == 2
+    assert manifest["routes"][0]["route"] == "101"
+    assert manifest["routes"][0]["bound"] == "O"
+    assert manifest["routes"][0]["full_fare"] == "4.90"
+    assert manifest["routes"][1]["route"] == "102"
+    assert manifest["routes"][1]["bound"] == "I"
+    assert manifest["routes"][1]["full_fare"] == "5.50"
+
+
+def test_run_generation_multi_texture_families_separate(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test multi-route generation keeps texture families separate per route."""
+    route1_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    route2_view = RouteView(
+        selection=RouteSelection(route="102", bound="I", route_type="1"),
+        stops=sample_stops[1:],
+        sequences=(
+            SequenceRecord(
+                route="102",
+                bound="I",
+                route_type="1",
+                sequence=1,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    fare_dataset = FareDataset(
+        routes=(),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio", "dpip_long_color"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation_multi(
+        route_views=(route1_view, route2_view),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check audio items for both routes
+    audio_items = [item for item in report.items if item.family == "audio"]
+    assert len(audio_items) == 2  # One per stop
+    
+    # Check long color items (one per route)
+    long_color_items = [item for item in report.items if item.family == "dpip_long_color"]
+    assert len(long_color_items) == 2  # One per route
+    
+    # Check outputs published
+    audio_dir = temp_project_dir / "audio"
+    assert audio_dir.exists()
+    assert (audio_dir / "Central Ferry Pier.wav").exists()
+    assert (audio_dir / "Admiralty Station.wav").exists()
+
+
+def test_run_generation_multi_manifest_route_level_fares(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test multi-route manifest includes route-level fare metadata."""
+    route1_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=50,
+                stop_id="SECT_A",
+                record_kind="section",
+            ),
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=100,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    route2_view = RouteView(
+        selection=RouteSelection(route="102", bound="I", route_type="1"),
+        stops=sample_stops[1:],
+        sequences=(
+            SequenceRecord(
+                route="102",
+                bound="I",
+                route_type="1",
+                sequence=1,
+                stop_id="S002",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="4.90",
+                route_seq=1,
+                section_fares=(
+                    FareRecord(
+                        route_id="101-O",
+                        route_seq=1,
+                        day_code=1,
+                        on_seq=1,
+                        off_seq=100,
+                        price="2.50",
+                        last_update_date="2024-01-01",
+                    ),
+                ),
+            ),
+            RouteFareRecord(
+                route_id="102-I",
+                company_code="KMB",
+                route_name_en="102",
+                full_fare="5.50",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation_multi(
+        route_views=(route1_view, route2_view),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check manifest has route-level fare metadata
+    with open(report.manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    
+    assert "routes" in manifest
+    assert len(manifest["routes"]) == 2
+    
+    # Check route 1 has section fare resolved
+    route1_info = manifest["routes"][0]
+    assert route1_info["route"] == "101"
+    assert route1_info["full_fare"] == "4.90"
+    assert len(route1_info["resolved_section_fares"]) == 1
+    assert route1_info["resolved_section_fares"][0]["section_seq"] == 50
+    assert route1_info["resolved_section_fares"][0]["price"] == "2.50"
+    
+    # Check route 2 has no section fares
+    route2_info = manifest["routes"][1]
+    assert route2_info["route"] == "102"
+    assert route2_info["full_fare"] == "5.50"
+    assert len(route2_info["resolved_section_fares"]) == 0
+
+
+def test_run_generation_multi_staging_cleanup(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test multi-route staging directory is cleaned up after generation."""
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation_multi(
+        route_views=(route_view,),
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check no staging directories remain
+    staging_dirs = list(temp_project_dir.glob(".staging_*"))
+    assert len(staging_dirs) == 0
+    
+    # Check outputs were published
+    audio_dir = temp_project_dir / "audio"
+    assert audio_dir.exists()
+
+
+def test_run_generation_multi_output_paths_point_to_published(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    sample_fare_dataset,
+    workbook_metadata,
+):
+    """Test multi-route output paths point to published locations, not staging."""
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(
+            SequenceRecord(
+                route="101",
+                bound="O",
+                route_type="1",
+                sequence=1,
+                stop_id="S001",
+                record_kind="stop",
+            ),
+        ),
+        termini=(),
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation_multi(
+        route_views=(route_view,),
+        fare_dataset=sample_fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check all output paths exist and don't contain staging
+    for item in report.items:
+        for output_path in item.output_paths:
+            assert output_path.exists(), f"Output path {output_path} does not exist"
+            assert ".staging_" not in str(output_path), f"Output path {output_path} contains staging directory"
+            assert output_path.is_relative_to(temp_project_dir)
