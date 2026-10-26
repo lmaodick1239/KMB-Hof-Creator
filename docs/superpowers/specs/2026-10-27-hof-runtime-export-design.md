@@ -58,8 +58,8 @@ vehicle script, rather than generic family folders.
 Required path families include:
 
 - `GX7767Electronics/GX7767_GPSHoilun/Sound/<runtime-name>.wav`
-- `GX7767Electronics/GX7767_GPSHoilun/Paper_Sign/<runtime-name>.png`
 - `GX7767Electronics/GX7767_GPSHoilun/mon/<runtime-name>.bmp`
+- `GX7767Electronics/GX7767_GPSHoilun/6mon/<runtime-name>.bmp` # for 6 word displays
 - `GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/8_words_chi/<runtime-name>.png`
 - `GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/3_stop_mon/<runtime-name>/<index>02.png`
 - `GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/LONG_route/<runtime-name>.png`
