@@ -210,7 +210,11 @@ def _validate_geojson(raw_bytes: bytes) -> dict[str, Any]:
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise FareDataError(f"Invalid JSON: {e}") from e
+        try:
+            # Attempt to decode as UTF-8 with BOM
+            data = json.loads(raw_bytes.decode("utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e2:
+            raise FareDataError(f"Invalid JSON: {e}; {e2}") from e2
     
     if not isinstance(data, dict):
         raise FareDataError("Top-level JSON must be an object")

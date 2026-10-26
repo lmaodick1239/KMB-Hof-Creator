@@ -2,7 +2,89 @@
 
 from typing import Literal
 
-from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord
+from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset
+
+
+def _build_section_boundaries(
+    classified_sequences: list[SequenceRecord],
+    selection: RouteSelection,
+    fare_dataset: FareDataset | None = None,
+) -> tuple[SectionBoundary, ...]:
+    """
+    Build section boundary markers from SECT records and fare data.
+    
+    SECT markers typically appear at seq=998, which sorts after regular stops
+    numerically. However, in the original data file order, SECT998 appears
+    BEFORE the stop it marks. We identify the "next stop" as the first regular
+    stop with sequence number LESS than 998 that comes after the SECT in the
+    sorted list.
+    
+    Args:
+        classified_sequences: List of classified SequenceRecord objects (sorted by sequence)
+        selection: Route selection for fare lookup
+        fare_dataset: Optional fare dataset for fare resolution
+        
+    Returns:
+        Tuple of SectionBoundary objects
+    """
+    boundaries: list[SectionBoundary] = []
+    
+    # Build list of regular stop sequences for lookup
+    regular_stops = [s for s in classified_sequences if s.record_kind == "stop"]
+    
+    for seq in classified_sequences:
+        if seq.record_kind == "section":
+            # The SECT marker (seq=998) marks a boundary before a regular stop
+            # Find the first regular stop that comes AFTER this SECT in the original order
+            # Since we're sorted numerically, we need to look at stops BEFORE the SECT
+            # that would have originally come after it in file order
+            
+            # Strategy: the next regular stop sequence number tells us where the section starts
+            # Look for the smallest regular stop sequence that's > last seen regular stop before this SECT
+            next_stop_seq = None
+            
+            # Find the position of this SECT in the list
+            sect_idx = classified_sequences.index(seq)
+            
+            # Look backwards to find the last regular stop before this SECT (numerically)
+            last_stop_seq_before_sect = None
+            for i in range(sect_idx - 1, -1, -1):
+                if classified_sequences[i].record_kind == "stop":
+                    last_stop_seq_before_sect = classified_sequences[i].sequence
+                    break
+            
+            # Now find the first regular stop AFTER that sequence
+            if last_stop_seq_before_sect is not None:
+                for stop in regular_stops:
+                    if stop.sequence > last_stop_seq_before_sect:
+                        next_stop_seq = stop.sequence
+                        break
+            elif regular_stops:
+                # No stop before SECT, so first stop is the target
+                next_stop_seq = regular_stops[0].sequence
+            
+            # Try to resolve fare
+            fare_amount = "N/A"
+            if fare_dataset:
+                for route_fare in fare_dataset.routes:
+                    if route_fare.route_id == selection.route:
+                        for fare in route_fare.section_fares:
+                            # Match on SECT sequence or next stop sequence
+                            if fare.on_seq == seq.sequence or (next_stop_seq and fare.on_seq == next_stop_seq):
+                                fare_amount = f"${fare.price}"
+                                break
+                        break
+            
+            boundary = SectionBoundary(
+                sect_id=seq.stop_id,
+                sequence=seq.sequence,
+                next_stop_seq=next_stop_seq,
+                fare_amount=fare_amount,
+                route_id=selection.route,
+            )
+            boundaries.append(boundary)
+    
+    return tuple(boundaries)
 
 
 class RouteDataError(Exception):
@@ -54,7 +136,11 @@ class RouteDataService:
         self.dataset = dataset
         self._stop_lookup = {stop.stop_id: stop for stop in dataset.stops}
     
-    def select(self, selection: RouteSelection) -> RouteView:
+    def select(
+        self, 
+        selection: RouteSelection,
+        fare_dataset: FareDataset | None = None,
+    ) -> RouteView:
         """
         Select route sequences matching exact route, bound, and type.
         
@@ -125,9 +211,15 @@ class RouteDataService:
             )
             classified_sequences.append(classified_seq)
         
+        # Build section boundaries
+        section_boundaries = _build_section_boundaries(
+            classified_sequences, selection, fare_dataset
+        )
+        
         return RouteView(
             selection=selection,
             stops=tuple(served_stops),
             sequences=tuple(classified_sequences),
             termini=(),  # Termini not handled in this task
+            section_boundaries=section_boundaries,
         )

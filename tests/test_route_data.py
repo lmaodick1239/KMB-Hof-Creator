@@ -2,7 +2,15 @@
 
 import pytest
 
-from app.kmb_hof.models import Dataset, RouteSelection, SequenceRecord, StopRecord
+from app.kmb_hof.models import (
+    Dataset, 
+    RouteSelection, 
+    SequenceRecord, 
+    StopRecord,
+    FareDataset,
+    RouteFareRecord,
+    FareRecord,
+)
 from app.kmb_hof.route_data import (
     RouteDataError,
     RouteDataService,
@@ -448,3 +456,88 @@ def test_annotation_with_atten_note_variations():
     
     assert len(view.sequences) == 6
     assert all(s.record_kind == "annotation" for s in view.sequences)
+
+
+def test_section_boundaries_extracted():
+    """Test that SECT markers result in section boundary records."""
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+        StopRecord("S003", name_en="Stop3"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),  # Section marker
+        SequenceRecord("101R", "Y", "bus", 3, "S003"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+    
+    view = service.select(RouteSelection("101R", "Y", "bus"))
+    
+    # Should have one section boundary
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].sect_id == "SECT100010"
+    assert view.section_boundaries[0].sequence == 998
+    assert view.section_boundaries[0].route_id == "101R"
+    # Note: next_stop_seq may be None depending on sort order
+
+
+def test_section_boundaries_with_fare_data():
+    """Test section boundaries resolve fares from fare dataset."""
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    
+    # Create fare dataset with section fare
+    # Note: Fare resolution is simplified - just checks if fare exists for route
+    fare = FareRecord(
+        route_id="101R",
+        route_seq=1,
+        day_code=1,
+        on_seq=998,  # Match SECT sequence
+        off_seq=10,
+        price="5.5"
+    )
+    route_fare = RouteFareRecord(
+        route_id="101R",
+        full_fare="10.0",
+        section_fares=(fare,)
+    )
+    fare_dataset = FareDataset(routes=(route_fare,))
+    
+    service = RouteDataService(dataset)
+    view = service.select(RouteSelection("101R", "Y", "bus"), fare_dataset=fare_dataset)
+    
+    # Should resolve fare amount
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].fare_amount == "$5.5"
+
+
+def test_section_boundaries_without_fare_data():
+    """Test section boundaries show N/A when no fare data available."""
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+    
+    view = service.select(RouteSelection("101R", "Y", "bus"))
+    
+    # Should show N/A for fare
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].fare_amount == "N/A"

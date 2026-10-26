@@ -55,6 +55,16 @@ class SequenceRecord:
 
 
 @dataclass(frozen=True)
+class SectionBoundary:
+    """Section fare boundary marker extracted from sequences and fare data."""
+    sect_id: str  # e.g., "SECT100010"
+    sequence: int  # Sequence number where SECT appears (typically 998)
+    next_stop_seq: int | None  # Sequence of the following regular stop
+    fare_amount: str  # Section fare amount (e.g., "$5.5")
+    route_id: str  # Route identifier
+
+
+@dataclass(frozen=True)
 class TerminusRecord:
     code: str
     route: str
@@ -91,6 +101,7 @@ class RouteView:
     stops: tuple[StopRecord, ...] = ()
     sequences: tuple[SequenceRecord, ...] = ()
     termini: tuple[TerminusRecord, ...] = ()
+    section_boundaries: tuple[SectionBoundary, ...] = ()
 
 
 @dataclass(frozen=True)

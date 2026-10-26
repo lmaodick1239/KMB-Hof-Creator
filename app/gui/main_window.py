@@ -57,6 +57,7 @@ class MainWindow(QMainWindow):
         self.project_root: Path | None = None
         self.audio_root: Path | None = None
         self.asset_root: Path | None = None
+        self.display_system: str = "Hanover"  # Save display system from welcome screen
         
         # Cache status
         self.workbook_cache_status: str = ""
@@ -216,7 +217,7 @@ class MainWindow(QMainWindow):
             self,
             "Fetch Workbook",
             "Enter Workbook ID (URL or Google Sheets ID):",
-            text="1NzdI7ktcv2G8Ly2BHd-Hih-nnJPtSMg2d7BQCWt5Am4"
+            text="188l5UhBZCs5mXlgId8o6dT_0fVqBF-hI"
         )
         
         if not ok or not workbook_id:
@@ -286,6 +287,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Fare data loaded: {len(self.fare_dataset.routes)} routes ({self.fare_cache_status})"
         )
+        
+        # Save display system from welcome screen before switching panels
+        if self.comboBox_type:
+            self.display_system = self.comboBox_type.currentText()
         
         # Switch to generation panel
         self._load_generation_panel()
@@ -391,7 +396,7 @@ class MainWindow(QMainWindow):
     @Slot(QListWidgetItem, QListWidgetItem)
     def _on_route_selection_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None):
         """Handle route selection change - build RouteView and update preview."""
-        if not current or not self.route_data_service:
+        if not current or not self.route_data_service or not self.dataset:
             self.current_route_view = None
             if self.textEdit_route_preview:
                 self.textEdit_route_preview.clear()
@@ -401,21 +406,44 @@ class MainWindow(QMainWindow):
         
         route_id = current.text()
         
-        # For now, assume outbound (O) and route_type "1" as defaults
-        # In a full implementation, user would select these
-        selection = RouteSelection(route=route_id, bound="O", route_type="1")
+        # Find all unique bound/route_type combinations for this route
+        variants = set()
+        for seq in self.dataset.sequences:
+            if seq.route == route_id:
+                variants.add((seq.bound, seq.route_type))
+        
+        if not variants:
+            if self.textEdit_route_preview:
+                self.textEdit_route_preview.setPlainText(f"No sequences found for route {route_id}")
+            if self.pushButton_generate:
+                self.pushButton_generate.setEnabled(False)
+            return
+        
+        # Sort variants: prefer O (outbound) before I (inbound), then by route_type
+        sorted_variants = sorted(variants, key=lambda x: (x[0] != "O", x[0], x[1]))
+        
+        # Use the first variant (typically O/1)
+        bound, route_type = sorted_variants[0]
+        selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
-            self.current_route_view = self.route_data_service.select(selection)
+            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset)
             
             # Update read-only preview
             if self.textEdit_route_preview:
                 preview_text = f"Route: {self.current_route_view.selection.route}\n"
-                preview_text += f"Bound: {self.current_route_view.selection.bound}\n"
+                preview_text += f"Bound: {self.current_route_view.selection.bound} ({'Outbound' if bound == 'O' else 'Inbound'})\n"
                 preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
-                preview_text += f"Stops: {len(self.current_route_view.stops)}\n"
+                
+                if len(sorted_variants) > 1:
+                    preview_text += f"\nOther variants available: "
+                    other_variants = [f"{b}/{t}" for b, t in sorted_variants[1:]]
+                    preview_text += ", ".join(other_variants)
+                    preview_text += "\n"
+                
+                preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
                 preview_text += f"Sequences: {len(self.current_route_view.sequences)}\n"
-                preview_text += f"Termini: {len(self.current_route_view.termini)}\n"
+                preview_text += f"Section boundaries: {len(self.current_route_view.section_boundaries)}\n"
                 self.textEdit_route_preview.setPlainText(preview_text)
             
             # Enable generate button
@@ -423,8 +451,8 @@ class MainWindow(QMainWindow):
                 self.pushButton_generate.setEnabled(True)
                 
         except Exception as e:
-            if self.textEdit_status:
-                self.textEdit_status.append(f"Error selecting route: {str(e)}")
+            if self.textEdit_route_preview:
+                self.textEdit_route_preview.setPlainText(f"Error selecting route: {str(e)}")
             self.current_route_view = None
             if self.pushButton_generate:
                 self.pushButton_generate.setEnabled(False)
@@ -482,10 +510,8 @@ class MainWindow(QMainWindow):
             )
             return
         
-        # Get display system
-        display_system = "Hanover"
-        if self.comboBox_type:
-            display_system = self.comboBox_type.currentText()
+        # Get display system (saved from welcome screen)
+        display_system = self.display_system
         
         # Disable generate, enable cancel
         if self.pushButton_generate:
