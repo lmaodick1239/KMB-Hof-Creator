@@ -444,6 +444,42 @@ class MainWindow(QMainWindow):
                 preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
                 preview_text += f"Sequences: {len(self.current_route_view.sequences)}\n"
                 preview_text += f"Section boundaries: {len(self.current_route_view.section_boundaries)}\n"
+                
+                # Display stop list with section boundaries
+                preview_text += "\n" + "=" * 50 + "\n"
+                preview_text += "STOP LIST\n"
+                preview_text += "=" * 50 + "\n\n"
+                
+                # Build a map of sequence -> stop for quick lookup
+                seq_to_stop = {}
+                for seq in self.current_route_view.sequences:
+                    if seq.record_kind == "stop":
+                        # Find the stop record
+                        stop = next((s for s in self.current_route_view.stops if s.stop_id == seq.stop_id), None)
+                        if stop:
+                            seq_to_stop[seq.sequence] = stop
+                
+                # Build a map of next_stop_seq -> section boundary for insertion
+                section_before = {}
+                for section in self.current_route_view.section_boundaries:
+                    if section.next_stop_seq:
+                        section_before[section.next_stop_seq] = section
+                
+                # Generate stop list with section markers
+                for seq in sorted(self.current_route_view.sequences, key=lambda s: s.sequence):
+                    if seq.record_kind == "stop":
+                        # Check if we need to insert a section marker before this stop
+                        if seq.sequence in section_before:
+                            section = section_before[seq.sequence]
+                            preview_text += f"━━━ SECTION: {section.fare_amount} ━━━\n\n"
+                        
+                        # Display stop
+                        stop = seq_to_stop.get(seq.sequence)
+                        if stop:
+                            preview_text += f"[{seq.sequence}] {stop.name_en}\n"
+                            if stop.name_tc:
+                                preview_text += f"     {stop.name_tc}\n"
+                
                 self.textEdit_route_preview.setPlainText(preview_text)
             
             # Enable generate button
