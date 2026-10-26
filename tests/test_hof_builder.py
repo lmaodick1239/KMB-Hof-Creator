@@ -185,7 +185,10 @@ def test_stopreporter_records_added_for_each_stop(sample_route_view, sample_term
         termini=sample_termini
     )
     
-    assert len(result.hof.stopreporter) == 3
+    # 3 stops + 2 welcome + 2 thank-you = 7 stopreporter records
+    assert len(result.hof.stopreporter) == 7
+    
+    # First 3 should be regular stops
     assert result.hof.stopreporter[0].name == "Central"
     assert result.hof.stopreporter[1].name == "Admiralty"
     assert result.hof.stopreporter[2].name == "Wan Chai"

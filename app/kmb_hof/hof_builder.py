@@ -114,7 +114,9 @@ def build_hof_from_route(
     audio_root: Path | None = None,
     display_system: Literal["Hanover", "Gorba"] = "Hanover",
     name: str | None = None,
-    servicetrip: str = "Not In Service"
+    servicetrip: str = "Not In Service",
+    hof: HOF_Hanover | None = None,
+    reviewed_hof_values: dict[str, str] | None = None
 ) -> UnresolvedHOFResult:
     """
     Build HOF object from canonical route data without inventing required values.
@@ -131,6 +133,8 @@ def build_hof_from_route(
         display_system: "Hanover" or "Gorba"
         name: HOF name (defaults to route string)
         servicetrip: Service trip text
+        hof: Optional existing HOF to append to (for project-level accumulation)
+        reviewed_hof_values: Optional manual overrides for HOF field values
     
     Returns:
         UnresolvedHOFResult with HOF object and list of unresolved fields
@@ -140,11 +144,13 @@ def build_hof_from_route(
     """
     unresolved: list[UnresolvedField] = []
     warnings: list[str] = []
+    reviewed_hof_values = reviewed_hof_values or {}
     
-    # Create HOF object through public API
-    route_str = f"{route_view.selection.route}-{route_view.selection.bound}"
-    hof_name = name if name is not None else route_str
-    hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
+    # Create or reuse HOF object
+    if hof is None:
+        route_str = f"{route_view.selection.route}-{route_view.selection.bound}"
+        hof_name = name if name is not None else route_str
+        hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
     
     # Build stop_id to StopRecord lookup
     stop_lookup = {stop.stop_id: stop for stop in route_view.stops}
@@ -325,6 +331,73 @@ def build_hof_from_route(
             Inbound_sectionfare=inbound_fare,
             comment="",
             provided_id=busstop_uuid
+        )
+    
+    # Add synthetic welcome/thank-you stopreporter records for each terminus
+    for terminus_rec in termini:
+        route_code = terminus_rec.route
+        terminus_code = terminus_rec.code
+        
+        # Welcome record: ~<route>_<terminus-code>
+        welcome_name = f"~{route_code}_{terminus_code}"
+        welcome_display = terminus_rec.welcome_display
+        
+        if not welcome_display:
+            # Track unresolved if workbook display is missing
+            unresolved.append(UnresolvedField(
+                field_name="welcome_display",
+                context=f"terminus {terminus_code}",
+                reason="No welcome display text from workbook",
+                suggested_value=""
+            ))
+            welcome_display = welcome_name  # Fallback to synthetic name
+        
+        welcome_uuid = generate_busstop_uuid(
+            name=welcome_name,
+            eng_display=welcome_display
+        )
+        
+        hof.add_stopreporter(
+            name=welcome_name,
+            EngDisplay=welcome_display,
+            ChiSeconds=0,
+            EngSeconds=0,
+            ManSeconds=0,
+            Outbound_sectionfare=-1.0,
+            Inbound_sectionfare=-1.0,
+            comment="Welcome",
+            provided_id=welcome_uuid
+        )
+        
+        # Thank-you record: #<route>_<terminus-code>
+        thankyou_name = f"#{route_code}_{terminus_code}"
+        thankyou_display = terminus_rec.thank_you_display
+        
+        if not thankyou_display:
+            # Track unresolved if workbook display is missing
+            unresolved.append(UnresolvedField(
+                field_name="thank_you_display",
+                context=f"terminus {terminus_code}",
+                reason="No thank-you display text from workbook",
+                suggested_value=""
+            ))
+            thankyou_display = thankyou_name  # Fallback to synthetic name
+        
+        thankyou_uuid = generate_busstop_uuid(
+            name=thankyou_name,
+            eng_display=thankyou_display
+        )
+        
+        hof.add_stopreporter(
+            name=thankyou_name,
+            EngDisplay=thankyou_display,
+            ChiSeconds=0,
+            EngSeconds=0,
+            ManSeconds=0,
+            Outbound_sectionfare=-1.0,
+            Inbound_sectionfare=-1.0,
+            comment="Thank You",
+            provided_id=thankyou_uuid
         )
     
     # Add DDU record for route

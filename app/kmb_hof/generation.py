@@ -807,6 +807,7 @@ def _run_hof_family(
             termini=route_view.termini,
             display_system=options.display_system,
             audio_root=options.audio_root,
+            reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
         )
         
         # Create output directory
@@ -1214,6 +1215,10 @@ def run_generation_multi(
                     )
         
         # Process each route view
+        accumulated_hof = None  # For project-level HOF accumulation
+        hof_warnings = []
+        hof_unresolved = []
+        
         for route_view in route_views:
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
             
@@ -1371,11 +1376,27 @@ def run_generation_multi(
                             )
                         )
             
-            # HOF family
+            # HOF family - accumulate into project-level HOF
             if "hof" in options.families:
                 try:
-                    hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir / route_prefix)
-                    all_results.extend(hof_results)
+                    hof_result = build_hof_from_route(
+                        route_view=route_view,
+                        fare_dataset=fare_dataset,
+                        termini=route_view.termini,
+                        display_system=options.display_system,
+                        audio_root=options.audio_root,
+                        hof=accumulated_hof,  # Pass accumulated HOF
+                        name="Project HOF" if accumulated_hof is None else None,
+                        reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
+                    )
+                    
+                    # Store accumulated HOF for next route
+                    accumulated_hof = hof_result.hof
+                    
+                    # Collect warnings and unresolved fields
+                    hof_warnings.extend(hof_result.warnings)
+                    hof_unresolved.extend(hof_result.unresolved)
+                    
                 except Exception as exc:
                     all_results.append(
                         GenerationItemResult(
@@ -1383,9 +1404,54 @@ def run_generation_multi(
                             item_key=f"{route_prefix}_all",
                             status="failed",
                             output_paths=(),
-                            warnings=(f"HOF family failed for {route_prefix}: {exc}",),
+                            warnings=(f"HOF accumulation failed for {route_prefix}: {exc}",),
                         )
                     )
+        
+        # Export accumulated project-level HOF
+        if "hof" in options.families and accumulated_hof is not None:
+            try:
+                output_dir = staging_dir / "hof"
+                output_dir.mkdir(parents=True, exist_ok=True)
+                
+                output_stem = "project_hof"
+                output_path_v1 = output_dir / f"{output_stem}_v1.hof"
+                output_path_v2 = output_dir / f"{output_stem}_v2.hof"
+                output_path_db = output_dir / f"{output_stem}.db"
+                
+                accumulated_hof.export_hof(str(output_path_v1))
+                accumulated_hof.export_hof_v2(str(output_path_v2))
+                accumulated_hof.save_to_db(str(output_path_db))
+                
+                # Collect all warnings
+                warnings = list(hof_warnings)
+                for unresolved in hof_unresolved:
+                    warnings.append(
+                        f"Unresolved HOF field: {unresolved.field_name} "
+                        f"({unresolved.context}): {unresolved.reason}"
+                    )
+                
+                status = "complete" if not hof_unresolved else "partial"
+                
+                all_results.append(
+                    GenerationItemResult(
+                        family="hof",
+                        item_key="project",
+                        status=status,
+                        output_paths=(output_path_v1, output_path_v2, output_path_db),
+                        warnings=tuple(warnings),
+                    )
+                )
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="hof",
+                        item_key="project",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"HOF export failed: {exc}",),
+                    )
+                )
         
         # Publish valid items
         _publish_valid_items(staging_dir, options.project_root, all_results)
