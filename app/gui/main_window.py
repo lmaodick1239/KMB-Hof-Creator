@@ -73,6 +73,7 @@ class MainWindow(QMainWindow):
         self.lineEdit_project_root: QLineEdit | None = None
         self.lineEdit_audio_root: QLineEdit | None = None
         self.lineEdit_asset_root: QLineEdit | None = None
+        self.label_fare_source: QLabel | None = None
         self.lineEdit_route_search: QLineEdit | None = None
         self.listWidget_routes: QListWidget | None = None
         self.listWidget_generation_queue: QListWidget | None = None  # New queue widget
@@ -350,6 +351,7 @@ class MainWindow(QMainWindow):
         self.lineEdit_project_root = self.generation_panel.findChild(QLineEdit, "lineEdit_project_root")
         self.lineEdit_audio_root = self.generation_panel.findChild(QLineEdit, "lineEdit_audio_root")
         self.lineEdit_asset_root = self.generation_panel.findChild(QLineEdit, "lineEdit_asset_root")
+        self.label_fare_source = self.generation_panel.findChild(QLabel, "label_fare_source")
         self.lineEdit_route_search = self.generation_panel.findChild(QLineEdit, "lineEdit_route_search")
         self.listWidget_routes = self.generation_panel.findChild(QListWidget, "listWidget_routes")
         self.listWidget_generation_queue = self.generation_panel.findChild(QListWidget, "listWidget_generation_queue")
@@ -392,6 +394,13 @@ class MainWindow(QMainWindow):
             self.lineEdit_audio_root.setText(str(self.audio_root))
         if self.lineEdit_asset_root and self.asset_root:
             self.lineEdit_asset_root.setText(str(self.asset_root))
+        
+        # Populate fare source
+        if self.label_fare_source and self.fare_dataset:
+            if self.fare_dataset.source_url:
+                self.label_fare_source.setText(f"{self.fare_dataset.source_url} ({self.fare_dataset.cache_status})")
+            else:
+                self.label_fare_source.setText(f"Local data ({self.fare_dataset.cache_status})")
         
         # Populate route list
         self._populate_route_list()
@@ -534,11 +543,89 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _on_variant_changed(self, _value: str):
         """Rebuild the selected route view for the chosen variant."""
+        if not self.listWidget_routes or not self.route_data_service:
+            return
+        
+        current = self.listWidget_routes.currentItem()
+        if not current:
+            return
+        
+        route_id = current.text()
+        
+        # Get current selections from the combo boxes
+        bound = self.comboBox_bound.currentText() if self.comboBox_bound else ""
+        route_type = self.comboBox_route_type.currentText() if self.comboBox_route_type else ""
+        
+        if not bound or not route_type:
+            return
+        
+        # Verify this is a valid variant
+        variants = self._route_variants(route_id)
+        if (bound, route_type) not in variants:
+            return
+        
+        # Build the RouteView with the new selection
+        selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
+        
+        try:
+            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset)
+            
+            # Update preview
+            if self.textEdit_route_preview:
+                preview_text = f"Route: {self.current_route_view.selection.route}\n"
+                preview_text += f"Bound: {self.current_route_view.selection.bound} ({'Outbound' if bound == 'O' else 'Inbound'})\n"
+                preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
+                
+                if len(variants) > 1:
+                    preview_text += f"\nOther variants available: "
+                    other_variants = [f"{b}/{t}" for b, t in sorted(variants) if (b, t) != (bound, route_type)]
+                    preview_text += ", ".join(other_variants)
+                    preview_text += "\n"
+                
+                preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
+                
+                self.textEdit_route_preview.setPlainText(preview_text)
+            
+            # Enable Add to List button
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(True)
+                
+        except Exception as exc:
+            if self.textEdit_route_preview:
+                self.textEdit_route_preview.setPlainText(f"Error loading route: {exc}")
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(False)
+            self.current_route_view = None
+    
+    def refresh_current_route_view(self):
+        """Refresh the current route view to reflect dataset changes.
+        
+        This should be called after any modifications to the dataset (e.g., after
+        editing bus stops, termini, DDU, or route entries) to update the preview
+        and route data without requiring the user to switch routes.
+        """
         if not self.listWidget_routes:
             return
+        
         current = self.listWidget_routes.currentItem()
         if current:
+            # Store current selections to restore them
+            selected_bound = self.comboBox_bound.currentText() if self.comboBox_bound else ""
+            selected_type = self.comboBox_route_type.currentText() if self.comboBox_route_type else ""
+            
+            # Rebuild the route view with current selections
             self._on_route_selection_changed(current, None)
+            
+            # Restore selections if they're still valid
+            if self.comboBox_bound and selected_bound:
+                index = self.comboBox_bound.findText(selected_bound)
+                if index >= 0:
+                    self.comboBox_bound.setCurrentIndex(index)
+            
+            if self.comboBox_route_type and selected_type:
+                index = self.comboBox_route_type.findText(selected_type)
+                if index >= 0:
+                    self.comboBox_route_type.setCurrentIndex(index)
     
     @Slot()
     def _on_add_to_list_clicked(self):
@@ -812,6 +899,17 @@ class MainWindow(QMainWindow):
         failed_count = sum(1 for item in report.items if item.status == "failed")
         warning_count = sum(len(item.warnings) for item in report.items)
         
+        # Identify project-level outputs
+        hof_files = []
+        db_files = []
+        if self.project_root:
+            # Look for HOF files in project root
+            for hof_path in self.project_root.glob("*.hof"):
+                hof_files.append(hof_path.name)
+            # Look for database files
+            for db_path in self.project_root.glob("*.db"):
+                db_files.append(db_path.name)
+        
         if self.textEdit_status:
             self.textEdit_status.append("")
             self.textEdit_status.append("=" * 50)
@@ -824,17 +922,38 @@ class MainWindow(QMainWindow):
                 self.textEdit_status.append(f"Failed: {failed_count}")
             if warning_count:
                 self.textEdit_status.append(f"Total warnings: {warning_count}")
+            
+            # Show project-level outputs
+            if self.project_root:
+                self.textEdit_status.append("")
+                self.textEdit_status.append(f"Project root: {self.project_root}")
+                if hof_files:
+                    self.textEdit_status.append(f"HOF files: {', '.join(hof_files)}")
+                if db_files:
+                    self.textEdit_status.append(f"Database files: {', '.join(db_files)}")
+                if self.audio_root and self.audio_root.exists():
+                    audio_count = len(list(self.audio_root.glob("*.mp3")))
+                    self.textEdit_status.append(f"Audio root: {self.audio_root} ({audio_count} files)")
+                if self.asset_root and self.asset_root.exists():
+                    asset_dirs = [d.name for d in self.asset_root.iterdir() if d.is_dir()]
+                    self.textEdit_status.append(f"Asset root: {self.asset_root} ({', '.join(asset_dirs) if asset_dirs else 'empty'})")
+            
             self.textEdit_status.append(f"Manifest: {report.manifest_path}")
             self.textEdit_status.append("=" * 50)
+        
+        message_parts = [
+            f"Total items: {len(report.items)}",
+            f"Complete: {complete_count}",
+        ]
+        if warning_count:
+            message_parts.append(f"Warnings: {warning_count}")
+        if hof_files:
+            message_parts.append(f"HOF: {', '.join(hof_files)}")
         
         QMessageBox.information(
             self,
             "Generation Complete",
-            f"Generation finished:\n\n"
-            f"Total items: {len(report.items)}\n"
-            f"Complete: {complete_count}\n"
-            f"Warnings: {warning_count}\n\n"
-            f"Manifest: {report.manifest_path}"
+            f"Generation finished:\n\n" + "\n".join(message_parts) + f"\n\nManifest: {report.manifest_path}"
         )
         
         self.statusBar().showMessage(f"Generation complete: {report.manifest_path}")

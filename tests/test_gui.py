@@ -623,3 +623,131 @@ def test_project_paths_readonly(qapp):
     assert project_root is not None and project_root.isReadOnly()
     assert audio_root is not None and audio_root.isReadOnly()
     assert asset_root is not None and asset_root.isReadOnly()
+
+
+def test_fare_source_displayed_in_status(qapp):
+    """Test that fare data source URL/path is visible in UI status."""
+    from app.gui.main_window import MainWindow
+    from app.kmb_hof.route_data import RouteDataService
+    from PySide6.QtWidgets import QLabel
+    
+    window = MainWindow()
+    window.dataset = Dataset(routes=("101",), sequences=(), stops=())
+    window.route_data_service = RouteDataService(window.dataset)
+    window.fare_dataset = FareDataset(
+        routes=(),
+        source_url="https://data.etabus.gov.hk/v1/transport/kmb/fare-all",
+        source_sha256="abc123",
+        cache_status="fresh"
+    )
+    window._load_generation_panel()
+    
+    # Find fare source label in UI
+    fare_source_label = window.generation_panel.findChild(QLabel, "label_fare_source")
+    assert fare_source_label is not None, "Missing label_fare_source widget"
+    assert "fare-all" in fare_source_label.text().lower() or "fare" in fare_source_label.text().lower()
+    window.close()
+
+
+def test_unresolved_fare_count_shown(qapp, tmp_path):
+    """Test that unresolved fare count is displayed in completion message."""
+    from app.gui.main_window import MainWindow
+    from app.kmb_hof.models import GenerationReport, GenerationItemResult, SectionBoundary
+    from app.kmb_hof.route_data import RouteDataService
+    from unittest.mock import Mock, patch
+    
+    window = MainWindow()
+    window.project_root = tmp_path
+    window.audio_root = tmp_path / "audio"
+    window.asset_root = tmp_path / "assets"
+    window.dataset = Dataset(routes=("101",), sequences=(), stops=())
+    window.route_data_service = RouteDataService(window.dataset)
+    window._load_generation_panel()
+    
+    # Create route view with unresolved section fares
+    route_view = RouteView(
+        selection=RouteSelection("101", "O", "bus"),
+        stops=(StopRecord(stop_id="S001", name_en="Test Stop"),),
+        section_boundaries=(
+            SectionBoundary("SECT001", 998, 2, "$5.5", "101"),
+            SectionBoundary("SECT002", 999, 3, "", "101"),  # Unresolved
+        )
+    )
+    
+    # Mock GenerationWorker result with unresolved fare warnings
+    report = GenerationReport(
+        run_id="test",
+        selections=(route_view.selection,),
+        items=(
+            GenerationItemResult(
+                family="audio",
+                item_key="S001",
+                status="complete",
+                output_paths=(tmp_path / "audio" / "test.mp3",),
+                warnings=("Section fare SECT002 unresolved",)
+            ),
+        ),
+        manifest_path=tmp_path / "manifest.json"
+    )
+    
+    from app.gui.workers import GenerationWorkerResult
+    result = GenerationWorkerResult(report=report, unresolved_hof=None)
+    
+    # Patch QMessageBox to avoid event loop blocking
+    with patch('app.gui.main_window.QMessageBox.information'):
+        window._on_generation_finished(result)
+    
+    # Check status text contains unresolved fare information
+    status_text = window.textEdit_status.toPlainText()
+    assert "unresolved" in status_text.lower() or "warning" in status_text.lower()
+    window.close()
+
+
+def test_completion_shows_hof_database_paths(qapp, tmp_path):
+    """Test that completion message references .hof and .db output paths."""
+    from app.gui.main_window import MainWindow
+    from app.kmb_hof.models import GenerationReport, GenerationItemResult
+    from app.kmb_hof.route_data import RouteDataService
+    from unittest.mock import patch
+    
+    window = MainWindow()
+    window.project_root = tmp_path
+    window.audio_root = tmp_path / "audio"
+    window.asset_root = tmp_path / "assets"
+    window.dataset = Dataset(routes=("101",), sequences=(), stops=())
+    window.route_data_service = RouteDataService(window.dataset)
+    window._load_generation_panel()
+    
+    # Create HOF and DB files in project root
+    hof_file = tmp_path / "101_O_bus.hof"
+    db_file = tmp_path / "stops.db"
+    hof_file.write_text("HOF content")
+    db_file.write_bytes(b"DB content")
+    
+    report = GenerationReport(
+        run_id="test",
+        selections=(RouteSelection("101", "O", "bus"),),
+        items=(
+            GenerationItemResult(
+                family="audio",
+                item_key="S001",
+                status="complete",
+                output_paths=(tmp_path / "audio" / "test.mp3",),
+                warnings=()
+            ),
+        ),
+        manifest_path=tmp_path / "manifest.json"
+    )
+    
+    from app.gui.workers import GenerationWorkerResult
+    result = GenerationWorkerResult(report=report, unresolved_hof=None)
+    
+    # Patch QMessageBox to avoid event loop blocking
+    with patch('app.gui.main_window.QMessageBox.information'):
+        window._on_generation_finished(result)
+    
+    # Check status text contains HOF and database references
+    status_text = window.textEdit_status.toPlainText()
+    assert ".hof" in status_text.lower() or "hof" in status_text
+    assert "project" in status_text.lower() or str(tmp_path) in status_text
+    window.close()

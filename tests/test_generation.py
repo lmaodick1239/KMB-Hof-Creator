@@ -1451,3 +1451,51 @@ def test_run_generation_multi_output_paths_point_to_published(
             assert output_path.exists(), f"Output path {output_path} does not exist"
             assert ".staging_" not in str(output_path), f"Output path {output_path} contains staging directory"
             assert output_path.is_relative_to(temp_project_dir)
+
+
+def test_manifest_includes_explicit_fare_source(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_stops,
+    workbook_metadata,
+):
+    """Test that manifest includes explicit fare source URL and SHA256."""
+    fare_dataset = FareDataset(
+        routes=(),
+        source_url="https://data.etabus.gov.hk/v1/transport/kmb/fare-all",
+        source_sha256="test_sha256_hash",
+        cache_status="fresh"
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops[:1],
+        sequences=(),
+        termini=(),
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    report = run_generation(
+        route_view,
+        fare_dataset,
+        options,
+        workbook_metadata,
+    )
+    
+    # Read manifest and check fare source fields
+    manifest_data = json.loads(report.manifest_path.read_text())
+    assert "fare_source_url" in manifest_data
+    assert manifest_data["fare_source_url"] == "https://data.etabus.gov.hk/v1/transport/kmb/fare-all"
+    assert "fare_source_sha256" in manifest_data
+    assert manifest_data["fare_source_sha256"] == "test_sha256_hash"
+    assert "fare_cache_status" in manifest_data
+    assert manifest_data["fare_cache_status"] == "fresh"
