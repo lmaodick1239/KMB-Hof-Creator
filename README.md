@@ -160,17 +160,45 @@ Generated outputs follow this structure:
 
 ```
 <OutputFolder>/
-├── <Route>_<Bound>_<Terminus>.hof       # HOF file
-├── textures/
-│   ├── <Route>_<Bound>_DPIP_Basic.bmp
-│   ├── <Route>_<Bound>_DPIP_Long.bmp
-│   └── <Route>_<Bound>_LED.png
-├── audio/
-│   └── <Route>_<Bound>_<Language>_<Stop>.wav
-└── manifest.json                         # Complete generation report
+├── hof/
+│   ├── <Route>_<Bound>_<Type>_hof_v1.hof    # Human-readable HOF format
+│   ├── <Route>_<Bound>_<Type>_hof_v2.hof    # Tab-separated HOF format  
+│   └── <Route>_<Bound>_<Type>_hof.db        # SQLite HOF database
+├── GX7767Electronics/GX7767_GPSHoilun/
+│   ├── Sound/
+│   │   └── <RuntimeName>.wav                # Audio files (from workbook name_en)
+│   ├── Paper_Sign/
+│   │   └── <RuntimeName>.png                # LED paper signs
+│   ├── mon/                                 # LED 8-word displays
+│   │   └── <RuntimeName>.bmp
+│   ├── 6mon/                                # LED 6-word displays
+│   │   └── <RuntimeName>.bmp
+│   └── DPIP_data_Microsoft_JhengHei/
+│       ├── 8_words_chi/                     # DPIP 8-word displays
+│       │   └── <RuntimeName>.png
+│       ├── 3_stop_mon/<RuntimeName>/        # DPIP 3-stop pages
+│       │   ├── 01.png
+│       │   └── 02.png
+│       ├── LONG_route/                      # DPIP long route displays
+│       │   └── <RuntimeName>.png
+│       ├── LONG_5_stop/<RuntimeName>/       # DPIP 5-stop pages
+│       │   ├── 01.png
+│       │   └── 02.png
+│       ├── LONG_base_color/
+│       │   └── <RuntimeName>.png
+│       ├── LONG_stop_list/
+│       │   └── <RuntimeName>.png
+│       └── LONG_dot/
+│           └── <RuntimeName>.png
+└── manifest.json                            # Complete generation report
 ```
 
-**Filename Normalization**: All filenames use normalized English text with spaces removed and special characters sanitized. No repository-relative or ignored-reference-derived paths are used.
+**Runtime Naming**: 
+- Ordinary stops use `name_en` from workbook (e.g., "Central Ferry Pier")
+- Welcome messages use `~<route>_<terminus-code>` (e.g., "~31_SL")
+- Thank-you messages use `#<route>_<terminus-code>` (e.g., "#31_SL")
+
+**OMSI Integration**: The `GX7767Electronics/GX7767_GPSHoilun/` structure matches the paths expected by the GX7767 electronics scripts (`GPShoilun.osc`). Old generic `led8/` and `dpip_3stop/` folders are not generated.
 
 ## Templates and Fonts
 
