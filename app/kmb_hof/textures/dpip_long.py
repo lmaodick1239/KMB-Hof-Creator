@@ -63,9 +63,11 @@ def generate_dpip_long_route(
     destination_tc: str,
     destination_en: str,
     output_stem: str,
-    output_dir: Path,
-    fonts: FontAssets,
-    templates: TemplateAssets,
+    output_dir: Path | None = None,
+    fonts: FontAssets | None = None,
+    templates: TemplateAssets | None = None,
+    *,
+    target_path: Path | None = None,
 ) -> DPIPLongItemResult:
     """Generate long-route DPIP PNG file.
     
@@ -77,15 +79,28 @@ def generate_dpip_long_route(
         destination_tc: Chinese destination name
         destination_en: English destination name
         output_stem: Normalized output filename stem
-        output_dir: Output directory
+        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
+        target_path: Complete target path for output (from export planner)
         
     Returns:
         DPIPLongItemResult
     """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{output_stem}.png"
+    if fonts is None or templates is None:
+        raise DPIPLongGenerationError("fonts and templates are required")
+    
+    # Determine output path
+    if target_path is not None:
+        # Runtime export mode: use planner-provided target path
+        output_path = target_path
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        # Legacy mode: construct path from output_dir and output_stem
+        if output_dir is None:
+            raise DPIPLongGenerationError("Either target_path or output_dir must be provided")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{output_stem}.png"
     
     # Handle empty inputs
     if not route_text or not route_text.strip():
@@ -345,9 +360,11 @@ def generate_dpip_long_dot(
 def generate_dpip_long_stop_list(
     served_stops: tuple[StopRecord, ...],
     output_stem: str,
-    output_dir: Path,
-    fonts: FontAssets,
-    templates: TemplateAssets,
+    output_dir: Path | None = None,
+    fonts: FontAssets | None = None,
+    templates: TemplateAssets | None = None,
+    *,
+    target_dir: Path | None = None,
 ) -> list[DPIPLongItemResult]:
     """Generate long-stop-list DPIP PNG files (1-3 pages).
     
@@ -357,18 +374,37 @@ def generate_dpip_long_stop_list(
     Args:
         served_stops: Tuple of served stop records (excluding control records)
         output_stem: Normalized output filename stem
-        output_dir: Output directory
+        output_dir: Output directory (deprecated, use target_dir)
         fonts: Validated font assets
         templates: Validated template assets
+        target_dir: Target directory for numbered pages (from export planner)
         
     Returns:
         List of DPIPLongItemResult (1-3 pages based on stop count)
     """
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if fonts is None or templates is None:
+        raise DPIPLongGenerationError("fonts and templates are required")
+    
+    # Determine base directory
+    if target_dir is not None:
+        # Runtime export mode: use planner-provided directory
+        base_dir = target_dir
+        base_dir.mkdir(parents=True, exist_ok=True)
+        use_numbered_pages = True
+    else:
+        # Legacy mode: construct from output_dir
+        if output_dir is None:
+            raise DPIPLongGenerationError("Either target_dir or output_dir must be provided")
+        base_dir = output_dir
+        base_dir.mkdir(parents=True, exist_ok=True)
+        use_numbered_pages = False
     
     # Enforce maximum 100 served stops
     if len(served_stops) > 100:
-        output_path = output_dir / f"{output_stem}.png"
+        if use_numbered_pages:
+            output_path = base_dir / "01.png"
+        else:
+            output_path = base_dir / f"{output_stem}.png"
         return [DPIPLongItemResult(
             output_path=output_path,
             status="failed",
@@ -377,7 +413,10 @@ def generate_dpip_long_stop_list(
     
     # Handle empty sequence
     if len(served_stops) == 0:
-        output_path = output_dir / f"{output_stem}.png"
+        if use_numbered_pages:
+            output_path = base_dir / "01.png"
+        else:
+            output_path = base_dir / f"{output_stem}.png"
         return [DPIPLongItemResult(
             output_path=output_path,
             status="failed",
@@ -438,11 +477,16 @@ def generate_dpip_long_stop_list(
                 font_eng = _auto_scale_text(eng_name, 48, 790, font_path)
                 draw.text((1080, y_pos + 35), text=eng_name, font=font_eng, fill="black", anchor="lm")
             
-            # Save page
-            if page_idx == 0:
-                output_path = output_dir / f"{output_stem}.png"
+            # Save page with appropriate naming
+            if use_numbered_pages:
+                # Runtime export: numbered pages (01.png, 02.png, ...)
+                output_path = base_dir / f"{page_idx + 1:02d}.png"
             else:
-                output_path = output_dir / f"{output_stem}_{page_idx + 1}.png"
+                # Legacy mode: suffixed names
+                if page_idx == 0:
+                    output_path = base_dir / f"{output_stem}.png"
+                else:
+                    output_path = base_dir / f"{output_stem}_{page_idx + 1}.png"
             
             img_base.save(str(output_path))
             results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
@@ -450,7 +494,10 @@ def generate_dpip_long_stop_list(
         return results
         
     except Exception as exc:
-        output_path = output_dir / f"{output_stem}.png"
+        if use_numbered_pages:
+            output_path = base_dir / "01.png"
+        else:
+            output_path = base_dir / f"{output_stem}.png"
         return [DPIPLongItemResult(
             output_path=output_path,
             status="failed",

@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from PIL import ImageFont
 
 from app.kmb_hof.textures.common import AssetValidationError, check_font_assets, check_template_assets
 from app.kmb_hof.textures.led import (
@@ -17,6 +18,20 @@ from app.kmb_hof.textures.led import (
 
 # Test fixtures
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "test_assets"
+
+
+def _fonts_are_valid() -> bool:
+    """Check if font fixtures are valid (not stubs)."""
+    try:
+        font1 = FIXTURES_DIR / "fonts" / "NewKailun_MingLiU.ttf"
+        font2 = FIXTURES_DIR / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        if font1.exists() and font2.exists():
+            ImageFont.truetype(str(font1), size=10)
+            ImageFont.truetype(str(font2), size=10)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def test_parse_marker_encoding_no_prefix():
@@ -209,3 +224,103 @@ def test_font_assets_fail_without_licensed_fonts():
     # Stub fonts in fixtures are not valid TTF files
     with pytest.raises(AssetValidationError, match="Font asset unreadable"):
         check_font_assets(FIXTURES_DIR)
+
+
+@pytest.mark.skipif(
+    not _fonts_are_valid(),
+    reason="Licensed font assets not available"
+)
+def test_generate_led8_with_runtime_target_path():
+    """Test LED8 generation uses planner-provided target path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project_root = Path(tmpdir)
+        
+        # Create runtime path structure (mon subdirectory)
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "mon" / "Central Station.bmp"
+        )
+        
+        fonts = check_font_assets(FIXTURES_DIR)
+        templates = check_template_assets(FIXTURES_DIR)
+        
+        results = generate_led8_item(
+            stop_name="Central",
+            chi_text="中環",
+            output_stem="Central Station",
+            target_path=target_path,
+            fonts=fonts,
+            templates=templates,
+        )
+        
+        # Verify file was created at runtime path
+        assert len(results) > 0
+        assert results[0].output_path == target_path
+        assert target_path.exists()
+
+
+@pytest.mark.skipif(
+    not _fonts_are_valid(),
+    reason="Licensed font assets not available"
+)
+def test_generate_led8_with_runtime_target_path_multipage():
+    """Test LED8 multi-page generation with runtime paths and page suffixes."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project_root = Path(tmpdir)
+        
+        # Base target path for multi-page item
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "mon" / "Long Station.bmp"
+        )
+        
+        fonts = check_font_assets(FIXTURES_DIR)
+        templates = check_template_assets(FIXTURES_DIR)
+        
+        # Two-page marker
+        results = generate_led8_item(
+            stop_name="!Long Station",
+            chi_text="長站@名稱",
+            output_stem="Long Station",
+            target_path=target_path,
+            fonts=fonts,
+            templates=templates,
+        )
+        
+        # Verify both pages created with correct suffixes
+        assert len(results) == 2
+        assert results[0].output_path == target_path
+        assert results[1].output_path == target_path.parent / "Long Station_2.bmp"
+        assert target_path.exists()
+        assert (target_path.parent / "Long Station_2.bmp").exists()
+
+
+@pytest.mark.skipif(
+    not _fonts_are_valid(),
+    reason="Licensed font assets not available"
+)
+def test_generate_led8_with_runtime_target_path_tilde_marker():
+    """Test LED8 generation preserves ~ marker in runtime path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project_root = Path(tmpdir)
+        
+        # Welcome message with ~ marker
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "mon" / "~31_SL.bmp"
+        )
+        
+        fonts = check_font_assets(FIXTURES_DIR)
+        templates = check_template_assets(FIXTURES_DIR)
+        
+        results = generate_led8_item(
+            stop_name="~31_SL",
+            chi_text="歡迎",
+            output_stem="~31_SL",
+            target_path=target_path,
+            fonts=fonts,
+            templates=templates,
+        )
+        
+        # Verify file was created with ~ marker preserved
+        assert len(results) > 0
+        assert results[0].output_path == target_path
+        assert target_path.exists()
+        assert target_path.name == "~31_SL.bmp"

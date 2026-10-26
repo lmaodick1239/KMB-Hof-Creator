@@ -660,3 +660,81 @@ def test_assemble_audio_timing_matches_legacy():
         # We can't easily verify exact silence durations without deep inspection,
         # but we can verify the output exists and has reasonable total duration
         assert len(output_seg) > 0
+
+
+def test_assemble_audio_with_runtime_target_path():
+    """Test audio assembly uses planner-provided target path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audio_root = FIXTURES_DIR
+        project_root = Path(tmpdir)
+        
+        # Create runtime path structure
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "Central Station.wav"
+        )
+        
+        result = assemble_audio(
+            AUDIO_CANTON,
+            AUDIO_ENGLISH,
+            AUDIO_MANDARIN,
+            audio_root,
+            target_path=target_path,
+            english_stem="Central Station",
+        )
+        
+        # Verify file was created at runtime path
+        assert result.output_path == target_path
+        assert target_path.exists()
+        assert result.status == "complete"
+
+
+def test_assemble_audio_with_runtime_target_path_tilde_marker():
+    """Test audio assembly preserves ~ marker in runtime path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audio_root = FIXTURES_DIR
+        project_root = Path(tmpdir)
+        
+        # Welcome message with ~ marker
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "~31_SL.wav"
+        )
+        
+        result = assemble_audio(
+            AUDIO_CANTON,
+            AUDIO_ENGLISH,
+            AUDIO_MANDARIN,
+            audio_root,
+            target_path=target_path,
+            english_stem="~31_SL",
+        )
+        
+        # Verify file was created with ~ marker preserved
+        assert result.output_path == target_path
+        assert target_path.exists()
+        assert target_path.name == "~31_SL.wav"
+
+
+def test_assemble_audio_with_runtime_target_path_hash_marker():
+    """Test audio assembly preserves # marker in runtime path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        audio_root = FIXTURES_DIR
+        project_root = Path(tmpdir)
+        
+        # Thank-you message with # marker
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "#31_SL.wav"
+        )
+        
+        result = assemble_audio(
+            AUDIO_CANTON,
+            AUDIO_ENGLISH,
+            AUDIO_MANDARIN,
+            audio_root,
+            target_path=target_path,
+            english_stem="#31_SL",
+        )
+        
+        # Verify file was created with # marker preserved
+        assert result.output_path == target_path
+        assert target_path.exists()
+        assert target_path.name == "#31_SL.wav"

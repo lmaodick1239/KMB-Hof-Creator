@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from PIL import ImageFont
 
 from app.kmb_hof.models import StopRecord
 from app.kmb_hof.textures.common import AssetValidationError, FontAssets, TemplateAssets, check_template_assets
@@ -25,6 +26,18 @@ def _mock_font_assets() -> FontAssets:
         ms_jhenghei_bold=FIXTURES_DIR / "fonts" / "MicrosoftJhengHei-Bold.ttf",
         new_kailun_mingliu=FIXTURES_DIR / "fonts" / "NewKailun_MingLiU.ttf",
     )
+
+
+def _fonts_are_valid() -> bool:
+    """Check if font fixtures are valid (not stubs)."""
+    try:
+        font_path = FIXTURES_DIR / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        if font_path.exists():
+            ImageFont.truetype(str(font_path), size=10)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def test_generate_dpip_long_route_empty_route_text():
@@ -373,3 +386,75 @@ def test_generate_dpip_long_stop_list_101_stops_exceeds_maximum():
         assert len(results) == 1
         assert results[0].status == "failed"
         assert "exceeds maximum 100" in results[0].warnings[0]
+
+
+@pytest.mark.skipif(
+    not _fonts_are_valid(),
+    reason="Licensed font assets not available"
+)
+def test_generate_dpip_long_route_with_runtime_target_path():
+    """Test long-route generation uses planner-provided target path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project_root = Path(tmpdir)
+        
+        # Create runtime path structure
+        target_path = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / 
+            "DPIP_data_Microsoft_JhengHei" / "LONG_route" / "31.png"
+        )
+        
+        fonts = _mock_font_assets()
+        templates = check_template_assets(FIXTURES_DIR)
+        
+        result = generate_dpip_long_route(
+            route_text="31",
+            destination_tc="石籬",
+            destination_en="Shek Lei",
+            output_stem="31",
+            target_path=target_path,
+            fonts=fonts,
+            templates=templates,
+        )
+        
+        # Verify file was created at runtime path
+        assert result.output_path == target_path
+        assert target_path.exists()
+
+
+@pytest.mark.skipif(
+    not _fonts_are_valid(),
+    reason="Licensed font assets not available"
+)
+def test_generate_dpip_long_stop_list_with_runtime_target_dir():
+    """Test long-stop-list generation uses planner-provided target directory."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project_root = Path(tmpdir)
+        
+        # Create runtime path structure (multi-page uses directory with numbered pages)
+        target_dir = (
+            project_root / "GX7767Electronics" / "GX7767_GPSHoilun" / 
+            "DPIP_data_Microsoft_JhengHei" / "LONG_5_stop" / "31"
+        )
+        
+        fonts = _mock_font_assets()
+        templates = check_template_assets(FIXTURES_DIR)
+        
+        stops = tuple(
+            StopRecord(stop_id=f"S{i:03d}", name_tc=f"站{i}", name_en=f"Stop {i}")
+            for i in range(12)
+        )
+        
+        results = generate_dpip_long_stop_list(
+            served_stops=stops,
+            output_stem="31",
+            target_dir=target_dir,
+            fonts=fonts,
+            templates=templates,
+        )
+        
+        # Verify pages were created at runtime path with page indices
+        assert len(results) >= 1
+        for idx, result in enumerate(results):
+            expected_path = target_dir / f"{idx + 1:02d}.png"
+            assert result.output_path == expected_path
+            assert expected_path.exists()
