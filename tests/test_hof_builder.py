@@ -192,15 +192,26 @@ def test_stopreporter_records_added_for_each_stop(sample_route_view, sample_term
 
 
 def test_stopreporter_uses_stop_id_as_busstopid(sample_route_view, sample_termini):
-    """Test that stopreporter uses stop_id as busstopID."""
+    """Test that stopreporter uses deterministic UUID as busstopID."""
     result = build_hof_from_route(
         route_view=sample_route_view,
         termini=sample_termini
     )
     
-    assert result.hof.stopreporter[0].busstopID == "S001"
-    assert result.hof.stopreporter[1].busstopID == "S002"
-    assert result.hof.stopreporter[2].busstopID == "S003"
+    # UUIDs should be deterministic based on name + display
+    uuid1 = result.hof.stopreporter[0].busstopID
+    uuid2 = result.hof.stopreporter[1].busstopID
+    uuid3 = result.hof.stopreporter[2].busstopID
+    
+    # Should be valid UUID format (36 characters with 4 hyphens)
+    assert len(uuid1) == 36 and uuid1.count('-') == 4
+    assert len(uuid2) == 36 and uuid2.count('-') == 4
+    assert len(uuid3) == 36 and uuid3.count('-') == 4
+    
+    # Different stops should have different UUIDs
+    assert uuid1 != uuid2
+    assert uuid2 != uuid3
+    assert uuid1 != uuid3
 
 
 def test_stopreporter_eng_display_from_stop_name_en(sample_route_view, sample_termini):

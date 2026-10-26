@@ -13,6 +13,7 @@ from app.kmb_hof.models import (
     RouteSelection,
     SequenceRecord,
     StopRecord,
+    generate_busstop_uuid,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -337,3 +338,34 @@ def test_no_gitignore_files_copied_into_package() -> None:
     # Filter out any intentional data files if they exist
     unexpected = [f for f in xlsx_files if "stopdata" in f.name.lower()]
     assert len(unexpected) == 0, f"Found unexpected .gitignorefolder files in package: {unexpected}"
+
+
+def test_generate_busstop_uuid_deterministic() -> None:
+    """Test that generate_busstop_uuid produces deterministic UUIDs."""
+    uuid1 = generate_busstop_uuid("Victoria Park", "VICTORIA PARK")
+    uuid2 = generate_busstop_uuid("Victoria Park", "VICTORIA PARK")
+    
+    # Same inputs should produce same UUID
+    assert uuid1 == uuid2
+    
+    # Should be valid UUID format (36 characters with hyphens)
+    assert len(uuid1) == 36
+    assert uuid1.count('-') == 4
+
+
+def test_generate_busstop_uuid_different_for_different_stops() -> None:
+    """Test that different stops get different UUIDs."""
+    uuid_vp = generate_busstop_uuid("Victoria Park", "VICTORIA PARK")
+    uuid_ty = generate_busstop_uuid("Tsing Yi Station", "TSING YI STATION")
+    
+    # Different stops should have different UUIDs
+    assert uuid_vp != uuid_ty
+
+
+def test_generate_busstop_uuid_different_for_different_displays() -> None:
+    """Test that same stop with different display text gets different UUID."""
+    uuid1 = generate_busstop_uuid("Victoria Park", "VICTORIA PARK")
+    uuid2 = generate_busstop_uuid("Victoria Park", "V.PARK")
+    
+    # Different display should produce different UUID
+    assert uuid1 != uuid2

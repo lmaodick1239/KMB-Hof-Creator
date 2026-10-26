@@ -1,5 +1,6 @@
 """Immutable records shared by workbook, fare, route, and generation services."""
 
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Mapping
@@ -117,3 +118,27 @@ class GenerationReport:
     selection: RouteSelection
     items: tuple[GenerationItemResult, ...]
     manifest_path: Path
+
+
+def generate_busstop_uuid(name: str, eng_display: str) -> str:
+    """Generate a deterministic UUID for a bus stop based on name and display.
+    
+    Args:
+        name: Bus stop name identifier
+        eng_display: English display text
+    
+    Returns:
+        UUID string in standard format (36 characters with hyphens)
+    
+    Examples:
+        >>> generate_busstop_uuid("Victoria Park", "VICTORIA PARK")
+        '0be9ff1f-5b56-569b-aeb2-fa39649258eb'
+        >>> generate_busstop_uuid("Tsing Yi Station", "TSING YI STATION") 
+        'different-uuid-here...'
+    
+    Note:
+        The UUID is deterministic - the same name and display will always
+        produce the same UUID. This replaces the previous MD5 hash approach.
+    """
+    unique_str = f"{name}:{eng_display}"
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, unique_str))

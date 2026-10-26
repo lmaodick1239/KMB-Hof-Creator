@@ -365,9 +365,13 @@ $ls_stopreporter
             self._pages = 1
             self._engscroll = self._EngDisplay.count('@') // 2
             self._comment = comment
-            # Generate a unique busstopID based on name and EngDisplay
-            unique_str = f"{name}-{EngDisplay}"
-            self.busstopID = hashlib.md5(unique_str.encode('utf-8')).hexdigest()[:8] if provided_id == "" else provided_id
+            # Use provided_id (typically a deterministic UUID) if given, 
+            # otherwise fallback to MD5 hash for backwards compatibility
+            if provided_id:
+                self.busstopID = provided_id
+            else:
+                unique_str = f"{name}-{EngDisplay}"
+                self.busstopID = hashlib.md5(unique_str.encode('utf-8')).hexdigest()[:8]
 
         @property
         def _Outbound_sectionfare(self) -> str:

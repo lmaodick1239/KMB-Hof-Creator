@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
-from .models import FareDataset, RouteView, TerminusRecord
+from .models import FareDataset, RouteView, TerminusRecord, generate_busstop_uuid
 
 
 @dataclass(frozen=True)
@@ -309,6 +309,12 @@ def build_hof_from_route(
         # Add stopreporter through public API
         eng_display = stop.name_en or stop.name_tc or stop.stop_id
         
+        # Generate UUID for busstop ID
+        busstop_uuid = generate_busstop_uuid(
+            name=stop.name_en or stop.stop_id,
+            eng_display=eng_display
+        )
+        
         hof.add_stopreporter(
             name=stop.name_en or stop.stop_id,
             EngDisplay=eng_display,
@@ -318,7 +324,7 @@ def build_hof_from_route(
             Outbound_sectionfare=outbound_fare,
             Inbound_sectionfare=inbound_fare,
             comment="",
-            provided_id=stop.stop_id
+            provided_id=busstop_uuid
         )
     
     # Add DDU record for route
