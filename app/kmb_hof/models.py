@@ -71,6 +71,8 @@ class TerminusRecord:
     destination: str
     busfull: str = ""
     flip_pages: tuple[str, ...] = ()
+    welcome_display: str = ""  # Workbook name_en for welcome record
+    thank_you_display: str = ""  # Workbook name_en for thank-you record
 
 
 @dataclass(frozen=True)

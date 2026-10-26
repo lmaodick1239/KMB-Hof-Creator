@@ -59,11 +59,15 @@ def sample_termini():
             code="SL",
             route="31",
             destination="Sai Lau Kok",
+            welcome_display="Welcome to Route 31",
+            thank_you_display="Thank you for travelling",
         ),
         TerminusRecord(
             code="TY",
             route="31",
             destination="Tsing Yi",
+            welcome_display="Welcome aboard",
+            thank_you_display="Thank you",
         ),
     )
 
@@ -120,11 +124,12 @@ def test_welcome_record_naming_convention():
     
     asset = RuntimeAsset(
         runtime_name=f"~{route}_{terminus_code}",
-        display_value="Welcome",
+        display_value="Welcome to Route 31",
         stop_id=None,
     )
     
     assert asset.runtime_name == "~31_SL"
+    assert asset.display_value == "Welcome to Route 31"
     assert not asset.stop_id
 
 
@@ -135,11 +140,12 @@ def test_thank_you_record_naming_convention():
     
     asset = RuntimeAsset(
         runtime_name=f"#{route}_{terminus_code}",
-        display_value="Thank you",
+        display_value="Thank you for travelling",
         stop_id=None,
     )
     
     assert asset.runtime_name == "#31_SL"
+    assert asset.display_value == "Thank you for travelling"
 
 
 def test_sound_asset_path():
@@ -411,3 +417,174 @@ def test_path_separators_platform_independent():
     
     # Path object should be used, which handles platform differences
     assert isinstance(path, Path)
+
+
+def test_welcome_display_from_workbook_preserved():
+    """Test that welcome display values from workbook are preserved verbatim."""
+    terminus = TerminusRecord(
+        code="SL",
+        route="31",
+        destination="Sai Lau Kok",
+        welcome_display="Welcome to Route 31@Next stop Central",
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(),
+        sequences=(),
+        termini=(terminus,),
+    )
+    
+    plan = build_project_export_plan(
+        route_views=(route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    )
+    
+    # Find the welcome asset
+    welcome_assets = [
+        a for rp in plan.route_plans 
+        for a in rp.assets 
+        if a.runtime_name.startswith("~")
+    ]
+    assert len(welcome_assets) == 1
+    assert welcome_assets[0].display_value == "Welcome to Route 31@Next stop Central"
+    assert "@" in welcome_assets[0].display_value  # @ separator preserved
+
+
+def test_thank_you_display_from_workbook_preserved():
+    """Test that thank-you display values from workbook are preserved verbatim."""
+    terminus = TerminusRecord(
+        code="TY",
+        route="31",
+        destination="Tsing Yi",
+        thank_you_display="Thank you for choosing KMB@Goodbye",
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(),
+        sequences=(),
+        termini=(terminus,),
+    )
+    
+    plan = build_project_export_plan(
+        route_views=(route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    )
+    
+    # Find the thank-you asset
+    thank_you_assets = [
+        a for rp in plan.route_plans 
+        for a in rp.assets 
+        if a.runtime_name.startswith("#")
+    ]
+    assert len(thank_you_assets) == 1
+    assert thank_you_assets[0].display_value == "Thank you for choosing KMB@Goodbye"
+
+
+def test_missing_welcome_display_creates_unresolved():
+    """Test that missing welcome_display creates unresolved item."""
+    terminus = TerminusRecord(
+        code="SL",
+        route="31",
+        destination="Sai Lau Kok",
+        welcome_display="",  # Missing
+        thank_you_display="Thank you",
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(),
+        sequences=(),
+        termini=(terminus,),
+    )
+    
+    plan = build_project_export_plan(
+        route_views=(route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    )
+    
+    # Should have unresolved item for missing welcome_display
+    assert len(plan.unresolved) > 0
+    assert any("welcome_display" in item and "SL" in item for item in plan.unresolved)
+    
+    # Welcome asset should not be created
+    welcome_assets = [
+        a for rp in plan.route_plans 
+        for a in rp.assets 
+        if a.runtime_name.startswith("~")
+    ]
+    assert len(welcome_assets) == 0
+
+
+def test_missing_thank_you_display_creates_unresolved():
+    """Test that missing thank_you_display creates unresolved item."""
+    terminus = TerminusRecord(
+        code="TY",
+        route="31",
+        destination="Tsing Yi",
+        welcome_display="Welcome",
+        thank_you_display="",  # Missing
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(),
+        sequences=(),
+        termini=(terminus,),
+    )
+    
+    plan = build_project_export_plan(
+        route_views=(route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    )
+    
+    # Should have unresolved item for missing thank_you_display
+    assert len(plan.unresolved) > 0
+    assert any("thank_you_display" in item and "TY" in item for item in plan.unresolved)
+    
+    # Thank-you asset should not be created
+    thank_you_assets = [
+        a for rp in plan.route_plans 
+        for a in rp.assets 
+        if a.runtime_name.startswith("#")
+    ]
+    assert len(thank_you_assets) == 0
+
+
+def test_synthetic_display_values_never_hardcoded():
+    """Test that no hardcoded 'Welcome' or 'Thank you' defaults are used."""
+    # When display values are provided, they should be used exactly
+    terminus_with_values = TerminusRecord(
+        code="SL",
+        route="31",
+        destination="Sai Lau Kok",
+        welcome_display="Custom Welcome Message",
+        thank_you_display="Custom Thank You Message",
+    )
+    
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(),
+        sequences=(),
+        termini=(terminus_with_values,),
+    )
+    
+    plan = build_project_export_plan(
+        route_views=(route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    )
+    
+    # Check that custom values are used, not defaults
+    all_assets = [a for rp in plan.route_plans for a in rp.assets]
+    display_values = [a.display_value for a in all_assets]
+    
+    assert "Custom Welcome Message" in display_values
+    assert "Custom Thank You Message" in display_values
+    assert "Welcome" not in display_values  # No hardcoded default
+    assert "Thank you" not in display_values  # No hardcoded default

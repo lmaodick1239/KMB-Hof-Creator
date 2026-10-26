@@ -130,21 +130,31 @@ def build_project_export_plan(
         for terminus in route_view.termini:
             # Welcome record: ~<route>_<terminus-code>
             welcome_name = f"~{terminus.route}_{terminus.code}"
-            welcome_asset = RuntimeAsset(
-                runtime_name=welcome_name,
-                display_value="Welcome",  # Default; should come from workbook if available
-                stop_id=None,
-            )
-            assets.append(welcome_asset)
+            if terminus.welcome_display and terminus.welcome_display.strip():
+                welcome_asset = RuntimeAsset(
+                    runtime_name=welcome_name,
+                    display_value=terminus.welcome_display,
+                    stop_id=None,
+                )
+                assets.append(welcome_asset)
+            else:
+                route_unresolved.append(
+                    f"Missing welcome_display for terminus {terminus.code} (runtime name: {welcome_name})"
+                )
             
             # Thank-you record: #<route>_<terminus-code>
             thank_you_name = f"#{terminus.route}_{terminus.code}"
-            thank_you_asset = RuntimeAsset(
-                runtime_name=thank_you_name,
-                display_value="Thank you",  # Default; should come from workbook if available
-                stop_id=None,
-            )
-            assets.append(thank_you_asset)
+            if terminus.thank_you_display and terminus.thank_you_display.strip():
+                thank_you_asset = RuntimeAsset(
+                    runtime_name=thank_you_name,
+                    display_value=terminus.thank_you_display,
+                    stop_id=None,
+                )
+                assets.append(thank_you_asset)
+            else:
+                route_unresolved.append(
+                    f"Missing thank_you_display for terminus {terminus.code} (runtime name: {thank_you_name})"
+                )
         
         route_plan = RouteExportPlan(
             route_id=route_view.selection.route,
