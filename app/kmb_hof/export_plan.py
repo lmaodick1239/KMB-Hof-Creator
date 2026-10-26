@@ -1,0 +1,236 @@
+"""Runtime identifier generation and OMSI path planning for HOF export.
+
+This module provides immutable records for runtime stop identity and target paths,
+and deterministic planner functions for generating OMSI-compatible HOF projects.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from app.kmb_hof.models import RouteView
+
+
+# Asset family type for OMSI runtime paths
+AssetFamily = Literal[
+    "Sound",
+    "Paper_Sign",
+    "mon",
+    "6mon",
+    "8_words_chi",
+    "3_stop_mon",
+    "LONG_route",
+    "LONG_5_stop",
+    "LONG_base_color",
+    "LONG_stop_list",
+    "LONG_dot",
+]
+
+
+@dataclass(frozen=True)
+class RuntimeAsset:
+    """Immutable runtime stop identity record.
+    
+    Attributes:
+        runtime_name: The encoded HOF name used by OMSI (e.g., "Central Ferry Pier" or "~31_SL")
+        display_value: The EngDisplay text copied verbatim from workbook name_en
+        stop_id: Original stop ID from workbook, or None for welcome/thank-you records
+    """
+    runtime_name: str
+    display_value: str
+    stop_id: str | None
+
+
+@dataclass(frozen=True)
+class RouteExportPlan:
+    """Export plan for a single route variant.
+    
+    Attributes:
+        route_id: Route identifier (e.g., "31")
+        bound: Route bound (e.g., "O", "I")
+        route_type: Route type (e.g., "bus")
+        assets: Tuple of RuntimeAsset records for this route
+        unresolved: Tuple of unresolved item descriptions
+    """
+    route_id: str
+    bound: str
+    route_type: str
+    assets: tuple[RuntimeAsset, ...]
+    unresolved: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProjectExportPlan:
+    """Export plan for all routes in the project.
+    
+    Attributes:
+        route_plans: Tuple of RouteExportPlan records
+        families: Frozenset of asset families to generate
+        project_root: Project output root directory
+        unresolved: Tuple of project-level unresolved items
+    """
+    route_plans: tuple[RouteExportPlan, ...]
+    families: frozenset[str]
+    project_root: Path
+    unresolved: tuple[str, ...]
+
+
+def build_project_export_plan(
+    route_views: tuple[RouteView, ...],
+    families: set[str] | frozenset[str],
+    project_root: Path,
+) -> ProjectExportPlan:
+    """Build a complete export plan for the project.
+    
+    Args:
+        route_views: Tuple of RouteView records to export
+        families: Set of asset families to generate
+        project_root: Project output root directory
+    
+    Returns:
+        ProjectExportPlan containing all route plans and unresolved items
+    """
+    route_plans: list[RouteExportPlan] = []
+    project_unresolved: list[str] = []
+    
+    for route_view in route_views:
+        assets: list[RuntimeAsset] = []
+        route_unresolved: list[str] = []
+        
+        # Build stop assets from sequences
+        for seq in route_view.sequences:
+            # Find the stop record
+            stop = next(
+                (s for s in route_view.stops if s.stop_id == seq.stop_id),
+                None
+            )
+            
+            if not stop:
+                route_unresolved.append(
+                    f"Stop {seq.stop_id} in sequence but not found in stops"
+                )
+                continue
+            
+            # Validate name_en is present
+            if not stop.name_en or stop.name_en.strip() == "":
+                route_unresolved.append(
+                    f"Missing name_en for stop {seq.stop_id}"
+                )
+                continue
+            
+            # Create runtime asset with name_en as both runtime name and display value
+            asset = RuntimeAsset(
+                runtime_name=stop.name_en,
+                display_value=stop.name_en,
+                stop_id=stop.stop_id,
+            )
+            assets.append(asset)
+        
+        # Build welcome and thank-you assets from termini
+        for terminus in route_view.termini:
+            # Welcome record: ~<route>_<terminus-code>
+            welcome_name = f"~{terminus.route}_{terminus.code}"
+            welcome_asset = RuntimeAsset(
+                runtime_name=welcome_name,
+                display_value="Welcome",  # Default; should come from workbook if available
+                stop_id=None,
+            )
+            assets.append(welcome_asset)
+            
+            # Thank-you record: #<route>_<terminus-code>
+            thank_you_name = f"#{terminus.route}_{terminus.code}"
+            thank_you_asset = RuntimeAsset(
+                runtime_name=thank_you_name,
+                display_value="Thank you",  # Default; should come from workbook if available
+                stop_id=None,
+            )
+            assets.append(thank_you_asset)
+        
+        route_plan = RouteExportPlan(
+            route_id=route_view.selection.route,
+            bound=route_view.selection.bound,
+            route_type=route_view.selection.route_type,
+            assets=tuple(assets),
+            unresolved=tuple(route_unresolved),
+        )
+        route_plans.append(route_plan)
+        
+        # Aggregate unresolved items to project level
+        project_unresolved.extend(route_unresolved)
+    
+    return ProjectExportPlan(
+        route_plans=tuple(route_plans),
+        families=frozenset(families),
+        project_root=project_root,
+        unresolved=tuple(project_unresolved),
+    )
+
+
+def runtime_asset_path(
+    family: AssetFamily,
+    runtime_name: str,
+    project_root: Path,
+    page_index: int | None = None,
+) -> Path:
+    """Generate OMSI runtime asset path for a given family and runtime name.
+    
+    All paths follow the GX7767_GPSHoilun structure used by GPShoilun.osc.
+    Never generates paths under old generic led8/ or dpip_3stop/ folders.
+    
+    Args:
+        family: Asset family (e.g., "Sound", "mon", "8_words_chi")
+        runtime_name: Runtime identifier from RuntimeAsset
+        project_root: Project output root directory
+        page_index: Optional page index for multi-page assets (e.g., 2 for "02.png")
+    
+    Returns:
+        Absolute Path object for the asset file
+    """
+    base = project_root / "GX7767Electronics" / "GX7767_GPSHoilun"
+    
+    if family == "Sound":
+        return base / "Sound" / f"{runtime_name}.wav"
+    
+    elif family == "Paper_Sign":
+        return base / "Paper_Sign" / f"{runtime_name}.png"
+    
+    elif family == "mon":
+        return base / "mon" / f"{runtime_name}.bmp"
+    
+    elif family == "6mon":
+        return base / "6mon" / f"{runtime_name}.bmp"
+    
+    elif family == "8_words_chi":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        return dpip_base / "8_words_chi" / f"{runtime_name}.png"
+    
+    elif family == "3_stop_mon":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        if page_index is None:
+            raise ValueError("page_index required for 3_stop_mon family")
+        return dpip_base / "3_stop_mon" / runtime_name / f"{page_index:02d}.png"
+    
+    elif family == "LONG_route":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        return dpip_base / "LONG_route" / f"{runtime_name}.png"
+    
+    elif family == "LONG_5_stop":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        if page_index is None:
+            raise ValueError("page_index required for LONG_5_stop family")
+        return dpip_base / "LONG_5_stop" / runtime_name / f"{page_index:02d}.png"
+    
+    elif family == "LONG_base_color":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        return dpip_base / "LONG_base_color" / f"{runtime_name}.png"
+    
+    elif family == "LONG_stop_list":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        return dpip_base / "LONG_stop_list" / f"{runtime_name}.png"
+    
+    elif family == "LONG_dot":
+        dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        return dpip_base / "LONG_dot" / f"{runtime_name}.png"
+    
+    else:
+        raise ValueError(f"Unknown asset family: {family}")
