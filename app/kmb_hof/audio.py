@@ -7,6 +7,8 @@ assembles three-language WAV files with precise timing matching legacy try.py be
 import os
 import re
 import shutil
+import tempfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -95,30 +97,54 @@ def _resolve_audio_filename(
     filename: str,
     audio_root: Path,
 ) -> Path | None:
-    """Resolve non-empty relative filename beneath audio root.
+    """Resolve non-empty relative filename beneath audio root or download from URL.
     
     Args:
-        filename: Relative audio filename from workbook
+        filename: Relative audio filename from workbook or URL
         audio_root: Audio root directory
         
     Returns:
         Resolved absolute path, or None if filename empty/whitespace
         
     Raises:
-        AudioValidationError: If filename is absolute, URL, or escapes root
+        AudioValidationError: If filename is absolute local path or escapes root
     """
     if not filename or not filename.strip():
         return None
     
     filename = filename.strip()
     
+    # Handle URLs - download to temp location
+    if filename.startswith(("http://", "https://")):
+        try:
+            # Create temp file for downloaded audio
+            # temp_dir = Path(tempfile.gettempdir()) / "kmb_hof_audio_cache"
+            project_root = Path(__file__).resolve().parent.parent
+            temp_dir = project_root / ".temp" / "kmb_hof_audio_cache"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            
+            # Generate safe filename from URL
+            url_hash = str(abs(hash(filename)))
+            # Extract extension from URL if present
+            url_path = filename.split('?')[0]  # Remove query params
+            ext = Path(url_path).suffix if Path(url_path).suffix else '.mp3'
+            temp_path = temp_dir / f"audio_{url_hash}{ext}"
+            
+            # Download if not cached
+            if not temp_path.exists():
+                urllib.request.urlretrieve(filename, temp_path)
+            
+            return temp_path
+        except Exception as exc:
+            raise AudioValidationError(f"Failed to download URL '{filename}': {exc}") from exc
+    
     # Reject absolute paths
     if os.path.isabs(filename):
         raise AudioValidationError(f"Absolute path not allowed: '{filename}'")
     
-    # Reject URLs
-    if filename.startswith(("http://", "https://", "ftp://", "file://")):
-        raise AudioValidationError(f"URL not allowed: '{filename}'")
+    # Reject other URL schemes
+    if filename.startswith(("ftp://", "file://")):
+        raise AudioValidationError(f"URL scheme not supported: '{filename}'")
     
     # Resolve relative to audio root
     try:
@@ -140,6 +166,8 @@ def _resolve_audio_filename(
 def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
     """Load audio file or return silence marker.
     
+    If the exact path doesn't exist, tries with .MP3 extension as fallback.
+    
     Args:
         path: Resolved audio file path, or None for missing
         
@@ -150,8 +178,14 @@ def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
     if path is None:
         return None, 0.0
     
+    # Check if the exact path exists
     if not path.exists():
-        return None, 0.0
+        # Try with .MP3 extension as fallback
+        mp3_path = path.with_suffix('.MP3')
+        if mp3_path.exists():
+            path = mp3_path
+        else:
+            return None, 0.0
     
     try:
         segment = AudioSegment.from_file(str(path))

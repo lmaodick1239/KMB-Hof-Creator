@@ -126,9 +126,14 @@ class GenerationItemResult:
 @dataclass(frozen=True)
 class GenerationReport:
     run_id: str
-    selection: RouteSelection
+    selections: tuple[RouteSelection, ...]  # Support multiple route selections
     items: tuple[GenerationItemResult, ...]
     manifest_path: Path
+    
+    @property
+    def selection(self) -> RouteSelection:
+        """Backward compatibility: return first selection."""
+        return self.selections[0] if self.selections else RouteSelection("", "", "")
 
 
 def generate_busstop_uuid(name: str, eng_display: str) -> str:

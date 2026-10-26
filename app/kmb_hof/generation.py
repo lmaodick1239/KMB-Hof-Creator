@@ -844,7 +844,7 @@ def run_generation(
                 
                 return GenerationReport(
                     run_id=run_id,
-                    selection=route_view.selection,
+                    selections=(route_view.selection,),
                     items=tuple(all_results),
                     manifest_path=manifest_path,
                 )
@@ -1029,7 +1029,261 @@ def run_generation(
         
         return GenerationReport(
             run_id=run_id,
-            selection=route_view.selection,
+            selections=(route_view.selection,),
+            items=tuple(all_results),
+            manifest_path=manifest_path,
+        )
+    
+    finally:
+        # Clean up staging directory
+        import shutil
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def run_generation_multi(
+    route_views: tuple[RouteView, ...],
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+) -> GenerationReport:
+    """Orchestrate generation families for multiple routes and publish manifest.
+    
+    Runs independent family jobs in isolation across multiple routes, stages files,
+    publishes valid items to stable subfolders, and writes atomic manifest with
+    comprehensive metadata.
+    
+    Args:
+        route_views: Tuple of route views to generate
+        fare_dataset: Fare dataset with routes and section fares
+        options: Generation options with families, paths, display system
+        workbook_metadata: Workbook metadata (id, sha256, cache_status)
+        
+    Returns:
+        GenerationReport with run ID, selections, items, and manifest path
+        
+    Raises:
+        GenerationError: If generation setup fails
+    """
+    if not route_views:
+        raise GenerationError("No route views provided")
+    
+    run_id = str(uuid.uuid4())
+    
+    # Create staging directory
+    staging_dir = options.project_root / f".staging_{run_id}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        # Preflight asset checks
+        fonts = None
+        templates = None
+        
+        texture_families = {
+            "led8",
+            "led6",
+            "dpip_8word",
+            "dpip_3stop",
+            "dpip_5stop",
+            "dpip_long_route",
+            "dpip_long_stop_list",
+        }
+        
+        all_results = []
+        
+        if options.families & texture_families:
+            try:
+                fonts = check_font_assets(options.asset_root)
+                templates = check_template_assets(options.asset_root)
+            except AssetValidationError as exc:
+                # If assets fail, disable texture families
+                for family in sorted(options.families & texture_families):
+                    all_results.append(
+                        GenerationItemResult(
+                            family=family,
+                            item_key="preflight",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"Asset validation failed: {exc}",),
+                        )
+                    )
+        
+        # Process each route view
+        for route_view in route_views:
+            route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
+            
+            # Audio family
+            if "audio" in options.families:
+                try:
+                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir / route_prefix)
+                    all_results.extend(audio_results)
+                except Exception as exc:
+                    all_results.append(
+                        GenerationItemResult(
+                            family="audio",
+                            item_key=f"{route_prefix}_all",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"Audio family failed for {route_prefix}: {exc}",),
+                        )
+                    )
+            
+            # LED families (only if assets validated)
+            if fonts and templates:
+                if "led8" in options.families:
+                    try:
+                        led8_results = _run_led8_family(route_view, fonts, staging_dir / route_prefix)
+                        all_results.extend(led8_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="led8",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"LED8 family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "led6" in options.families:
+                    try:
+                        led6_results = _run_led6_family(route_view, fonts, staging_dir / route_prefix)
+                        all_results.extend(led6_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="led6",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"LED6 family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                # DPIP families
+                if "dpip_8word" in options.families:
+                    try:
+                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_8word_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_8word",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP 8-word family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_3stop" in options.families:
+                    try:
+                        dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_3stop_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_3stop",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP 3-stop family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_5stop" in options.families:
+                    try:
+                        dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_5stop_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_5stop",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP 5-stop family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_long_route" in options.families:
+                    try:
+                        dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_long_route_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_long_route",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP long-route family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_long_color" in options.families:
+                    try:
+                        dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_long_color_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_long_color",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP long-color family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_long_dot" in options.families:
+                    try:
+                        dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_long_dot_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_long_dot",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP long-dot family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+                
+                if "dpip_long_stop_list" in options.families:
+                    try:
+                        dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir / route_prefix)
+                        all_results.extend(dpip_long_stop_list_results)
+                    except Exception as exc:
+                        all_results.append(
+                            GenerationItemResult(
+                                family="dpip_long_stop_list",
+                                item_key=f"{route_prefix}_all",
+                                status="failed",
+                                output_paths=(),
+                                warnings=(f"DPIP long-stop-list family failed for {route_prefix}: {exc}",),
+                            )
+                        )
+        
+        # Publish valid items
+        _publish_valid_items(staging_dir, options.project_root, all_results)
+        
+        # Write manifest (use first route for now, will be updated to include all)
+        manifest_path = options.project_root / "manifest.json"
+        _write_manifest_multi(
+            manifest_path=manifest_path,
+            run_id=run_id,
+            route_views=route_views,
+            fare_dataset=fare_dataset,
+            options=options,
+            workbook_metadata=workbook_metadata,
+            items=tuple(all_results),
+        )
+        
+        return GenerationReport(
+            run_id=run_id,
+            selections=tuple(rv.selection for rv in route_views),
             items=tuple(all_results),
             manifest_path=manifest_path,
         )
@@ -1257,6 +1511,222 @@ def _write_manifest(
         "full_fare": full_fare,
         "resolved_section_fares": resolved_fares,
         "unresolved_section_fares": unresolved_fares,
+        "enabled_families": sorted(options.families),
+        "display_system": options.display_system,
+        "audio_root": str(options.audio_root),
+        "asset_root": str(options.asset_root),
+        "project_root": str(options.project_root),
+        "reviewed_hof_values": dict(options.reviewed_hof_values),
+        "input_asset_hashes": input_hashes,
+        "output_items": output_items,
+        "warnings": [],
+    }
+    
+    # Write atomically
+    temp_path = manifest_path.with_suffix(".tmp")
+    with open(temp_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    
+    temp_path.replace(manifest_path)
+
+
+def _write_manifest_multi(
+    manifest_path: Path,
+    run_id: str,
+    route_views: tuple[RouteView, ...],
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+    items: tuple[GenerationItemResult, ...],
+) -> None:
+    """Write manifest atomically for multiple routes.
+    
+    Args:
+        manifest_path: Manifest path
+        run_id: Run ID
+        route_views: Tuple of route views
+        fare_dataset: Fare dataset
+        options: Generation options
+        workbook_metadata: Workbook metadata
+        items: Generation items
+    """
+    # Compute input asset hashes
+    input_hashes = {}
+    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
+        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        )
+    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
+        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
+        )
+    
+    # Process each route view to collect fares
+    routes_info = []
+    for route_view in route_views:
+        route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
+        full_fare = ""
+        for route in fare_dataset.routes:
+            if route.route_id == route_id:
+                full_fare = route.full_fare
+                break
+        
+        # Get resolved section fares for this route
+        resolved_fares = []
+        unresolved_fares = []
+        
+        # Find matching route fare record
+        route_fare_record = None
+        for route in fare_dataset.routes:
+            if route.route_id == route_id:
+                route_fare_record = route
+                break
+        
+        # Build served stop sequence map (sequence -> position)
+        served_stop_sequences = []
+        for seq in route_view.sequences:
+            if seq.record_kind == "stop":
+                served_stop_sequences.append(seq.sequence)
+        
+        # Process section markers
+        for seq in route_view.sequences:
+            if seq.record_kind == "section":
+                section_seq = seq.sequence
+                
+                # Find on_seq (last served stop before section)
+                on_seq = None
+                for served_seq in reversed(served_stop_sequences):
+                    if served_seq < section_seq:
+                        on_seq = served_seq
+                        break
+                
+                # Find off_seq (first served stop after section)
+                off_seq = None
+                for served_seq in served_stop_sequences:
+                    if served_seq > section_seq:
+                        off_seq = served_seq
+                        break
+                
+                # If we have both on_seq and off_seq, look up fare
+                if on_seq is not None and off_seq is not None:
+                    if route_fare_record is None:
+                        unresolved_fares.append(
+                            {
+                                "route_id": route_id,
+                                "section_seq": section_seq,
+                                "on_seq": on_seq,
+                                "off_seq": off_seq,
+                                "reason": f"Route {route_id} not found in FareDataset",
+                            }
+                        )
+                    else:
+                        # Search section_fares for exact match
+                        matched_fares = []
+                        for fare in route_fare_record.section_fares:
+                            if (
+                                fare.route_id == route_id
+                                and fare.route_seq == route_fare_record.route_seq
+                                and fare.on_seq == on_seq
+                                and fare.off_seq == off_seq
+                            ):
+                                matched_fares.append(fare)
+                        
+                        if not matched_fares:
+                            unresolved_fares.append(
+                                {
+                                    "route_id": route_id,
+                                    "route_seq": route_fare_record.route_seq,
+                                    "section_seq": section_seq,
+                                    "on_seq": on_seq,
+                                    "off_seq": off_seq,
+                                    "reason": "No matching fare record found",
+                                }
+                            )
+                        elif len(matched_fares) == 1:
+                            resolved_fares.append(
+                                {
+                                    "route_id": route_id,
+                                    "route_seq": route_fare_record.route_seq,
+                                    "section_seq": section_seq,
+                                    "on_seq": on_seq,
+                                    "off_seq": off_seq,
+                                    "day_code": matched_fares[0].day_code,
+                                    "price": matched_fares[0].price,
+                                    "last_update_date": matched_fares[0].last_update_date,
+                                }
+                            )
+                        else:
+                            # Multiple conflicting matches
+                            unresolved_fares.append(
+                                {
+                                    "route_id": route_id,
+                                    "route_seq": route_fare_record.route_seq,
+                                    "section_seq": section_seq,
+                                    "on_seq": on_seq,
+                                    "off_seq": off_seq,
+                                    "reason": f"Conflicting fares: {len(matched_fares)} records with different day_code/price",
+                                    "conflicting_fares": [
+                                        {
+                                            "day_code": fare.day_code,
+                                            "price": fare.price,
+                                            "last_update_date": fare.last_update_date,
+                                        }
+                                        for fare in matched_fares
+                                    ],
+                                }
+                            )
+                else:
+                    # Missing on_seq or off_seq
+                    unresolved_fares.append(
+                        {
+                            "route_id": route_id,
+                            "section_seq": section_seq,
+                            "on_seq": on_seq,
+                            "off_seq": off_seq,
+                            "reason": f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}",
+                        }
+                    )
+        
+        routes_info.append(
+            {
+                "route": route_view.selection.route,
+                "bound": route_view.selection.bound,
+                "route_type": route_view.selection.route_type,
+                "full_fare": full_fare,
+                "resolved_section_fares": resolved_fares,
+                "unresolved_section_fares": unresolved_fares,
+            }
+        )
+    
+    # Convert items to dict
+    output_items = []
+    for item in sorted(items, key=lambda x: (x.family, x.item_key)):
+        output_hashes = {}
+        for output_path in item.output_paths:
+            if output_path.exists():
+                output_hashes[str(output_path.relative_to(options.project_root))] = _compute_file_hash(output_path)
+        
+        output_items.append(
+            {
+                "family": item.family,
+                "item_key": item.item_key,
+                "status": item.status,
+                "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
+                "output_hashes": output_hashes,
+                "warnings": list(item.warnings),
+            }
+        )
+    
+    # Build manifest
+    manifest = {
+        "run_id": run_id,
+        "routes": routes_info,
+        "workbook_id": workbook_metadata.get("source_id", ""),
+        "workbook_sha256": workbook_metadata.get("sha256", ""),
+        "workbook_cache_status": workbook_metadata.get("cache_status", ""),
+        "fare_source_url": fare_dataset.source_url,
+        "fare_source_sha256": fare_dataset.source_sha256,
+        "fare_cache_status": fare_dataset.cache_status,
         "enabled_families": sorted(options.families),
         "display_system": options.display_system,
         "audio_root": str(options.audio_root),

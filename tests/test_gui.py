@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch, MagicMock
 
 import pytest
 from PySide6.QtCore import QCoreApplication, Qt
-from PySide6.QtWidgets import QApplication, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QListWidgetItem, QComboBox
 
 # Ensure QApplication exists before imports
 if not QCoreApplication.instance():
@@ -27,6 +27,8 @@ from app.kmb_hof.models import (
     GenerationOptions,
     RouteSelection,
     RouteView,
+    SequenceRecord,
+    StopRecord,
 )
 
 
@@ -96,6 +98,34 @@ def test_generation_ui_loads(qapp):
     assert widget.findChild(QCheckBox, "checkBox_audio") is not None
     assert widget.findChild(QPushButton, "pushButton_generate") is not None
     assert widget.findChild(QPushButton, "pushButton_cancel") is not None
+    assert widget.findChild(QComboBox, "comboBox_bound") is not None
+    assert widget.findChild(QComboBox, "comboBox_route_type") is not None
+
+
+def test_route_variant_selectors_include_all_directions_and_types(qapp):
+    """The generation panel exposes every workbook route variant."""
+    from app.gui.main_window import MainWindow
+    from app.kmb_hof.route_data import RouteDataService
+
+    window = MainWindow()
+    window.dataset = Dataset(
+        routes=("101",),
+        sequences=(
+            SequenceRecord("101", "O", "bus", 1, "S1"),
+            SequenceRecord("101", "O", "express", 1, "S1"),
+            SequenceRecord("101", "I", "bus", 1, "S1"),
+            SequenceRecord("101", "I", "express", 1, "S1"),
+        ),
+    )
+    window.route_data_service = RouteDataService(window.dataset)
+    window._load_generation_panel()
+
+    item = window.listWidget_routes.item(0)
+    window.listWidget_routes.setCurrentItem(item)
+
+    assert [window.comboBox_bound.itemText(i) for i in range(window.comboBox_bound.count())] == ["I", "O"]
+    assert [window.comboBox_route_type.itemText(i) for i in range(window.comboBox_route_type.count())] == ["bus", "express"]
+    window.close()
 
 
 def test_add_termini_ui_loads(qapp):
@@ -397,9 +427,42 @@ def test_worker_cancellation(qapp):
     
     # Run worker
     worker.run()
-    
+
     # Verify cancelled signal emitted
     cancelled_spy.assert_called_once()
+
+
+def test_generation_worker_passes_hof_arguments_by_name(qapp, tmp_path):
+    """HOF generation receives the correct builder arguments."""
+    from unittest.mock import patch
+    from app.gui.workers import GenerationWorker, GenerationWorkerResult
+
+    route_view = RouteView(selection=RouteSelection("101", "I", "express"))
+    options = GenerationOptions(
+        display_system="Gorba",
+        families=frozenset(),
+        audio_root=tmp_path,
+        asset_root=tmp_path,
+        project_root=tmp_path,
+    )
+    hof_result = object()
+    report = Mock(items=())
+
+    with patch("app.gui.workers.build_hof_from_route", return_value=hof_result) as build, \
+         patch("app.gui.workers.run_generation", return_value=report):
+        worker = GenerationWorker(route_view, None, options, {}, build_hof=True)
+        finished = []
+        worker.signals.finished.connect(finished.append)
+        worker.run()
+
+    build.assert_called_once_with(
+        route_view=route_view,
+        fare_dataset=None,
+        display_system="Gorba",
+        audio_root=tmp_path,
+    )
+    assert isinstance(finished[0], GenerationWorkerResult)
+    assert finished[0].unresolved_hof is hof_result
 
 
 @patch('app.gui.workers.run_generation')
@@ -420,7 +483,7 @@ def test_generation_worker_with_hof(mock_build_hof, mock_run_gen, qapp, temp_pro
     
     mock_report = GenerationReport(
         run_id="test123",
-        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        selections=(RouteSelection(route="101", bound="O", route_type="1"),),
         items=(),
         manifest_path=temp_project_dir / "manifest.json"
     )
@@ -491,7 +554,7 @@ def test_generation_worker_progress_signals(qapp, temp_project_dir):
     with patch('app.gui.workers.run_generation') as mock_gen:
         mock_gen.return_value = GenerationReport(
             run_id="test",
-            selection=route_view.selection,
+            selections=(route_view.selection,),
             items=(),
             manifest_path=temp_project_dir / "manifest.json"
         )

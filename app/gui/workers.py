@@ -10,7 +10,7 @@ from typing import Any, Literal
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from ..kmb_hof.fare_data import FareDataset, fetch_json_bus
-from ..kmb_hof.generation import GenerationReport, run_generation
+from ..kmb_hof.generation import GenerationReport, run_generation, run_generation_multi
 from ..kmb_hof.hof_builder import UnresolvedHOFResult, build_hof_from_route
 from ..kmb_hof.models import Dataset, GenerationOptions, RouteView
 from ..kmb_hof.workbook import CacheMetadata, WorkbookParseResult, fetch_workbook
@@ -178,11 +178,10 @@ class GenerationWorker(QRunnable):
             if self.build_hof:
                 self.signals.progress.emit(current_step, total_steps, "Building HOF structure...")
                 unresolved_hof = build_hof_from_route(
-                    self.route_view,
-                    self.fare_dataset,
-                    self.options.display_system,
-                    self.options.audio_root,
-                    self.options.reviewed_hof_values
+                    route_view=self.route_view,
+                    fare_dataset=self.fare_dataset,
+                    display_system=self.options.display_system,
+                    audio_root=self.options.audio_root,
                 )
                 current_step += 1
                 
@@ -216,6 +215,74 @@ class GenerationWorker(QRunnable):
             result = GenerationWorkerResult(
                 report=report,
                 unresolved_hof=unresolved_hof
+            )
+            
+            self.signals.finished.emit(result)
+            
+        except Exception as e:
+            self.signals.error.emit(e)
+
+
+
+class GenerationMultiWorker(QRunnable):
+    """Background worker for HOF generation with multiple routes."""
+    
+    def __init__(
+        self,
+        route_views: tuple[RouteView, ...],
+        fare_dataset: FareDataset | None,
+        options: GenerationOptions,
+        workbook_metadata: dict[str, Any],
+    ):
+        super().__init__()
+        self.route_views = route_views
+        self.fare_dataset = fare_dataset
+        self.options = options
+        self.workbook_metadata = workbook_metadata
+        self.signals = WorkerSignals()
+        self._is_cancelled = False
+    
+    def cancel(self):
+        """Request cancellation."""
+        self._is_cancelled = True
+    
+    @Slot()
+    def run(self):
+        """Execute generation for multiple routes."""
+        try:
+            if self._is_cancelled:
+                self.signals.cancelled.emit()
+                return
+            
+            total_steps = 2
+            current_step = 0
+            
+            # Step 1: Run generation
+            self.signals.progress.emit(current_step, total_steps, f"Generating assets for {len(self.route_views)} routes...")
+            
+            report = run_generation_multi(
+                self.route_views,
+                self.fare_dataset,
+                self.options,
+                self.workbook_metadata
+            )
+            
+            if self._is_cancelled:
+                self.signals.cancelled.emit()
+                return
+            
+            current_step += 1
+            
+            # Step 2: Complete
+            self.signals.progress.emit(
+                current_step,
+                total_steps,
+                f"Generation complete: {len(report.items)} items for {len(self.route_views)} routes"
+            )
+            
+            result = GenerationWorkerResult(
+                report=report,
+                unresolved_hof=None  # Multi-route doesn't use HOF builder yet
             )
             
             self.signals.finished.emit(result)

@@ -146,19 +146,57 @@ def test_resolve_audio_filename_absolute():
 
 
 def test_resolve_audio_filename_url_http():
-    """Test HTTP URL rejected."""
+    """Test HTTP URL downloads to temp cache (mocked)."""
+    import unittest.mock
     audio_root = Path("/tmp/audio")
     
-    with pytest.raises(AudioValidationError, match="URL not allowed"):
-        _resolve_audio_filename("http://example.com/audio.mp3", audio_root)
+    # Mock the URL retrieval to avoid actual network call
+    with unittest.mock.patch('app.kmb_hof.audio.urllib.request.urlretrieve') as mock_retrieve:
+        url = "http://example.com/audio.mp3"
+        
+        # Mock the retrieval to create an empty file
+        def mock_retrieve_fn(url_param, path):
+            Path(path).touch()
+        mock_retrieve.side_effect = mock_retrieve_fn
+        
+        result = _resolve_audio_filename(url, audio_root)
+        
+        # Verify the result is a path and the mock was called
+        assert result is not None
+        assert result.exists()
+        assert mock_retrieve.called
+        assert "kmb_hof_audio_cache" in str(result)
+        assert result.suffix == ".mp3"
+        
+        # Cleanup
+        result.unlink(missing_ok=True)
 
 
 def test_resolve_audio_filename_url_https():
-    """Test HTTPS URL rejected."""
+    """Test HTTPS URL downloads to temp cache (mocked)."""
+    import unittest.mock
     audio_root = Path("/tmp/audio")
     
-    with pytest.raises(AudioValidationError, match="URL not allowed"):
-        _resolve_audio_filename("https://example.com/audio.mp3", audio_root)
+    # Mock the URL retrieval to avoid actual network call
+    with unittest.mock.patch('app.kmb_hof.audio.urllib.request.urlretrieve') as mock_retrieve:
+        url = "https://example.com/audio.mp3"
+        
+        # Mock the retrieval to create an empty file
+        def mock_retrieve_fn(url_param, path):
+            Path(path).touch()
+        mock_retrieve.side_effect = mock_retrieve_fn
+        
+        result = _resolve_audio_filename(url, audio_root)
+        
+        # Verify the result is a path and the mock was called
+        assert result is not None
+        assert result.exists()
+        assert mock_retrieve.called
+        assert "kmb_hof_audio_cache" in str(result)
+        assert result.suffix == ".mp3"
+        
+        # Cleanup
+        result.unlink(missing_ok=True)
 
 
 def test_resolve_audio_filename_escapes_root():
@@ -465,21 +503,42 @@ def test_assemble_audio_absolute_path_rejected():
             )
 
 
-def test_assemble_audio_url_rejected():
-    """Test URL in workbook filename rejected."""
+def test_assemble_audio_url_accepted():
+    """Test URL in workbook filename is downloaded (mocked)."""
+    import unittest.mock
     with tempfile.TemporaryDirectory() as tmpdir:
-        audio_root = Path(tmpdir)
+        audio_root = FIXTURES_DIR  # Use existing fixtures
         output_dir = Path(tmpdir) / "output"
         
-        with pytest.raises(AudioValidationError, match="URL not allowed"):
-            assemble_audio(
-                "http://example.com/canton.mp3",  # URL
+        # Mock URL retrieval to return a valid audio file
+        with unittest.mock.patch('app.kmb_hof.audio.urllib.request.urlretrieve') as mock_retrieve:
+            import tempfile as tmp
+            temp_cache_dir = Path(tmp.gettempdir()) / "kmb_hof_audio_cache"
+            temp_cache_dir.mkdir(parents=True, exist_ok=True)
+            
+            url = "http://example.com/canton.mp3"
+            url_hash = str(abs(hash(url)))
+            mock_audio_path = temp_cache_dir / f"audio_{url_hash}.mp3"
+            
+            def mock_retrieve_fn(url_param, path):
+                # Copy a valid audio fixture
+                shutil.copy(audio_root / AUDIO_CANTON, path)
+            mock_retrieve.side_effect = mock_retrieve_fn
+            
+            result = assemble_audio(
+                url,  # URL
                 AUDIO_ENGLISH,
                 AUDIO_MANDARIN,
                 audio_root,
                 output_dir,
                 "URL Test",
             )
+            
+            assert result.status == "complete"
+            assert result.output_path.exists()
+            
+            # Cleanup
+            mock_audio_path.unlink(missing_ok=True)
 
 
 def test_assemble_audio_traversal_rejected():

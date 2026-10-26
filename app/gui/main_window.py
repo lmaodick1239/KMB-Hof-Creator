@@ -53,6 +53,7 @@ class MainWindow(QMainWindow):
         self.workbook_metadata: dict[str, str] | None = None
         self.fare_dataset: FareDataset | None = None
         self.current_route_view: RouteView | None = None
+        self.selected_route_views: list[RouteView] = []  # Multiple route selections
         self.route_data_service: RouteDataService | None = None
         self.project_root: Path | None = None
         self.audio_root: Path | None = None
@@ -74,7 +75,13 @@ class MainWindow(QMainWindow):
         self.lineEdit_asset_root: QLineEdit | None = None
         self.lineEdit_route_search: QLineEdit | None = None
         self.listWidget_routes: QListWidget | None = None
+        self.listWidget_generation_queue: QListWidget | None = None  # New queue widget
+        self.comboBox_bound: QComboBox | None = None
+        self.comboBox_route_type: QComboBox | None = None
         self.textEdit_route_preview: QTextEdit | None = None
+        self.pushButton_add_to_list: QPushButton | None = None  # New add button
+        self.pushButton_remove_from_list: QPushButton | None = None  # New remove button
+        self.pushButton_clear_list: QPushButton | None = None  # New clear button
         self.checkBox_audio: QCheckBox | None = None
         self.checkBox_led8: QCheckBox | None = None
         self.checkBox_led6: QCheckBox | None = None
@@ -104,28 +111,31 @@ class MainWindow(QMainWindow):
         loader = QUiLoader()
         
         # Load UI - keep reference to prevent garbage collection
-        self.welcome_widget = loader.load(str(ui_file), self)
+        # The loaded widget is a QMainWindow, so we extract its central widget
+        loaded_window = loader.load(str(ui_file), None)  # Load without parent first
         
-        # Get widgets from welcome screen using proper Qt types
-        self.comboBox_type = self.welcome_widget.findChild(QComboBox, "comboBox_type")
-        pushButton_new = self.welcome_widget.findChild(QPushButton, "pushButton_4")
-        pushButton_import = self.welcome_widget.findChild(QPushButton, "pushButton_3")
-        pushButton_open_db = self.welcome_widget.findChild(QPushButton, "pushButton_2")
-        pushButton_open_hof = self.welcome_widget.findChild(QPushButton, "pushButton")
-        
-        # Set central widget
-        if self.welcome_widget.centralWidget():
-            self.setCentralWidget(self.welcome_widget.centralWidget())
-        
-        # Connect signals
-        if pushButton_new:
-            pushButton_new.clicked.connect(self._on_new_project)
-        if pushButton_import:
-            pushButton_import.clicked.connect(self._on_import_map)
-        if pushButton_open_db:
-            pushButton_open_db.clicked.connect(self._on_open_database)
-        if pushButton_open_hof:
-            pushButton_open_hof.clicked.connect(self._on_open_hof)
+        # Extract the central widget and set it as our central widget
+        if loaded_window and loaded_window.centralWidget():
+            # Keep reference to prevent garbage collection
+            self.welcome_widget = loaded_window.centralWidget()
+            self.setCentralWidget(self.welcome_widget)
+            
+            # Get widgets from welcome screen using proper Qt types
+            self.comboBox_type = self.welcome_widget.findChild(QComboBox, "comboBox_type")
+            pushButton_new = self.welcome_widget.findChild(QPushButton, "pushButton_4")
+            pushButton_import = self.welcome_widget.findChild(QPushButton, "pushButton_3")
+            pushButton_open_db = self.welcome_widget.findChild(QPushButton, "pushButton_2")
+            pushButton_open_hof = self.welcome_widget.findChild(QPushButton, "pushButton")
+            
+            # Connect signals
+            if pushButton_new:
+                pushButton_new.clicked.connect(self._on_new_project)
+            if pushButton_import:
+                pushButton_import.clicked.connect(self._on_import_map)
+            if pushButton_open_db:
+                pushButton_open_db.clicked.connect(self._on_open_database)
+            if pushButton_open_hof:
+                pushButton_open_hof.clicked.connect(self._on_open_hof)
         
         # Set window properties
         self.setWindowTitle("KMB HOF Creator")
@@ -146,7 +156,7 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(
             self,
             "Select Project Folder",
-            str(Path.home())
+            str(Path.cwd())
         )
         
         if not folder:
@@ -188,7 +198,7 @@ class MainWindow(QMainWindow):
         db_file, _ = QFileDialog.getOpenFileName(
             self,
             "Open Database",
-            str(Path.home()),
+            str(Path.cwd()),
             "Database Files (*.db *.sqlite);;All Files (*)"
         )
         
@@ -212,7 +222,7 @@ class MainWindow(QMainWindow):
         hof_file, _ = QFileDialog.getOpenFileName(
             self,
             "Open HOF File",
-            str(Path.home()),
+            str(Path.cwd()),
             "HOF Files (*.hof);;All Files (*)"
         )
         
@@ -342,7 +352,15 @@ class MainWindow(QMainWindow):
         self.lineEdit_asset_root = self.generation_panel.findChild(QLineEdit, "lineEdit_asset_root")
         self.lineEdit_route_search = self.generation_panel.findChild(QLineEdit, "lineEdit_route_search")
         self.listWidget_routes = self.generation_panel.findChild(QListWidget, "listWidget_routes")
+        self.listWidget_generation_queue = self.generation_panel.findChild(QListWidget, "listWidget_generation_queue")
+        self.comboBox_bound = self.generation_panel.findChild(QComboBox, "comboBox_bound")
+        self.comboBox_route_type = self.generation_panel.findChild(QComboBox, "comboBox_route_type")
         self.textEdit_route_preview = self.generation_panel.findChild(QTextEdit, "textEdit_route_preview")
+        
+        # Queue action buttons
+        self.pushButton_add_to_list = self.generation_panel.findChild(QPushButton, "pushButton_add_to_list")
+        self.pushButton_remove_from_list = self.generation_panel.findChild(QPushButton, "pushButton_remove_from_list")
+        self.pushButton_clear_list = self.generation_panel.findChild(QPushButton, "pushButton_clear_list")
         
         # Family checkboxes
         self.checkBox_audio = self.generation_panel.findChild(QCheckBox, "checkBox_audio")
@@ -383,6 +401,18 @@ class MainWindow(QMainWindow):
             self.lineEdit_route_search.textChanged.connect(self._on_route_search_changed)
         if self.listWidget_routes:
             self.listWidget_routes.currentItemChanged.connect(self._on_route_selection_changed)
+        if self.listWidget_generation_queue:
+            self.listWidget_generation_queue.itemSelectionChanged.connect(self._on_queue_selection_changed)
+        if self.comboBox_bound:
+            self.comboBox_bound.currentTextChanged.connect(self._on_variant_changed)
+        if self.comboBox_route_type:
+            self.comboBox_route_type.currentTextChanged.connect(self._on_variant_changed)
+        if self.pushButton_add_to_list:
+            self.pushButton_add_to_list.clicked.connect(self._on_add_to_list_clicked)
+        if self.pushButton_remove_from_list:
+            self.pushButton_remove_from_list.clicked.connect(self._on_remove_from_list_clicked)
+        if self.pushButton_clear_list:
+            self.pushButton_clear_list.clicked.connect(self._on_clear_list_clicked)
         if self.pushButton_generate:
             self.pushButton_generate.clicked.connect(self._on_generate_clicked)
         if self.pushButton_cancel:
@@ -422,30 +452,35 @@ class MainWindow(QMainWindow):
             self.current_route_view = None
             if self.textEdit_route_preview:
                 self.textEdit_route_preview.clear()
-            if self.pushButton_generate:
-                self.pushButton_generate.setEnabled(False)
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(False)
             return
         
         route_id = current.text()
         
-        # Find all unique bound/route_type combinations for this route
-        variants = set()
-        for seq in self.dataset.sequences:
-            if seq.route == route_id:
-                variants.add((seq.bound, seq.route_type))
+        variants = self._route_variants(route_id)
         
         if not variants:
             if self.textEdit_route_preview:
                 self.textEdit_route_preview.setPlainText(f"No sequences found for route {route_id}")
-            if self.pushButton_generate:
-                self.pushButton_generate.setEnabled(False)
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(False)
             return
         
-        # Sort variants: prefer O (outbound) before I (inbound), then by route_type
-        sorted_variants = sorted(variants, key=lambda x: (x[0] != "O", x[0], x[1]))
-        
-        # Use the first variant (typically O/1)
-        bound, route_type = sorted_variants[0]
+        selected_bound = self.comboBox_bound.currentText() if self.comboBox_bound else ""
+        selected_type = self.comboBox_route_type.currentText() if self.comboBox_route_type else ""
+        bounds = sorted({bound for bound, _ in variants})
+        route_types = sorted({route_type for _, route_type in variants})
+        self._set_combo_items(self.comboBox_bound, bounds)
+        self._set_combo_items(self.comboBox_route_type, route_types)
+        bound = selected_bound if selected_bound in bounds else bounds[0]
+        route_type = selected_type if selected_type in route_types else route_types[0]
+        if (bound, route_type) not in variants:
+            bound, route_type = sorted(variants)[0]
+            if self.comboBox_bound:
+                self.comboBox_bound.setCurrentText(bound)
+            if self.comboBox_route_type:
+                self.comboBox_route_type.setCurrentText(route_type)
         selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
@@ -457,63 +492,155 @@ class MainWindow(QMainWindow):
                 preview_text += f"Bound: {self.current_route_view.selection.bound} ({'Outbound' if bound == 'O' else 'Inbound'})\n"
                 preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
                 
-                if len(sorted_variants) > 1:
+                if len(variants) > 1:
                     preview_text += f"\nOther variants available: "
-                    other_variants = [f"{b}/{t}" for b, t in sorted_variants[1:]]
+                    other_variants = [f"{b}/{t}" for b, t in sorted(variants) if (b, t) != (bound, route_type)]
                     preview_text += ", ".join(other_variants)
                     preview_text += "\n"
                 
                 preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
-                preview_text += f"Sequences: {len(self.current_route_view.sequences)}\n"
-                preview_text += f"Section boundaries: {len(self.current_route_view.section_boundaries)}\n"
-                
-                # Display stop list with section boundaries
-                preview_text += "\n" + "=" * 50 + "\n"
-                preview_text += "STOP LIST\n"
-                preview_text += "=" * 50 + "\n\n"
-                
-                # Build a map of sequence -> stop for quick lookup
-                seq_to_stop = {}
-                for seq in self.current_route_view.sequences:
-                    if seq.record_kind == "stop":
-                        # Find the stop record
-                        stop = next((s for s in self.current_route_view.stops if s.stop_id == seq.stop_id), None)
-                        if stop:
-                            seq_to_stop[seq.sequence] = stop
-                
-                # Build a map of next_stop_seq -> section boundary for insertion
-                section_before = {}
-                for section in self.current_route_view.section_boundaries:
-                    if section.next_stop_seq:
-                        section_before[section.next_stop_seq] = section
-                
-                # Generate stop list with section markers
-                for seq in sorted(self.current_route_view.sequences, key=lambda s: s.sequence):
-                    if seq.record_kind == "stop":
-                        # Check if we need to insert a section marker before this stop
-                        if seq.sequence in section_before:
-                            section = section_before[seq.sequence]
-                            preview_text += f"━━━ SECTION: {section.fare_amount} ━━━\n\n"
-                        
-                        # Display stop
-                        stop = seq_to_stop.get(seq.sequence)
-                        if stop:
-                            preview_text += f"[{seq.sequence}] {stop.name_en}\n"
-                            if stop.name_tc:
-                                preview_text += f"     {stop.name_tc}\n"
                 
                 self.textEdit_route_preview.setPlainText(preview_text)
             
-            # Enable generate button
+            # Enable Add to List button
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(True)
+            
+        except Exception as exc:
+            if self.textEdit_route_preview:
+                self.textEdit_route_preview.setPlainText(f"Error loading route: {exc}")
+            if self.pushButton_add_to_list:
+                self.pushButton_add_to_list.setEnabled(False)
+            self.current_route_view = None
+
+    @staticmethod
+    def _set_combo_items(combo: QComboBox | None, values: list[str]) -> None:
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(values)
+        combo.blockSignals(False)
+
+    def _route_variants(self, route_id: str) -> set[tuple[str, str]]:
+        if not self.dataset:
+            return set()
+        return {
+            (seq.bound, seq.route_type)
+            for seq in self.dataset.sequences
+            if seq.route == route_id
+        }
+
+    @Slot(str)
+    def _on_variant_changed(self, _value: str):
+        """Rebuild the selected route view for the chosen variant."""
+        if not self.listWidget_routes:
+            return
+        current = self.listWidget_routes.currentItem()
+        if current:
+            self._on_route_selection_changed(current, None)
+    
+    @Slot()
+    def _on_add_to_list_clicked(self):
+        """Add current route to generation queue."""
+        if not self.current_route_view:
+            return
+        
+        # Create display text for the queue item
+        rv = self.current_route_view
+        display_text = f"{rv.selection.route} - {rv.selection.bound} - Type {rv.selection.route_type} ({len(rv.stops)} stops)"
+        
+        # Check if already in queue
+        if self.listWidget_generation_queue:
+            for i in range(self.listWidget_generation_queue.count()):
+                item = self.listWidget_generation_queue.item(i)
+                if item and item.data(Qt.ItemDataRole.UserRole) == rv:
+                    QMessageBox.information(
+                        self,
+                        "Already in Queue",
+                        "This route is already in the generation queue."
+                    )
+                    return
+            
+            # Add to queue
+            item = QListWidgetItem(display_text)
+            item.setData(Qt.ItemDataRole.UserRole, rv)  # Store RouteView in item data
+            self.listWidget_generation_queue.addItem(item)
+            
+            # Add to selected_route_views list
+            self.selected_route_views.append(rv)
+            
+            # Enable queue management buttons
+            if self.pushButton_clear_list:
+                self.pushButton_clear_list.setEnabled(True)
             if self.pushButton_generate:
                 self.pushButton_generate.setEnabled(True)
-                
-        except Exception as e:
-            if self.textEdit_route_preview:
-                self.textEdit_route_preview.setPlainText(f"Error selecting route: {str(e)}")
-            self.current_route_view = None
-            if self.pushButton_generate:
-                self.pushButton_generate.setEnabled(False)
+            
+            # Show confirmation in status
+            if self.textEdit_status:
+                self.textEdit_status.append(f"Added to queue: {display_text}")
+    
+    @Slot()
+    def _on_remove_from_list_clicked(self):
+        """Remove selected items from generation queue."""
+        if not self.listWidget_generation_queue:
+            return
+        
+        selected_items = self.listWidget_generation_queue.selectedItems()
+        if not selected_items:
+            return
+        
+        for item in selected_items:
+            rv = item.data(Qt.ItemDataRole.UserRole)
+            if rv in self.selected_route_views:
+                self.selected_route_views.remove(rv)
+            row = self.listWidget_generation_queue.row(item)
+            self.listWidget_generation_queue.takeItem(row)
+        
+        # Update button states
+        self._update_queue_buttons()
+    
+    @Slot()
+    def _on_clear_list_clicked(self):
+        """Clear all items from generation queue."""
+        if not self.listWidget_generation_queue:
+            return
+        
+        reply = QMessageBox.question(
+            self,
+            "Clear Queue",
+            "Are you sure you want to clear all routes from the generation queue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            self.listWidget_generation_queue.clear()
+            self.selected_route_views = []
+            self._update_queue_buttons()
+            
+            if self.textEdit_status:
+                self.textEdit_status.append("Generation queue cleared")
+    
+    @Slot()
+    def _on_queue_selection_changed(self):
+        """Handle queue selection change."""
+        if not self.listWidget_generation_queue:
+            return
+        
+        has_selection = len(self.listWidget_generation_queue.selectedItems()) > 0
+        if self.pushButton_remove_from_list:
+            self.pushButton_remove_from_list.setEnabled(has_selection)
+    
+    def _update_queue_buttons(self):
+        """Update queue button states based on queue contents."""
+        has_items = self.listWidget_generation_queue and self.listWidget_generation_queue.count() > 0
+        
+        if self.pushButton_clear_list:
+            self.pushButton_clear_list.setEnabled(has_items)
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(has_items)
+        if self.pushButton_remove_from_list:
+            self.pushButton_remove_from_list.setEnabled(False)  # Only enabled when items selected
     
     def _get_enabled_families(self) -> frozenset[str]:
         """Get set of enabled family names from checkboxes."""
@@ -541,11 +668,14 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_generate_clicked(self):
         """Handle Generate button click."""
-        if not self.current_route_view:
+        # Use the queue
+        routes_to_generate = self.selected_route_views
+        
+        if not routes_to_generate:
             QMessageBox.warning(
                 self,
-                "No Route Selected",
-                "Please select a route first."
+                "No Routes in Queue",
+                "Please add at least one route to the generation queue first."
             )
             return
         
@@ -580,7 +710,11 @@ class MainWindow(QMainWindow):
         # Clear status
         if self.textEdit_status:
             self.textEdit_status.clear()
-            self.textEdit_status.append(f"Starting generation for route {self.current_route_view.selection.route}...")
+            if len(routes_to_generate) > 1:
+                route_names = ', '.join([rv.selection.route for rv in routes_to_generate])
+                self.textEdit_status.append(f"Starting generation for {len(routes_to_generate)} routes: {route_names}...")
+            else:
+                self.textEdit_status.append(f"Starting generation for route {routes_to_generate[0].selection.route}...")
             self.textEdit_status.append(f"Enabled families: {', '.join(sorted(families))}")
         
         # Start generation
@@ -600,13 +734,25 @@ class MainWindow(QMainWindow):
             "cache_status": self.workbook_cache_status
         }
         
-        worker = GenerationWorker(
-            self.current_route_view,
-            self.fare_dataset,
-            options,
-            workbook_metadata,
-            build_hof=True
-        )
+        # Use multi-worker if multiple routes, otherwise single worker with HOF building
+        if len(routes_to_generate) > 1:
+            from .workers import GenerationMultiWorker
+            worker = GenerationMultiWorker(
+                tuple(routes_to_generate),
+                self.fare_dataset,
+                options,
+                workbook_metadata
+            )
+        else:
+            from .workers import GenerationWorker
+            worker = GenerationWorker(
+                routes_to_generate[0],
+                self.fare_dataset,
+                options,
+                workbook_metadata,
+                build_hof=True
+            )
+        
         worker.signals.progress.connect(self._on_generation_progress)
         worker.signals.finished.connect(self._on_generation_finished)
         worker.signals.error.connect(self._on_generation_error)
