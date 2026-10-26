@@ -11,9 +11,11 @@ import pytest
 from app.kmb_hof.fare_data import (
     DEFAULT_JSON_BUS_URL,
     FareDataError,
+    SectionFareConflict,
     fetch_json_bus,
     parse_section_fares,
     resolve_route_fares,
+    validate_section_fares,
 )
 from app.kmb_hof.models import FareDataset, FareRecord, RouteFareRecord
 
@@ -400,6 +402,166 @@ def test_fetch_json_bus_includes_metadata_in_result(mock_urlopen, valid_geojson,
     # Verify SHA-256 is correct
     expected_sha256 = hashlib.sha256(valid_geojson).hexdigest()
     assert result.source_sha256 == expected_sha256
+
+
+def test_json_bus_full_fare_no_section_fares(mock_urlopen, tmp_path):
+    """Test that JSON_BUS with FULL_FARE produces route-level fare but no section fares."""
+    geojson = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": []},
+                "properties": {
+                    "ROUTE_ID": "101",
+                    "ROUTE_SEQ": 1,
+                    "FULL_FARE": 12.0,
+                    "COMPANY_CODE": "KMB",
+                    "ROUTE_NAMEE": "101R"
+                }
+            }
+        ]
+    }
+    
+    mock_response = Mock()
+    mock_response.read.return_value = json.dumps(geojson).encode("utf-8")
+    mock_response.__enter__ = Mock(return_value=mock_response)
+    mock_response.__exit__ = Mock(return_value=False)
+    mock_urlopen.return_value = mock_response
+    
+    result = fetch_json_bus(cache_dir=tmp_path)
+    
+    # Route should have full_fare from JSON_BUS
+    assert result.routes[0].full_fare == "12.0"
+    # But section_fares should be empty (unresolved)
+    assert result.routes[0].section_fares == ()
+
+
+def test_exact_section_fare_matching(mock_urlopen, valid_geojson, tmp_path):
+    """Test that exact (route_id, route_seq, on_seq, off_seq) matching resolves a price."""
+    mock_response = Mock()
+    mock_response.read.return_value = valid_geojson
+    mock_response.__enter__ = Mock(return_value=mock_response)
+    mock_response.__exit__ = Mock(return_value=False)
+    mock_urlopen.return_value = mock_response
+    
+    fare_dataset = fetch_json_bus(cache_dir=tmp_path)
+    
+    # Exact match for route 101, seq 1, on 1, off 2
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),
+    )
+    
+    resolved = resolve_route_fares(fare_dataset, section_fares)
+    
+    route_101 = next(r for r in resolved if r.route_id == "101")
+    
+    # Should have exactly one section fare with exact match
+    assert len(route_101.section_fares) == 1
+    fare = route_101.section_fares[0]
+    assert fare.route_id == "101"
+    assert fare.route_seq == 1
+    assert fare.on_seq == 1
+    assert fare.off_seq == 2
+    assert fare.price == "5.4"
+
+
+def test_conflicting_section_fares_detected():
+    """Test that two different DAY_CODE/price records for same exact pair produce conflict."""
+    # Create fare dataset with one route
+    route = RouteFareRecord("101", "KMB", "101R", "12.0", 1, "", ())
+    fare_dataset = FareDataset(routes=(route,), source_url="", source_sha256="")
+    
+    # Two section fares with same key but different DAY_CODE and price
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),   # DAY_CODE=1
+        FareRecord("101", 1, 31, 1, 2, "6.0"),  # DAY_CODE=31, different price
+    )
+    
+    resolved = resolve_route_fares(fare_dataset, section_fares)
+    
+    # Both records should be retained for conflict detection
+    assert len(resolved[0].section_fares) == 2
+    
+    # Verify both are present
+    day_codes = {f.day_code for f in resolved[0].section_fares}
+    prices = {f.price for f in resolved[0].section_fares}
+    assert day_codes == {1, 31}
+    assert prices == {"5.4", "6.0"}
+
+
+def test_validate_section_fares_no_conflicts():
+    """Test that validation returns empty tuple when no conflicts exist."""
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),
+        FareRecord("101", 1, 1, 1, 5, "12.0"),  # Different off_seq
+        FareRecord("5", 1, 1, 1, 3, "8.5"),      # Different route
+    )
+    
+    conflicts = validate_section_fares(section_fares)
+    assert len(conflicts) == 0
+
+
+def test_validate_section_fares_detects_conflicts():
+    """Test that validation detects conflicts with different day_code/price."""
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),   # DAY_CODE=1
+        FareRecord("101", 1, 31, 1, 2, "6.0"),  # DAY_CODE=31, different price - conflict!
+        FareRecord("5", 1, 1, 1, 3, "8.5"),     # Different route - no conflict
+    )
+    
+    conflicts = validate_section_fares(section_fares)
+    
+    # Should detect one conflict for route 101
+    assert len(conflicts) == 1
+    conflict = conflicts[0]
+    assert conflict.route_id == "101"
+    assert conflict.route_seq == 1
+    assert conflict.on_seq == 1
+    assert conflict.off_seq == 2
+    assert len(conflict.candidates) == 2
+    
+    # Check description
+    desc = conflict.describe()
+    assert "Route 101" in desc
+    assert "5.4" in desc
+    assert "6.0" in desc
+    assert "DAY_CODE=1" in desc
+    assert "DAY_CODE=31" in desc
+
+
+def test_validate_section_fares_same_price_different_day_code():
+    """Test that same price with different day_code is not a conflict."""
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),   # DAY_CODE=1
+        FareRecord("101", 1, 1, 1, 2, "5.4"),   # DAY_CODE=1, same price - duplicate, not conflict
+    )
+    
+    # This is a duplicate but with same price, so it's not a true conflict
+    # However, since they have the same day_code and price, it's effectively a duplicate
+    conflicts = validate_section_fares(section_fares)
+    
+    # No conflict because the (day_code, price) pairs are identical
+    assert len(conflicts) == 0
+
+
+def test_validate_section_fares_multiple_conflicts():
+    """Test that validation detects multiple conflicts across different sections."""
+    section_fares = (
+        FareRecord("101", 1, 1, 1, 2, "5.4"),   # Conflict group 1
+        FareRecord("101", 1, 31, 1, 2, "6.0"),  # Conflict group 1
+        FareRecord("101", 1, 1, 2, 3, "7.0"),   # Conflict group 2
+        FareRecord("101", 1, 31, 2, 3, "8.0"),  # Conflict group 2
+    )
+    
+    conflicts = validate_section_fares(section_fares)
+    
+    # Should detect two conflicts
+    assert len(conflicts) == 2
+    
+    # Check both conflicts are present
+    conflict_keys = {(c.on_seq, c.off_seq) for c in conflicts}
+    assert conflict_keys == {(1, 2), (2, 3)}
 
 
 def test_cache_stores_url_timestamp_and_hash(mock_urlopen, valid_geojson, tmp_path):

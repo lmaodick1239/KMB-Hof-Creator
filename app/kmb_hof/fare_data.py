@@ -150,6 +150,70 @@ def parse_section_fares(fare_records: list[dict[str, Any]]) -> tuple[FareRecord,
     return tuple(results)
 
 
+@dataclass(frozen=True)
+class SectionFareConflict:
+    """Represents a section fare conflict with multiple candidate records."""
+    route_id: str
+    route_seq: int
+    on_seq: int
+    off_seq: int
+    candidates: tuple[FareRecord, ...]
+    
+    def describe(self) -> str:
+        """Describe the conflict with candidate details."""
+        prices = ", ".join(f"{fare.price} (DAY_CODE={fare.day_code})" for fare in self.candidates)
+        return (
+            f"Route {self.route_id} seq {self.route_seq}, "
+            f"section ({self.on_seq}, {self.off_seq}): "
+            f"{len(self.candidates)} conflicting prices: {prices}"
+        )
+
+
+def validate_section_fares(
+    section_fares: tuple[FareRecord, ...]
+) -> tuple[SectionFareConflict, ...]:
+    """
+    Validate section fare records and detect conflicts.
+    
+    Groups FARE records by (route_id, route_seq, on_seq, off_seq) and detects
+    conflicts where multiple records with different prices or day_codes exist
+    for the same exact section.
+    
+    Args:
+        section_fares: Tuple of section fare records to validate
+        
+    Returns:
+        Tuple of SectionFareConflict for each conflicting group
+        
+    Note:
+        Returns empty tuple if no conflicts found. Conflicts occur when
+        multiple records exist for the same exact key with different
+        day_code or price values.
+    """
+    # Group by exact section key
+    groups: dict[tuple[str, int, int, int], list[FareRecord]] = {}
+    for fare in section_fares:
+        key = (fare.route_id, fare.route_seq, fare.on_seq, fare.off_seq)
+        groups.setdefault(key, []).append(fare)
+    
+    # Find conflicts (multiple records with different day_code/price)
+    conflicts: list[SectionFareConflict] = []
+    for (route_id, route_seq, on_seq, off_seq), fare_list in groups.items():
+        if len(fare_list) > 1:
+            # Check if they're truly conflicting (different day_code or price)
+            unique_pairs = {(fare.day_code, fare.price) for fare in fare_list}
+            if len(unique_pairs) > 1:
+                conflicts.append(SectionFareConflict(
+                    route_id=route_id,
+                    route_seq=route_seq,
+                    on_seq=on_seq,
+                    off_seq=off_seq,
+                    candidates=tuple(fare_list)
+                ))
+    
+    return tuple(conflicts)
+
+
 def resolve_route_fares(
     fare_dataset: FareDataset,
     section_fares: tuple[FareRecord, ...] | None = None
@@ -167,6 +231,8 @@ def resolve_route_fares(
     Note:
         Returns unresolved (empty section_fares) when no matching record exists.
         Never derives section fares from fullFare.
+        Retains all section fare records including conflicts for downstream
+        detection by generation code.
     """
     # Build section fare index by (route_id, route_seq)
     section_index: dict[tuple[str, int], list[FareRecord]] = {}
