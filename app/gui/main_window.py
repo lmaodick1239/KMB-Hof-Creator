@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self.textEdit_status: QTextEdit | None = None
         
         # Welcome screen widgets
+        self.welcome_widget: QWidget | None = None
         self.comboBox_type: QComboBox | None = None
         
         # Load UI
@@ -102,19 +103,19 @@ class MainWindow(QMainWindow):
         
         loader = QUiLoader()
         
-        # Load UI
-        widget = loader.load(str(ui_file), self)
+        # Load UI - keep reference to prevent garbage collection
+        self.welcome_widget = loader.load(str(ui_file), self)
         
         # Get widgets from welcome screen using proper Qt types
-        self.comboBox_type = widget.findChild(QComboBox, "comboBox_type")
-        pushButton_new = widget.findChild(QPushButton, "pushButton_4")
-        pushButton_import = widget.findChild(QPushButton, "pushButton_3")
-        pushButton_open_db = widget.findChild(QPushButton, "pushButton_2")
-        pushButton_open_hof = widget.findChild(QPushButton, "pushButton")
+        self.comboBox_type = self.welcome_widget.findChild(QComboBox, "comboBox_type")
+        pushButton_new = self.welcome_widget.findChild(QPushButton, "pushButton_4")
+        pushButton_import = self.welcome_widget.findChild(QPushButton, "pushButton_3")
+        pushButton_open_db = self.welcome_widget.findChild(QPushButton, "pushButton_2")
+        pushButton_open_hof = self.welcome_widget.findChild(QPushButton, "pushButton")
         
         # Set central widget
-        if widget.centralWidget():
-            self.setCentralWidget(widget.centralWidget())
+        if self.welcome_widget.centralWidget():
+            self.setCentralWidget(self.welcome_widget.centralWidget())
         
         # Connect signals
         if pushButton_new:
@@ -137,6 +138,10 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_new_project(self):
         """Handle new project creation."""
+        # Save display system from welcome screen immediately
+        if self.comboBox_type:
+            self.display_system = self.comboBox_type.currentText()
+        
         # Select project folder
         folder = QFileDialog.getExistingDirectory(
             self,
@@ -163,6 +168,10 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_import_map(self):
         """Handle import from map - not yet implemented."""
+        # Save display system from welcome screen immediately
+        if self.comboBox_type:
+            self.display_system = self.comboBox_type.currentText()
+        
         QMessageBox.information(
             self,
             "Not Implemented",
@@ -172,6 +181,10 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_open_database(self):
         """Handle open database."""
+        # Save display system from welcome screen immediately
+        if self.comboBox_type:
+            self.display_system = self.comboBox_type.currentText()
+        
         db_file, _ = QFileDialog.getOpenFileName(
             self,
             "Open Database",
@@ -192,6 +205,10 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_open_hof(self):
         """Handle open HOF file."""
+        # Save display system from welcome screen immediately
+        if self.comboBox_type:
+            self.display_system = self.comboBox_type.currentText()
+        
         hof_file, _ = QFileDialog.getOpenFileName(
             self,
             "Open HOF File",
@@ -212,6 +229,15 @@ class MainWindow(QMainWindow):
     def _prompt_fetch_workbook(self):
         """Prompt for workbook ID and start fetch."""
         from PySide6.QtWidgets import QInputDialog
+        
+        # Display system should already be saved by the calling handler
+        # but double-check here as a fallback
+        if self.comboBox_type and self.display_system == "Hanover":
+            try:
+                self.display_system = self.comboBox_type.currentText()
+            except RuntimeError:
+                # Widget already deleted, use the default
+                pass
         
         workbook_id, ok = QInputDialog.getText(
             self,
@@ -288,11 +314,7 @@ class MainWindow(QMainWindow):
             f"Fare data loaded: {len(self.fare_dataset.routes)} routes ({self.fare_cache_status})"
         )
         
-        # Save display system from welcome screen before switching panels
-        if self.comboBox_type:
-            self.display_system = self.comboBox_type.currentText()
-        
-        # Switch to generation panel
+        # Switch to generation panel (display_system already saved in _prompt_fetch_workbook)
         self._load_generation_panel()
     
     @Slot(Exception)
