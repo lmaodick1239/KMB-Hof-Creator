@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from .audio import AudioAssemblyResult, assemble_audio
+from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
     GenerationItemResult,
@@ -764,6 +765,94 @@ def _run_dpip_long_stop_list_family(
         ]
 
 
+def _run_hof_family(
+    route_view: RouteView,
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    staging_dir: Path,
+) -> list[GenerationItemResult]:
+    """Run HOF generation family.
+    
+    Args:
+        route_view: Route view with stops, sequences, termini
+        fare_dataset: Fare dataset with routes and section fares
+        options: Generation options with display system and reviewed HOF values
+        staging_dir: Staging directory for outputs
+        
+    Returns:
+        List of GenerationItemResult (single item for route)
+    """
+    route_text = route_view.selection.route
+    bound_text = route_view.selection.bound
+    route_type = route_view.selection.route_type
+    
+    try:
+        output_stem = f"{route_text}_{bound_text}_{route_type}_hof"
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="hof",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"Failed to create output stem: {exc}",),
+            )
+        ]
+    
+    try:
+        # Build HOF from route
+        hof_result = build_hof_from_route(
+            route_view=route_view,
+            fare_dataset=fare_dataset,
+            termini=route_view.termini,
+            display_system=options.display_system,
+            audio_root=options.audio_root,
+        )
+        
+        # Create output directory
+        output_dir = staging_dir / "hof"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Export v1, v2, and SQLite formats through HOF.py public APIs
+        output_path_v1 = output_dir / f"{output_stem}_v1.hof"
+        output_path_v2 = output_dir / f"{output_stem}_v2.hof"
+        output_path_db = output_dir / f"{output_stem}.db"
+        
+        hof_result.hof.export_hof(str(output_path_v1))
+        hof_result.hof.export_hof_v2(str(output_path_v2))
+        hof_result.hof.save_to_db(str(output_path_db))
+        
+        # Collect warnings from unresolved fields
+        warnings = list(hof_result.warnings)
+        for unresolved in hof_result.unresolved:
+            warnings.append(
+                f"Unresolved HOF field: {unresolved.field_name} "
+                f"({unresolved.context}): {unresolved.reason}"
+            )
+        
+        status = "complete" if not hof_result.unresolved else "partial"
+        
+        return [
+            GenerationItemResult(
+                family="hof",
+                item_key=route_text,
+                status=status,
+                output_paths=(output_path_v1, output_path_v2, output_path_db),
+                warnings=tuple(warnings),
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="hof",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"HOF generation failed: {exc}",),
+            )
+        ]
+
+
 def run_generation(
     route_view: RouteView,
     fare_dataset: FareDataset,
@@ -1009,6 +1098,22 @@ def run_generation(
                         status="failed",
                         output_paths=(),
                         warnings=(f"DPIP long-stop-list family failed: {exc}",),
+                    )
+                )
+        
+        # HOF family
+        if "hof" in options.families:
+            try:
+                hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir)
+                all_results.extend(hof_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="hof",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"HOF family failed: {exc}",),
                     )
                 )
         
@@ -1265,6 +1370,22 @@ def run_generation_multi(
                                 warnings=(f"DPIP long-stop-list family failed for {route_prefix}: {exc}",),
                             )
                         )
+            
+            # HOF family
+            if "hof" in options.families:
+                try:
+                    hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir / route_prefix)
+                    all_results.extend(hof_results)
+                except Exception as exc:
+                    all_results.append(
+                        GenerationItemResult(
+                            family="hof",
+                            item_key=f"{route_prefix}_all",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"HOF family failed for {route_prefix}: {exc}",),
+                        )
+                    )
         
         # Publish valid items
         _publish_valid_items(staging_dir, options.project_root, all_results)
