@@ -156,6 +156,36 @@ def test_dpip_template_dimensions_5stop_end():
     assert img.mode == "RGB"
 
 
+def test_5stop_fixture_canvas_uses_base_template_only(monkeypatch, tmp_path):
+    """The reference renderer uses the base 1094x934 texture as its canvas."""
+    from PIL import Image
+    from app.kmb_hof.textures.common import FontAssets, TemplateAssets
+    from app.kmb_hof.textures import dpip_basic
+
+    base = tmp_path / "base.png"
+    end = tmp_path / "end.png"
+    Image.new("RGB", (1094, 934), "white").save(base)
+    Image.new("RGB", (1094, 384), "red").save(end)
+    monkeypatch.setattr(dpip_basic.ImageFont, "truetype", lambda *args, **kwargs: object())
+    monkeypatch.setattr(dpip_basic, "_textsize", lambda text, font: (1, 1))
+
+    # Text drawing is stubbed; verify the selected canvas dimensions and output.
+    class Draw:
+        def __init__(self, image):
+            assert image.size == (1094, 934)
+        def text(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(dpip_basic.ImageDraw, "Draw", Draw)
+    result = dpip_basic.generate_dpip_5stop_item(
+        "中環", "Central", "Central", output_dir=tmp_path,
+        fonts=FontAssets(base, base),
+        templates=TemplateAssets(base, base, base, base, end),
+    )
+    assert result.status == "complete"
+    assert Image.open(result.output_path).size == (1094, 934)
+
+
 def test_font_assets_fail_without_licensed_fonts():
     """Test font asset check fails without licensed fonts."""
     # Stub fonts in fixtures are not valid TTF files

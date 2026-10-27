@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydub import AudioSegment
+from .textures.common import normalize_output_name
 
 
 class AudioError(Exception):
@@ -65,33 +66,11 @@ def _normalize_english_filename(text: str) -> str:
     if not text or not text.strip():
         raise AudioValidationError("Empty English text cannot be normalized")
     
-    # Check for path traversal BEFORE normalization
-    if ".." in text:
-        raise AudioValidationError(f"Unsafe filename: '{text}'")
-    
-    # Convert non-alphanumeric (except spaces) to spaces
-    normalized = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
-    
-    # Collapse multiple spaces to single space
-    normalized = re.sub(r'\s+', ' ', normalized)
-    
-    # Strip leading/trailing whitespace
-    normalized = normalized.strip()
-    
-    if not normalized:
-        raise AudioValidationError(f"Normalized English text is empty: '{text}'")
-    
-    # Check for reserved names (Windows)
-    reserved_names = {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
-    }
-    
-    if normalized.upper() in reserved_names:
-        raise AudioValidationError(f"Reserved filename: '{normalized}'")
-    
-    return normalized
+    try:
+        return normalize_output_name(text)
+    except Exception as exc:
+        message = str(exc).replace("Normalized text is empty", "Normalized English text is empty")
+        raise AudioValidationError(message) from exc
 
 
 def _resolve_audio_filename(

@@ -103,17 +103,15 @@ def test_ordinary_workbook_names_preserved():
     assert asset.display_value == "Central Ferry Pier"
 
 
-def test_names_containing_at_symbol_preserved():
-    """Test that @ separator in workbook names is preserved."""
-    stop = StopRecord(stop_id="S002", name_en="Admiralty Station@Line 2")
-    
-    asset = RuntimeAsset(
-        runtime_name="Admiralty Station@Line 2",
-        display_value="Admiralty Station@Line 2",
-        stop_id="S002",
-    )
-    
-    assert asset.runtime_name == "Admiralty Station@Line 2"
+def test_names_with_separators_are_normalized_for_runtime_assets(sample_route_view):
+    """Filesystem names normalize separators while display text stays verbatim."""
+    asset = build_project_export_plan(
+        route_views=(sample_route_view,),
+        families={"Sound"},
+        project_root=Path("/project"),
+    ).route_plans[0].assets[1]
+
+    assert asset.runtime_name == "Admiralty Station Line 2"
     assert "@" in asset.display_value
 
 

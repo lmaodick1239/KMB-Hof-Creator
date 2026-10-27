@@ -93,6 +93,7 @@ class MainWindow(QMainWindow):
         self.checkBox_dpip_long_color: QCheckBox | None = None
         self.checkBox_dpip_long_dot: QCheckBox | None = None
         self.checkBox_dpip_long_stop_list: QCheckBox | None = None
+        self.checkBox_hof: QCheckBox | None = None
         self.pushButton_generate: QPushButton | None = None
         self.pushButton_cancel: QPushButton | None = None
         self.progressBar_generation: QProgressBar | None = None
@@ -375,6 +376,7 @@ class MainWindow(QMainWindow):
         self.checkBox_dpip_long_color = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_color")
         self.checkBox_dpip_long_dot = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_dot")
         self.checkBox_dpip_long_stop_list = self.generation_panel.findChild(QCheckBox, "checkBox_dpip_long_stop_list")
+        self.checkBox_hof = self.generation_panel.findChild(QCheckBox, "checkBox_hof")
         
         # Control buttons
         self.pushButton_generate = self.generation_panel.findChild(QPushButton, "pushButton_generate")
@@ -744,6 +746,7 @@ class MainWindow(QMainWindow):
             "dpip_long_color": self.checkBox_dpip_long_color,
             "dpip_long_dot": self.checkBox_dpip_long_dot,
             "dpip_long_stop_list": self.checkBox_dpip_long_stop_list,
+            "hof": self.checkBox_hof,
         }
         
         for family_name, checkbox in family_checkboxes.items():
@@ -904,10 +907,10 @@ class MainWindow(QMainWindow):
         db_files = []
         if self.project_root:
             # Look for HOF files in project root
-            for hof_path in self.project_root.glob("*.hof"):
+            for hof_path in self.project_root.glob("**/*.hof"):
                 hof_files.append(hof_path.name)
             # Look for database files
-            for db_path in self.project_root.glob("*.db"):
+            for db_path in self.project_root.glob("**/*.db"):
                 db_files.append(db_path.name)
         
         if self.textEdit_status:

@@ -215,6 +215,46 @@ def test_run_generation_success_audio_only(
     assert (audio_dir / "Admiralty Station.wav").exists()
 
 
+def test_run_generation_dpip_8word_passes_stop_name(
+    temp_project_dir,
+    temp_audio_dir,
+    temp_asset_dir,
+    sample_route_view,
+    sample_fare_dataset,
+    workbook_metadata,
+    monkeypatch,
+):
+    """DPIP 8-word orchestration supplies the generator's required stop name."""
+    from app.kmb_hof import generation
+
+    calls = []
+
+    def fake_generate(**kwargs):
+        calls.append(kwargs)
+        kwargs["target_path"].parent.mkdir(parents=True, exist_ok=True)
+        kwargs["target_path"].write_bytes(b"png")
+        return generation.DPIPItemResult(
+            output_path=kwargs["target_path"],
+            status="complete",
+        )
+
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", fake_generate)
+    monkeypatch.setattr(generation, "check_font_assets", lambda _: object())
+    monkeypatch.setattr(generation, "check_template_assets", lambda _: object())
+
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"dpip_8word"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+    )
+    report = run_generation(sample_route_view, sample_fare_dataset, options, workbook_metadata)
+
+    assert report.items
+    assert all(call["stop_name"] for call in calls)
+
+
 def test_run_generation_disabled_family(
     temp_project_dir,
     temp_audio_dir,

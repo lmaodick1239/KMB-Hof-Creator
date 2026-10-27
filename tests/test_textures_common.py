@@ -31,6 +31,10 @@ def test_normalize_output_name_marker_separators():
     assert result == "Central Station North East"
 
 
+def test_normalize_output_name_english_omsi_markers():
+    assert normalize_output_name("Central|Station~East") == "Central Station East"
+
+
 def test_normalize_output_name_special_chars():
     """Test normalization removes special characters."""
     result = normalize_output_name("Central/Station-East")

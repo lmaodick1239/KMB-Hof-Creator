@@ -138,12 +138,13 @@ class GenerationReport:
         return self.selections[0] if self.selections else RouteSelection("", "", "")
 
 
-def generate_busstop_uuid(name: str, eng_display: str) -> str:
+def generate_busstop_uuid(name: str, eng_display: str, salt: str = "") -> str:
     """Generate a deterministic UUID for a bus stop based on name and display.
     
     Args:
         name: Bus stop name identifier
         eng_display: English display text
+        salt: Optional salt string for uniqueness (default: "")
     
     Returns:
         UUID string in standard format (36 characters with hyphens)
@@ -155,8 +156,8 @@ def generate_busstop_uuid(name: str, eng_display: str) -> str:
         'different-uuid-here...'
     
     Note:
-        The UUID is deterministic - the same name and display will always
+        The UUID is deterministic - the same name, display, and salt will always
         produce the same UUID. This replaces the previous MD5 hash approach.
     """
-    unique_str = f"{name}:{eng_display}"
+    unique_str = f"{name}:{eng_display}:{salt}"
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, unique_str))

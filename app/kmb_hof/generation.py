@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Literal
 
 from .audio import AudioAssemblyResult, assemble_audio
+from .fare_data import fare_route_matches, find_route_fare
+from .export_plan import runtime_asset_path, get_dpip_stop_name
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
@@ -332,20 +334,32 @@ def _run_dpip_8word_family(
         
         try:
             dpip_result = generate_dpip_8word_item(
+                stop_name=stop.name_en or stop.stop_id,
                 chi_text=stop.name_tc,
                 output_stem=output_stem,
-                output_dir=staging_dir / "dpip_8word",
+                target_path=runtime_asset_path(
+                    "8_words_chi", output_stem, staging_dir
+                ),
                 fonts=fonts,
                 templates=templates,
             )
             
+            output_paths = tuple(result.output_path for result in dpip_result)
+            warnings = tuple(
+                warning for result in dpip_result for warning in result.warnings
+            )
+            status = (
+                "complete"
+                if all(result.status == "complete" for result in dpip_result)
+                else "partial"
+            )
             results.append(
                 GenerationItemResult(
                     family="dpip_8word",
                     item_key=stop.stop_id,
-                    status=dpip_result.status,
-                    output_paths=(dpip_result.output_path,),
-                    warnings=dpip_result.warnings,
+                    status=status,
+                    output_paths=output_paths,
+                    warnings=warnings,
                 )
             )
         except Exception as exc:
@@ -370,38 +384,76 @@ def _run_dpip_3stop_family(
 ) -> list[GenerationItemResult]:
     """Run DPIP 3-stop generation family.
     
+    Generates the complete ordered route bus-stop list under a single directory
+    named after DPIP_stop_name (first bus-stop-list entry), with numbered pages
+    (01.png, 02.png, etc.) matching the route sequence order.
+    
+    Only generates assets for sequences with record_kind == 'stop', skipping
+    section and annotation records so output indices map to DPIP_busstop.
+    
     Args:
-        route_view: Route view with stops
+        route_view: Route view with sequences and stops
         fonts: Font assets
         templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
-        List of GenerationItemResult
+        List of GenerationItemResult (one per stop in sequence order)
     """
     results = []
     
-    for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
+        return [
+            GenerationItemResult(
+                family="dpip_3stop",
+                item_key="route",
+                status="failed",
+                output_paths=(),
+                warnings=("Cannot determine DPIP_stop_name: no stop sequences or first stop unavailable",),
+            )
+        ]
+    
+    # Target directory: DPIP_data_Microsoft_JhengHei/3_stop_mon/<DPIP_stop_name>/
+    target_dir = runtime_asset_path(
+        "3_stop_mon", dpip_stop_name, staging_dir, page_index=1
+    ).parent
+    
+    # Generate assets for each stop in sequence order (skip non-stop records)
+    # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
+    page_idx = 1
+    for seq in route_view.sequences:
+        # Skip section and annotation records
+        if seq.record_kind != "stop":
+            continue
+        
+        # Find corresponding stop record
+        stop = next(
+            (s for s in route_view.stops if s.stop_id == seq.stop_id),
+            None
+        )
+        
+        if not stop:
             results.append(
                 GenerationItemResult(
                     family="dpip_3stop",
-                    item_key=stop.stop_id,
+                    item_key=seq.stop_id,
                     status="failed",
                     output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
+                    warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            page_idx += 1
             continue
         
         try:
             dpip_result = generate_dpip_3stop_item(
                 chi_text=stop.name_tc,
                 eng_text=stop.name_en,
-                output_stem=output_stem,
-                output_dir=staging_dir / "dpip_3stop",
+                output_stem="",  # Not used in target_dir mode
+                target_dir=target_dir,
+                page_index=page_idx,
                 fonts=fonts,
                 templates=templates,
             )
@@ -425,6 +477,8 @@ def _run_dpip_3stop_family(
                     warnings=(f"DPIP 3-stop generation failed: {exc}",),
                 )
             )
+        
+        page_idx += 1
     
     return results
 
@@ -435,40 +489,77 @@ def _run_dpip_5stop_family(
     templates: TemplateAssets,
     staging_dir: Path,
 ) -> list[GenerationItemResult]:
-    """Run DPIP 5-stop generation family.
+    """Run DPIP 5-stop generation family (LONG_5_stop).
+    
+    Generates the complete ordered route bus-stop list under a single directory
+    named after DPIP_stop_name (first bus-stop-list entry), with numbered pages
+    (01.png, 02.png, etc.) matching the route sequence order.
+    
+    Only generates assets for sequences with record_kind == 'stop', skipping
+    section and annotation records so output indices map to DPIP_busstop.
     
     Args:
-        route_view: Route view with stops
+        route_view: Route view with sequences and stops
         fonts: Font assets
         templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
-        List of GenerationItemResult
+        List of GenerationItemResult (one per stop in sequence order)
     """
     results = []
     
-    for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
+        return [
+            GenerationItemResult(
+                family="dpip_5stop",
+                item_key="route",
+                status="failed",
+                output_paths=(),
+                warnings=("Cannot determine DPIP_stop_name: no stop sequences or first stop unavailable",),
+            )
+        ]
+    
+    # Generate assets for each stop in sequence order (skip non-stop records)
+    # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
+    page_idx = 1
+    for seq in route_view.sequences:
+        # Skip section and annotation records
+        if seq.record_kind != "stop":
+            continue
+        
+        # Find corresponding stop record
+        stop = next(
+            (s for s in route_view.stops if s.stop_id == seq.stop_id),
+            None
+        )
+        
+        if not stop:
             results.append(
                 GenerationItemResult(
                     family="dpip_5stop",
-                    item_key=stop.stop_id,
+                    item_key=seq.stop_id,
                     status="failed",
                     output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
+                    warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            page_idx += 1
             continue
         
         try:
+            # Target path: DPIP_data_Microsoft_JhengHei/LONG_5_stop/<DPIP_stop_name>/<page_idx:02d>.png
+            target_path = runtime_asset_path(
+                "LONG_5_stop", dpip_stop_name, staging_dir, page_index=page_idx
+            )
+            
             dpip_result = generate_dpip_5stop_item(
                 chi_text=stop.name_tc,
                 eng_text=stop.name_en,
-                output_stem=output_stem,
-                output_dir=staging_dir / "dpip_5stop",
+                output_stem="",  # Not used in target_path mode
+                target_path=target_path,
                 fonts=fonts,
                 templates=templates,
             )
@@ -492,6 +583,8 @@ def _run_dpip_5stop_family(
                     warnings=(f"DPIP 5-stop generation failed: {exc}",),
                 )
             )
+        
+        page_idx += 1
     
     return results
 
@@ -499,19 +592,37 @@ def _run_dpip_5stop_family(
 def _run_dpip_long_route_family(
     route_view: RouteView,
     fonts: FontAssets,
+    templates: TemplateAssets,
     staging_dir: Path,
 ) -> list[GenerationItemResult]:
     """Run DPIP long-route generation family.
     
+    Generates route banner using DPIP_stop_name (first bus-stop-list entry) as the
+    filename, matching GPShoilun runtime expectations.
+    
     Args:
         route_view: Route view
         fonts: Font assets
+        templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
         List of GenerationItemResult (single item for route)
     """
     route_text = route_view.selection.route
+    
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
+        return [
+            GenerationItemResult(
+                family="dpip_long_route",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=("Cannot determine DPIP_stop_name: no sequences or first stop unavailable",),
+            )
+        ]
     
     # Get terminus destination (use first terminus if available)
     destination_tc = ""
@@ -521,26 +632,16 @@ def _run_dpip_long_route_family(
         destination_en = route_view.termini[0].destination
     
     try:
-        output_stem = normalize_output_name(f"{route_text}_long_route")
-    except Exception as exc:
-        return [
-            GenerationItemResult(
-                family="dpip_long_route",
-                item_key=route_text,
-                status="failed",
-                output_paths=(),
-                warnings=(f"Failed to normalize output name: {exc}",),
-            )
-        ]
-    
-    try:
         dpip_result = generate_dpip_long_route(
             route_text=route_text,
             destination_tc=destination_tc,
             destination_en=destination_en,
-            output_stem=output_stem,
-            output_dir=staging_dir / "dpip_long_route",
+            output_stem=dpip_stop_name,
+            target_path=runtime_asset_path(
+                "LONG_route", dpip_stop_name, staging_dir
+            ),
             fonts=fonts,
+            templates=templates,
         )
         
         return [
@@ -566,37 +667,65 @@ def _run_dpip_long_route_family(
 
 def _run_dpip_long_color_family(
     route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
     staging_dir: Path,
 ) -> list[GenerationItemResult]:
     """Run DPIP long-color generation family.
     
+    Generates route progress bar using DPIP_stop_name (first bus-stop-list entry) as the
+    filename base, matching GPShoilun runtime expectations. Supports multi-page output
+    with _2, _3 suffixes for routes with >41 and >82 stops.
+    
+    Only includes stops from sequences with record_kind == 'stop', skipping
+    section and annotation records.
+    
     Args:
         route_view: Route view
+        fonts: Font assets
+        templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
-        List of GenerationItemResult (single item for route)
+        List of GenerationItemResult (single item for route, may have multiple pages)
     """
     route_text = route_view.selection.route
     
-    try:
-        output_stem = normalize_output_name(f"{route_text}_long_color")
-    except Exception as exc:
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
         return [
             GenerationItemResult(
                 family="dpip_long_color",
                 item_key=route_text,
                 status="failed",
                 output_paths=(),
-                warnings=(f"Failed to normalize output name: {exc}",),
+                warnings=("Cannot determine DPIP_stop_name: no stop sequences or first stop unavailable",),
             )
         ]
     
+    # Get served stops from sequences (skip non-stop records)
+    served_stops = []
+    for seq in route_view.sequences:
+        if seq.record_kind != "stop":
+            continue
+        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
+        if stop:
+            served_stops.append(stop)
+    
     try:
+        # Generate with DPIP_stop_name as output_stem
+        # The generator will create pages with _2, _3 suffixes as needed
+        # We need to construct the output directory path that matches runtime_asset_path structure
+        base_path = runtime_asset_path("LONG_base_color", dpip_stop_name, staging_dir)
+        output_dir = base_path.parent
+        
         dpip_results = generate_dpip_long_color(
-            served_stops=route_view.stops,
-            output_stem=output_stem,
-            output_dir=staging_dir / "dpip_long_color",
+            served_stops=tuple(served_stops),
+            output_stem=dpip_stop_name,
+            output_dir=output_dir,
+            fonts=fonts,
+            templates=templates,
         )
         
         # Handle list result
@@ -632,37 +761,63 @@ def _run_dpip_long_color_family(
 
 def _run_dpip_long_dot_family(
     route_view: RouteView,
+    fonts: FontAssets,
+    templates: TemplateAssets,
     staging_dir: Path,
 ) -> list[GenerationItemResult]:
     """Run DPIP long-dot generation family.
     
+    Generates stop position dots using DPIP_stop_name (first bus-stop-list entry) as the
+    filename base, matching GPShoilun runtime expectations. Supports multi-page output
+    with _2, _3 suffixes for routes with >41 and >82 stops.
+    
+    Only includes stops from sequences with record_kind == 'stop', skipping
+    section and annotation records.
+    
     Args:
         route_view: Route view
+        fonts: Font assets
+        templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
-        List of GenerationItemResult (single item for route)
+        List of GenerationItemResult (single item for route, may have multiple pages)
     """
     route_text = route_view.selection.route
     
-    try:
-        output_stem = normalize_output_name(f"{route_text}_long_dot")
-    except Exception as exc:
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
         return [
             GenerationItemResult(
                 family="dpip_long_dot",
                 item_key=route_text,
                 status="failed",
                 output_paths=(),
-                warnings=(f"Failed to normalize output name: {exc}",),
+                warnings=("Cannot determine DPIP_stop_name: no stop sequences or first stop unavailable",),
             )
         ]
     
+    # Get served stops from sequences (skip non-stop records)
+    served_stops = []
+    for seq in route_view.sequences:
+        if seq.record_kind != "stop":
+            continue
+        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
+        if stop:
+            served_stops.append(stop)
+    
     try:
+        # Generate with DPIP_stop_name as output_stem
+        base_path = runtime_asset_path("LONG_dot", dpip_stop_name, staging_dir)
+        output_dir = base_path.parent
+        
         dpip_results = generate_dpip_long_dot(
-            served_stops=route_view.stops,
-            output_stem=output_stem,
-            output_dir=staging_dir / "dpip_long_dot",
+            served_stops=tuple(served_stops),
+            output_stem=dpip_stop_name,
+            output_dir=output_dir,
+            fonts=fonts,
+            templates=templates,
         )
         
         # Handle list result
@@ -699,39 +854,63 @@ def _run_dpip_long_dot_family(
 def _run_dpip_long_stop_list_family(
     route_view: RouteView,
     fonts: FontAssets,
+    templates: TemplateAssets,
     staging_dir: Path,
 ) -> list[GenerationItemResult]:
     """Run DPIP long-stop-list generation family.
     
+    Generates full stop list with DPIP_stop_name (first bus-stop-list entry) as the
+    filename base, matching GPShoilun runtime expectations. Supports multi-page output
+    with _2, _3 suffixes for routes with >41 and >82 stops.
+    
+    Only includes stops from sequences with record_kind == 'stop', skipping
+    section and annotation records.
+    
     Args:
         route_view: Route view
         fonts: Font assets
+        templates: Template assets
         staging_dir: Staging directory for outputs
         
     Returns:
-        List of GenerationItemResult (single item for route)
+        List of GenerationItemResult (single item for route, may have multiple pages)
     """
     route_text = route_view.selection.route
     
-    try:
-        output_stem = normalize_output_name(f"{route_text}_long_stop_list")
-    except Exception as exc:
+    # Get DPIP_stop_name from first sequence entry
+    dpip_stop_name = get_dpip_stop_name(route_view)
+    if not dpip_stop_name:
         return [
             GenerationItemResult(
                 family="dpip_long_stop_list",
                 item_key=route_text,
                 status="failed",
                 output_paths=(),
-                warnings=(f"Failed to normalize output name: {exc}",),
+                warnings=("Cannot determine DPIP_stop_name: no stop sequences or first stop unavailable",),
             )
         ]
     
+    # Get served stops from sequences (skip non-stop records)
+    served_stops = []
+    for seq in route_view.sequences:
+        if seq.record_kind != "stop":
+            continue
+        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
+        if stop:
+            served_stops.append(stop)
+    
     try:
+        # Generate with DPIP_stop_name as output_stem
+        # For LONG_stop_list, use the directory structure (no numbered pages in this version)
+        base_path = runtime_asset_path("LONG_stop_list", dpip_stop_name, staging_dir)
+        output_dir = base_path.parent
+        
         dpip_results = generate_dpip_long_stop_list(
-            served_stops=route_view.stops,
-            output_stem=output_stem,
-            output_dir=staging_dir / "dpip_long_stop_list",
+            served_stops=tuple(served_stops),
+            output_stem=dpip_stop_name,
+            output_dir=output_dir,
             fonts=fonts,
+            templates=templates,
         )
         
         # Handle list result
@@ -751,6 +930,16 @@ def _run_dpip_long_stop_list_family(
                 status=status,
                 output_paths=output_paths,
                 warnings=warnings,
+            )
+        ]
+    except Exception as exc:
+        return [
+            GenerationItemResult(
+                family="dpip_long_stop_list",
+                item_key=route_text,
+                status="failed",
+                output_paths=(),
+                warnings=(f"DPIP long-stop-list generation failed: {exc}",),
             )
         ]
     except Exception as exc:
@@ -1039,9 +1228,9 @@ def run_generation(
                 )
         
         # DPIP long-route family
-        if "dpip_long_route" in options.families and fonts:
+        if "dpip_long_route" in options.families and fonts and templates:
             try:
-                dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, staging_dir)
+                dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir)
                 all_results.extend(dpip_long_route_results)
             except Exception as exc:
                 all_results.append(
@@ -1057,7 +1246,7 @@ def run_generation(
         # DPIP long-color family
         if "dpip_long_color" in options.families:
             try:
-                dpip_long_color_results = _run_dpip_long_color_family(route_view, staging_dir)
+                dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir)
                 all_results.extend(dpip_long_color_results)
             except Exception as exc:
                 all_results.append(
@@ -1073,7 +1262,7 @@ def run_generation(
         # DPIP long-dot family
         if "dpip_long_dot" in options.families:
             try:
-                dpip_long_dot_results = _run_dpip_long_dot_family(route_view, staging_dir)
+                dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir)
                 all_results.extend(dpip_long_dot_results)
             except Exception as exc:
                 all_results.append(
@@ -1087,9 +1276,9 @@ def run_generation(
                 )
         
         # DPIP long-stop-list family
-        if "dpip_long_stop_list" in options.families and fonts:
+        if "dpip_long_stop_list" in options.families and fonts and templates:
             try:
-                dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, staging_dir)
+                dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir)
                 all_results.extend(dpip_long_stop_list_results)
             except Exception as exc:
                 all_results.append(
@@ -1318,7 +1507,7 @@ def run_generation_multi(
                 
                 if "dpip_long_route" in options.families:
                     try:
-                        dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, staging_dir)
+                        dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_route_results)
                     except Exception as exc:
                         all_results.append(
@@ -1333,7 +1522,7 @@ def run_generation_multi(
                 
                 if "dpip_long_stop_list" in options.families:
                     try:
-                        dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, staging_dir)
+                        dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_stop_list_results)
                     except Exception as exc:
                         all_results.append(
@@ -1346,10 +1535,10 @@ def run_generation_multi(
                             )
                         )
             
-            # DPIP long families that don't need fonts/templates
+            # DPIP long families
             if "dpip_long_color" in options.families:
                 try:
-                    dpip_long_color_results = _run_dpip_long_color_family(route_view, staging_dir)
+                    dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_color_results)
                 except Exception as exc:
                     all_results.append(
@@ -1364,7 +1553,7 @@ def run_generation_multi(
             
             if "dpip_long_dot" in options.families:
                 try:
-                    dpip_long_dot_results = _run_dpip_long_dot_family(route_view, staging_dir)
+                    dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_dot_results)
                 except Exception as exc:
                     all_results.append(
@@ -1570,21 +1759,20 @@ def _write_manifest(
     # Get full fare
     route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
     full_fare = ""
-    for route in fare_dataset.routes:
-        if route.route_id == route_id:
-            full_fare = route.full_fare
-            break
+    route_fare_record = find_route_fare(
+        fare_dataset, route_view.selection.route, route_view.selection.bound
+    )
+    if route_fare_record is not None:
+        full_fare = route_fare_record.full_fare
     
     # Get resolved section fares
     resolved_fares = []
     unresolved_fares = []
     
     # Find matching route fare record
-    route_fare_record = None
-    for route in fare_dataset.routes:
-        if route.route_id == route_id:
-            route_fare_record = route
-            break
+    route_fare_record = find_route_fare(
+        fare_dataset, route_view.selection.route, route_view.selection.bound
+    )
     
     # Build served stop sequence map (sequence -> position)
     served_stop_sequences = []
@@ -1628,7 +1816,12 @@ def _write_manifest(
                     matched_fares = []
                     for fare in route_fare_record.section_fares:
                         if (
-                            fare.route_id == route_id
+                            fare_route_matches(
+                                fare,
+                                route_view.selection.route,
+                                route_fare_record.route_seq,
+                                route_fare_record.route_id,
+                            )
                             and fare.route_seq == route_fare_record.route_seq
                             and fare.on_seq == on_seq
                             and fare.off_seq == off_seq
@@ -1681,13 +1874,23 @@ def _write_manifest(
                         )
             else:
                 # Missing on_seq or off_seq
+                # Determine specific reason for clarity
+                if on_seq is None and off_seq is None:
+                    reason = "Section marker before first stop (no on_seq or off_seq available)"
+                elif off_seq is None:
+                    reason = "Section marker at terminus (no subsequent stop for off_seq)"
+                elif on_seq is None:
+                    reason = "Section marker before first stop (no preceding stop for on_seq)"
+                else:
+                    reason = f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}"
+                
                 unresolved_fares.append(
                     {
                         "route_id": route_id,
                         "section_seq": section_seq,
                         "on_seq": on_seq,
                         "off_seq": off_seq,
-                        "reason": f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}",
+                        "reason": reason,
                     }
                 )
     
@@ -1780,21 +1983,20 @@ def _write_manifest_multi(
     for route_view in route_views:
         route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
         full_fare = ""
-        for route in fare_dataset.routes:
-            if route.route_id == route_id:
-                full_fare = route.full_fare
-                break
+        route_fare_record = find_route_fare(
+            fare_dataset, route_view.selection.route, route_view.selection.bound
+        )
+        if route_fare_record is not None:
+            full_fare = route_fare_record.full_fare
         
         # Get resolved section fares for this route
         resolved_fares = []
         unresolved_fares = []
         
         # Find matching route fare record
-        route_fare_record = None
-        for route in fare_dataset.routes:
-            if route.route_id == route_id:
-                route_fare_record = route
-                break
+        route_fare_record = find_route_fare(
+            fare_dataset, route_view.selection.route, route_view.selection.bound
+        )
         
         # Build served stop sequence map (sequence -> position)
         served_stop_sequences = []
@@ -1838,7 +2040,12 @@ def _write_manifest_multi(
                         matched_fares = []
                         for fare in route_fare_record.section_fares:
                             if (
-                                fare.route_id == route_id
+                                fare_route_matches(
+                                    fare,
+                                    route_view.selection.route,
+                                    route_fare_record.route_seq,
+                                    route_fare_record.route_id,
+                                )
                                 and fare.route_seq == route_fare_record.route_seq
                                 and fare.on_seq == on_seq
                                 and fare.off_seq == off_seq
@@ -1891,13 +2098,23 @@ def _write_manifest_multi(
                             )
                 else:
                     # Missing on_seq or off_seq
+                    # Determine specific reason for clarity
+                    if on_seq is None and off_seq is None:
+                        reason = "Section marker before first stop (no on_seq or off_seq available)"
+                    elif off_seq is None:
+                        reason = "Section marker at terminus (no subsequent stop for off_seq)"
+                    elif on_seq is None:
+                        reason = "Section marker before first stop (no preceding stop for on_seq)"
+                    else:
+                        reason = f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}"
+                    
                     unresolved_fares.append(
                         {
                             "route_id": route_id,
                             "section_seq": section_seq,
                             "on_seq": on_seq,
                             "off_seq": off_seq,
-                            "reason": f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}",
+                            "reason": reason,
                         }
                     )
         

@@ -261,6 +261,41 @@ def resolve_route_fares(
     return tuple(results)
 
 
+def find_route_fare(
+    fare_dataset: FareDataset | None,
+    route_id: str,
+    bound: str = "",
+) -> RouteFareRecord | None:
+    """Find a route fare using legacy or government identifiers."""
+    if fare_dataset is None:
+        return None
+    composite = f"{route_id}-{bound}" if bound else route_id
+    for route in fare_dataset.routes:
+        if route.route_id == composite:
+            return route
+    for route in fare_dataset.routes:
+        if route.route_id == route_id:
+            return route
+    matches = [route for route in fare_dataset.routes if route.route_id.startswith(f"{route_id}-")]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def fare_route_matches(
+    fare: FareRecord,
+    route_id: str,
+    route_seq: int,
+    route_key: str | None = None,
+) -> bool:
+    """Match a FARE row to a route using the government key shape."""
+    return fare.route_id in {
+        route_id,
+        f"{route_id}-{route_seq}",
+        route_key,
+    }
+
+
 def _fetch_url(url: str, timeout: int) -> bytes:
     """Fetch URL over HTTPS with bounded timeout."""
     if not url.startswith("https://"):

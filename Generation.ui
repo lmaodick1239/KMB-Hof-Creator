@@ -336,17 +336,27 @@
             </property>
            </widget>
           </item>
-          <item row="4" column="1">
-           <widget class="QCheckBox" name="checkBox_dpip_long_stop_list">
+           <item row="4" column="1">
+            <widget class="QCheckBox" name="checkBox_dpip_long_stop_list">
             <property name="text">
              <string>Long Stop List</string>
             </property>
             <property name="checked">
              <bool>true</bool>
             </property>
-           </widget>
-          </item>
-         </layout>
+            </widget>
+           </item>
+           <item row="5" column="0">
+            <widget class="QCheckBox" name="checkBox_hof">
+             <property name="text">
+              <string>HOF Export</string>
+             </property>
+             <property name="checked">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
         </widget>
        </item>
        <item>

@@ -27,11 +27,59 @@ class DPIPItemResult:
 
 
 def _textsize(text_string: str, font: ImageFont.FreeTypeFont) -> tuple[int, int]:
-    """Get text bounding box size."""
-    bbox = font.getmask(text_string).getbbox()
-    if bbox is None:
-        return (0, 0)
-    return (bbox[2], bbox[3])
+    """Get text bounding box size.
+    
+    Falls back to getbbox() if getmask() fails (e.g., raqm_layout issues).
+    """
+    try:
+        bbox = font.getmask(text_string).getbbox()
+        if bbox is None:
+            return (0, 0)
+        return (bbox[2], bbox[3])
+    except Exception:
+        # Fallback to getbbox() if getmask() fails (e.g., raqm_layout issues)
+        try:
+            bbox = font.getbbox(text_string)
+            if bbox is None:
+                return (0, 0)
+            return (bbox[2] - bbox[0], bbox[3] - bbox[1])
+        except Exception:
+            # Last resort: return conservative estimate
+            return (len(text_string) * font.size, font.size)
+
+
+def _process_5stop_english(
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int = 1094,
+) -> str:
+    """Apply the reference sliding-window wrapping to 5-stop English text."""
+    text = text.replace("|", "@")
+    for group_idx in range(min(2, text.count("@"))):
+        positions = [i for i, char in enumerate(text) if char == "@"]
+        if group_idx >= len(positions):
+            break
+        pos = positions[group_idx]
+        candidate = text[:pos] + " " + text[pos + 1:]
+        lines = candidate.replace("@", "\n").split("\n")
+        if max(_textsize(line, font)[0] for line in lines) <= max_width:
+            text = candidate
+        else:
+            text = text[:pos] + "\n" + text[pos + 1:]
+
+    positions = [i for i, char in enumerate(text) if char == "@"]
+    for relative_idx in range(max(0, len(positions) - 2), len(positions)):
+        positions = [i for i, char in enumerate(text) if char == "@"]
+        if relative_idx >= len(positions):
+            break
+        pos = positions[relative_idx]
+        candidate = text[:pos] + " " + text[pos + 1:]
+        lines = candidate.replace("@", "\n").split("\n")
+        if max(_textsize(line, font)[0] for line in lines) <= max_width:
+            text = candidate
+        else:
+            text = text[:pos] + "\n" + text[pos + 1:]
+    return text.replace("@", "\n")
 
 
 def generate_dpip_8word_item(
@@ -244,10 +292,7 @@ def generate_dpip_5stop_item(
     *,
     target_path: Path | None = None,
 ) -> DPIPItemResult:
-    """Generate 5-stop DPIP PNG file for one stop.
-    
-    Reference canvas: (2598, 1395)
-    Uses base_5stop and end_5stop templates.
+    """Generate 5-stop DPIP PNG file for one stop using the reference layout.
     
     Args:
         chi_text: Chinese text
@@ -287,45 +332,70 @@ def generate_dpip_5stop_item(
             warnings=("Chinese text empty, cannot generate 5-stop",),
         )
     
-    # Remove marker separators
     inputChi = chi_text.replace("@", "")
-    inputEng = eng_text.replace("@", " ")
     
     try:
-        # Load templates
-        base_template = Image.open(templates.dpip_5stop_base)
-        end_template = Image.open(templates.dpip_5stop_end)
-        
-        # Create canvas
-        base_5stop = Image.new(mode="RGB", size=(2598, 1395), color="#e1e6ed")
-        
-        # Paste templates
-        base_5stop.paste(base_template, (0, 0))
-        base_5stop.paste(end_template, (0, 1088))
+        base_5stop = Image.open(templates.dpip_5stop_base).convert("RGB")
         
         # Select font size for Chinese text
-        if len(inputChi) <= 8:
-            font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=314)
-        else:
-            size = 314
-            for i in range(8, 50):
-                font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
-                if _textsize(inputChi, font_chi)[0] < 2561:
-                    break
-                else:
-                    size -= 4 * i
+        size = 121
+        font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
+        while _textsize(inputChi, font_chi)[0] > 1054 and size > 1:
+            size -= 1
+            font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
         
         # Select font size for English text
-        size = 142
+        size = 65 if "@" in eng_text or "|" in eng_text else 79
         font_eng = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
-        while _textsize(inputEng, font_eng)[0] > 2561:
+        inputEng = _process_5stop_english(eng_text, font_eng)
+        while _textsize(inputEng, font_eng)[0] > 1680 and size > 1:
             size -= 1
             font_eng = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
         
         # Render text
         draw_5stop = ImageDraw.Draw(base_5stop)
-        draw_5stop.text((14, 1001), text=inputChi, font=font_chi, fill="black", anchor="lm")
-        draw_5stop.text((21, 1300), text=inputEng, font=font_eng, fill="black", anchor="lm")
+        
+        # Render Chinese text with raqm fallback handling
+        try:
+            draw_5stop.text((547, 240), text=inputChi, font=font_chi, fill="black", anchor="mm")
+        except Exception as chi_exc:
+            # raqm_layout() can fail with very long text or complex scripts
+            # Try again without anchor positioning as fallback
+            if "raqm_layout" in str(chi_exc):
+                try:
+                    # Calculate manual positioning when anchor fails
+                    bbox = font_chi.getbbox(inputChi)
+                    x = 547 - (bbox[2] - bbox[0]) // 2
+                    y = 240 - (bbox[3] - bbox[1]) // 2
+                    draw_5stop.text((x, y), text=inputChi, font=font_chi, fill="black")
+                except Exception:
+                    raise chi_exc
+            else:
+                raise chi_exc
+        
+        # Render English text with raqm fallback handling
+        try:
+            draw_5stop.text((547, 457), text=inputEng, font=font_eng, fill="black", anchor="mm", align="center")
+        except Exception as eng_exc:
+            # raqm_layout() can fail with very long text
+            # Try again without anchor positioning as fallback
+            if "raqm_layout" in str(eng_exc):
+                try:
+                    # Calculate manual positioning when anchor fails
+                    lines = inputEng.split('\n')
+                    line_height = font_eng.size + 5
+                    total_height = len(lines) * line_height
+                    y = 457 - total_height // 2
+                    for line in lines:
+                        bbox = font_eng.getbbox(line)
+                        x = 547 - (bbox[2] - bbox[0]) // 2
+                        draw_5stop.text((x, y), text=line, font=font_eng, fill="black")
+                        y += line_height
+                except Exception:
+                    raise eng_exc
+            else:
+                raise eng_exc
+        
         base_5stop.save(str(output_path))
         
         return DPIPItemResult(output_path=output_path, status="complete")

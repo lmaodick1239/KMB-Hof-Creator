@@ -3,6 +3,7 @@
 from typing import Literal
 
 from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset
+from .fare_data import find_route_fare
 
 
 def _build_section_boundaries(
@@ -66,14 +67,15 @@ def _build_section_boundaries(
             # Try to resolve fare
             fare_amount = "N/A"
             if fare_dataset:
-                for route_fare in fare_dataset.routes:
-                    if route_fare.route_id == selection.route:
-                        for fare in route_fare.section_fares:
-                            # Match on SECT sequence or next stop sequence
-                            if fare.on_seq == seq.sequence or (next_stop_seq and fare.on_seq == next_stop_seq):
-                                fare_amount = f"${fare.price}"
-                                break
-                        break
+                route_fare = find_route_fare(
+                    fare_dataset, selection.route, selection.bound
+                )
+                if route_fare is not None:
+                    for fare in route_fare.section_fares:
+                        # SECT markers represent the boundary before the next stop.
+                        if fare.on_seq == seq.sequence or (next_stop_seq and fare.on_seq == next_stop_seq):
+                            fare_amount = f"${fare.price}"
+                            break
             
             boundary = SectionBoundary(
                 sect_id=seq.stop_id,

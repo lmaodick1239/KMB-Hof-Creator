@@ -96,10 +96,23 @@ def test_generation_ui_loads(qapp):
     assert widget.findChild(QLineEdit, "lineEdit_route_search") is not None
     assert widget.findChild(QListWidget, "listWidget_routes") is not None
     assert widget.findChild(QCheckBox, "checkBox_audio") is not None
+    assert widget.findChild(QCheckBox, "checkBox_hof") is not None
     assert widget.findChild(QPushButton, "pushButton_generate") is not None
     assert widget.findChild(QPushButton, "pushButton_cancel") is not None
     assert widget.findChild(QComboBox, "comboBox_bound") is not None
     assert widget.findChild(QComboBox, "comboBox_route_type") is not None
+
+
+def test_hof_checkbox_controls_enabled_family(qapp):
+    from app.gui.main_window import MainWindow
+
+    window = MainWindow()
+    window._load_generation_panel()
+    assert window.checkBox_hof is not None
+    assert "hof" in window._get_enabled_families()
+    window.checkBox_hof.setChecked(False)
+    assert "hof" not in window._get_enabled_families()
+    window.close()
 
 
 def test_route_variant_selectors_include_all_directions_and_types(qapp):

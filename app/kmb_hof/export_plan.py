@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView
+from app.kmb_hof.textures.common import normalize_output_name
 
 
 # Asset family type for OMSI runtime paths
@@ -118,9 +119,9 @@ def build_project_export_plan(
                 )
                 continue
             
-            # Create runtime asset with name_en as both runtime name and display value
+            # Keep encoded OMSI names in HOF; filesystem assets use a normalized stem.
             asset = RuntimeAsset(
-                runtime_name=stop.name_en,
+                runtime_name=normalize_output_name(stop.name_en),
                 display_value=stop.name_en,
                 stop_id=stop.stop_id,
             )
@@ -176,6 +177,46 @@ def build_project_export_plan(
     )
 
 
+def get_dpip_stop_name(route_view: RouteView) -> str | None:
+    """Get DPIP_stop_name from first bus-stop-list entry (GetRouteBusstopIdent(route_index, 1)).
+    
+    This matches GPShoilun.osc runtime behavior where DPIP_stop_name is derived from
+    the first actual stop sequence (skipping section/annotation records) and used as
+    the directory key for 3_stop_mon and LONG_5_stop.
+    
+    Args:
+        route_view: RouteView containing sequences and stops
+        
+    Returns:
+        Normalized runtime name of the first stop in sequence, or None if unavailable
+    """
+    if not route_view.sequences:
+        return None
+    
+    # Find the first sequence entry with record_kind == 'stop'
+    # Skip section and annotation records
+    first_stop_seq = next(
+        (seq for seq in route_view.sequences if seq.record_kind == "stop"),
+        None
+    )
+    
+    if not first_stop_seq:
+        return None
+    
+    # Find corresponding stop record
+    first_stop = next(
+        (s for s in route_view.stops if s.stop_id == first_stop_seq.stop_id),
+        None
+    )
+    
+    if not first_stop or not first_stop.name_en:
+        return None
+    
+    # Normalize to runtime identifier (matches normalize_output_name behavior)
+    from .textures.common import normalize_output_name
+    return normalize_output_name(first_stop.name_en)
+
+
 def runtime_asset_path(
     family: AssetFamily,
     runtime_name: str,
@@ -187,11 +228,20 @@ def runtime_asset_path(
     All paths follow the GX7767_GPSHoilun structure used by GPShoilun.osc.
     Never generates paths under old generic led8/ or dpip_3stop/ folders.
     
+    For 3_stop_mon and LONG_5_stop families, runtime_name should be the DPIP_stop_name
+    (first bus-stop-list entry) which serves as the directory key, and page_index
+    represents the 1-based position in the route sequence.
+    
+    For LONG_* route-level families (LONG_route, LONG_base_color, LONG_stop_list, LONG_dot),
+    runtime_name should also be the DPIP_stop_name to match GPShoilun runtime expectations.
+    
     Args:
         family: Asset family (e.g., "Sound", "mon", "8_words_chi")
-        runtime_name: Runtime identifier from RuntimeAsset
+        runtime_name: Runtime identifier (for route-level LONG families and 3_stop_mon/LONG_5_stop:
+                     DPIP_stop_name; for other families: per-stop runtime name)
         project_root: Project output root directory
-        page_index: Optional page index for multi-page assets (e.g., 2 for "02.png")
+        page_index: For 3_stop_mon/LONG_5_stop: 1-based route sequence position;
+                   For multi-page route assets: page number (e.g., 2 for _2.png suffix)
     
     Returns:
         Absolute Path object for the asset file
@@ -232,14 +282,20 @@ def runtime_asset_path(
     
     elif family == "LONG_base_color":
         dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        if page_index is not None and page_index > 1:
+            return dpip_base / "LONG_base_color" / f"{runtime_name}_{page_index}.png"
         return dpip_base / "LONG_base_color" / f"{runtime_name}.png"
     
     elif family == "LONG_stop_list":
         dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        if page_index is not None and page_index > 1:
+            return dpip_base / "LONG_stop_list" / f"{runtime_name}_{page_index}.png"
         return dpip_base / "LONG_stop_list" / f"{runtime_name}.png"
     
     elif family == "LONG_dot":
         dpip_base = base / "DPIP_data_Microsoft_JhengHei"
+        if page_index is not None and page_index > 1:
+            return dpip_base / "LONG_dot" / f"{runtime_name}_{page_index}.png"
         return dpip_base / "LONG_dot" / f"{runtime_name}.png"
     
     else:

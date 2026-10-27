@@ -16,6 +16,8 @@ from app.kmb_hof.fare_data import (
     parse_section_fares,
     resolve_route_fares,
     validate_section_fares,
+    find_route_fare,
+    fare_route_matches,
 )
 from app.kmb_hof.models import FareDataset, FareRecord, RouteFareRecord
 
@@ -216,6 +218,18 @@ def test_parse_section_fares_success(valid_fare_records):
     # Check different day code
     fare3 = result[2]
     assert fare3.day_code == 31
+
+
+def test_find_route_fare_supports_government_route_id_with_bound():
+    dataset = FareDataset(
+        routes=(RouteFareRecord("101", route_seq=1, full_fare="12.0"),)
+    )
+    assert find_route_fare(dataset, "101", "O").route_id == "101"
+
+
+def test_fare_route_matches_accepts_bare_and_composite_ids():
+    assert fare_route_matches(FareRecord("101", 1, 1, 1, 2, "5.4"), "101", 1)
+    assert fare_route_matches(FareRecord("101-O", 1, 1, 1, 2, "5.4"), "101", 1, "101-O")
 
 
 def test_parse_section_fares_normalizes_numeric_route_id():

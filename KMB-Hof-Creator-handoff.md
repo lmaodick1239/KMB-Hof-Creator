@@ -1,87 +1,95 @@
 # KMB HOF Creator Handoff
 
-## Current State
+## Current Objective
 
-The implementation plan at `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/.gitignorefolder/plan.md` has been executed through Tasks 1-12 using subagent-driven development. The progress ledger is at `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/.superpowers/sdd/plan/progress.md`.
+Implement the approved route-fare-list integration:
 
-Current HEAD: `a84e295` (`fix: ensure HOF.py packaging and clarify section fare resolution`)
+- `routeFareList.json` is the primary section-fare source.
+- `JSON_BUS.json` remains the route-level `FULL_FARE` source.
+- Explicit `FARE` records corroborate section fares.
+- Disagreement between sources is unresolved conflict.
+- HOF.py remains the sole authority for `$` formatting, numeric serialization,
+  and unresolved-price sentinels.
 
-Existing untracked legacy files were intentionally preserved: `AddBusStop.ui`, `AddDDU.ui`, `AddRouteEntry.ui`, `AddTermini.ui`, and `converter.py`.
+Approved design:
+`docs/superpowers/specs/2026-10-27-route-fare-list-design.md`
 
-## Implemented Areas
+Implementation plan:
+`docs/superpowers/plans/2026-10-27-route-fare-list-integration.md`
 
-- Canonical immutable models and fixture-backed tests
-- Direct Google workbook retrieval, schema validation, normalization, atomic cache, and fallback
-- Approved `JSON_BUS.json` route/full-fare source handling
-- Optional explicit section-FARE parsing/resolution with unresolved reporting
-- Route selection, control-record classification, and stop-name marker parsing
-- Maintained terminus JSON dataset and asset/path validation
-- Hanover/Gorba HOF builder with unresolved-field contract
-- FFmpeg-checked multi-language audio assembly with legacy timing and safe filename resolution
-- LED, basic DPIP, and long DPIP texture families
-- Family-isolated generation orchestration, staged publishing, hashes, and atomic manifest
-- PySide6 Designer-loaded GUI with route selection/search, read-only preview, family toggles, generation/cancellation, workers, progress, warnings, and unresolved HOF review
-- PyInstaller spec, Windows/Linux build scripts, source entry point, packaging validation, and README documentation
+## Completed Worktree Commits
 
-Key paths:
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/app/`
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/tests/`
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/KMB-Hof-Creator.spec`
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/build_linux.sh`
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/build_windows.ps1`
-- `/mnt/Random/users/user/Documents/GitHub/KMB-Hof-Creator/README.md`
+The managed worktree is:
+`.kilo/worktrees/feat-route-fare-list-loader-4b5c4a6d838c3543`
 
-## Verification
+Branch: `feat/route-fare-list-loader`
 
-Run from the repository with the project virtual environment:
+Completed commits:
 
-```bash
-./.venv/bin/python -m pytest -q
-```
+- `88b66bf` adds route-fare-list models, loader, HTTPS cache/fallback, fixture,
+  and initial tests.
+- `f44e5f4` fixes the loader to match the real published schema: root
+  `routeList` dictionary, composite route keys, `serviceType`, and `orig`/
+  `dest` objects or strings.
+- `5170584` adds strict route matching, explicit FARE corroboration, conflict
+  detection, and backward-compatible resolver parameters.
 
-Latest fresh result: `377 passed, 8 warnings`.
+Task 1 fare tests passed: `44 passed`.
+Task 2 report states: `51 passed` in `tests/test_fare_data.py`, plus `63 passed`
+across route/HOF tests, `114 passed` total for its targeted run.
 
-Targeted packaging and HOF encoder result: `22 passed, 8 warnings`.
+The current integration retry is an Agent Manager local session in that same
+managed worktree. It was dispatched to complete Task 3 after an earlier
+integration session died with a request error. Inspect its status before
+starting overlapping work.
 
-Packaging structure validation:
+## Task 3 In Progress
 
-```bash
-python3 tests/validate_packaging.py
-```
+The integration retry must:
 
-The project launches from source with:
+- Wire `fetch_route_fare_list` and the extended `resolve_route_fares` into
+  GUI fare loading and generation.
+- Add route-fare-list source URL/hash/cache metadata to manifests.
+- Add unresolved and source-conflict diagnostics to manifests and warnings.
+- Preserve independent family publication behavior.
+- Keep HOF.py price encoding untouched.
+- Add focused tests in `tests/test_gui.py`, `tests/test_generation.py`, and
+  `tests/test_hof_builder.py`.
+- Run targeted tests, commit intended changes, and report the commit hash.
 
-```bash
-source .venv/bin/activate
-python -m app
-```
+The failed prior integration session left partial uncommitted changes in the
+managed worktree. Do not reset or discard them. Inspect `git status` and the
+diff first; preserve valid changes and complete or correct them.
 
-## Known Release Gate
+## Main Workspace State
 
-Native Windows/Linux PyInstaller builds and clean-install execution outside the repository were not possible in the current Linux host. Do not claim those are verified. The build scripts and packaging smoke checks are present, but actual native builds still need to run on native hosts with dependencies installed.
+The main workspace is on `master` and already contains unrelated uncommitted
+changes from earlier work. Do not revert them. Current dirty paths include
+`app/kmb_hof/fare_data.py`, `generation.py`, `hof_builder.py`, GUI/export files,
+and related tests, plus the new approved plan/spec files. Use the managed
+worktree for the route-fare-list implementation and avoid mixing branches.
 
-Production texture generation requires user-provided/licensed assets, not bundled by the repository:
-- `MicrosoftJhengHei-Bold.ttf`
-- `NewKailun_MingLiU.ttf`
-- `pixel.png`
-- `rail.png`
-- `blank_3stop.png`
-- `base_5stop.png`
-- `end_5stop.png`
+## Next Steps
 
-The approved JSON route source supplies automatic route-level `fullFare`; it does not supply section FARE records. Section fares resolve only when a separate approved/user-configured FARE source is provided. Otherwise they remain unresolved and require review.
+1. Check Agent Manager status for the Task 3 integration retry.
+2. Retrieve and inspect its commit and test report.
+3. Review the integration diff against the approved spec, especially the real
+   `routeList` schema and HOF.py price boundary.
+4. Run `python3 -m pytest -q` from the completed worktree.
+5. Run `python3 tests/validate_packaging.py`.
+6. Update README or this handoff only if fare-source documentation is stale.
+7. Perform a final code review before deciding how to integrate the managed
+   branch.
 
-## Git / Remote
-
-The repository remote is configured for the user’s specified SSH host/key setup. No push, pull, or PR was performed in this session. Local commits are present through `a84e295`.
+Do not claim native Windows/Linux PyInstaller builds are verified on this Linux
+host. Production texture generation still requires user-provided/licensed
+assets documented in the existing README.
 
 ## Suggested Skills
 
-The next agent should call:
-
 - `using-superpowers` before any action
-- `verification-before-completion` before claiming tests/builds/releases are complete
-- `finishing-a-development-branch` when deciding how to integrate or release the branch
-- `systematic-debugging` if native build or packaged-runtime failures appear
-- `kilo-config` if Agent Manager, packaging configuration, or workspace configuration needs adjustment
-- `requesting-code-review` before a final merge/release review
+- `verification-before-completion` before claiming tests or builds pass
+- `systematic-debugging` if integration or test failures appear
+- `requesting-code-review` before final review
+- `finishing-a-development-branch` when deciding how to integrate the branch
+- `kilo-config` for Agent Manager or packaging configuration questions

@@ -10,7 +10,7 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteView, TerminusRecord, generate_busstop_uuid
-
+from .fare_data import find_route_fare
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -68,11 +68,7 @@ def _find_fare_price(
         return None
     
     # Find route in fare dataset
-    route_fare = None
-    for r in fare_dataset.routes:
-        if r.route_id == route_id:
-            route_fare = r
-            break
+    route_fare = find_route_fare(fare_dataset, route_id)
     
     if route_fare is None:
         return None
@@ -97,12 +93,12 @@ def _get_full_fare(route_id: str, fare_dataset: FareDataset | None) -> float | N
     if fare_dataset is None:
         return None
     
-    for route_fare in fare_dataset.routes:
-        if route_fare.route_id == route_id:
-            try:
-                return float(route_fare.full_fare) if route_fare.full_fare else None
-            except (ValueError, TypeError):
-                return None
+    route_fare = find_route_fare(fare_dataset, route_id)
+    if route_fare is not None:
+        try:
+            return float(route_fare.full_fare) if route_fare.full_fare else None
+        except (ValueError, TypeError):
+            return None
     
     return None
 
@@ -315,10 +311,12 @@ def build_hof_from_route(
         # Add stopreporter through public API
         eng_display = stop.name_en or stop.name_tc or stop.stop_id
         
-        # Generate UUID for busstop ID
+        # Generate UUID for busstop ID with stop_id and sequence index as salt
+        # This ensures duplicate stops (like in circular routes) get unique UUIDs
         busstop_uuid = generate_busstop_uuid(
             name=stop.name_en or stop.stop_id,
-            eng_display=eng_display
+            eng_display=eng_display,
+            salt=f"{stop.stop_id}_{seq.sequence}"  # Use stop_id and sequence number
         )
         
         hof.add_stopreporter(
@@ -354,7 +352,8 @@ def build_hof_from_route(
         
         welcome_uuid = generate_busstop_uuid(
             name=welcome_name,
-            eng_display=welcome_display
+            eng_display=welcome_display,
+            salt=f"welcome_{terminus_code}"
         )
         
         hof.add_stopreporter(
@@ -385,7 +384,8 @@ def build_hof_from_route(
         
         thankyou_uuid = generate_busstop_uuid(
             name=thankyou_name,
-            eng_display=thankyou_display
+            eng_display=thankyou_display,
+            salt=f"thankyou_{terminus_code}"
         )
         
         hof.add_stopreporter(
