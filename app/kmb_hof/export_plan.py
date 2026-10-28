@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView
-from app.kmb_hof.textures.common import normalize_output_name
+from app.kmb_hof.textures.common import normalize_output_name, safe_normalize_output_name
 
 
 # Asset family type for OMSI runtime paths
@@ -119,9 +119,9 @@ def build_project_export_plan(
                 )
                 continue
             
-            # Keep encoded OMSI names in HOF; filesystem assets use a normalized stem.
+            # Use safe normalization with stop_id fallback for non-ASCII-only text
             asset = RuntimeAsset(
-                runtime_name=normalize_output_name(stop.name_en),
+                runtime_name=safe_normalize_output_name(stop.name_en, stop.stop_id),
                 display_value=stop.name_en,
                 stop_id=stop.stop_id,
             )
@@ -193,8 +193,18 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     if not route_view.sequences:
         return None
     
-    # Find the first sequence entry with record_kind == 'stop'
-    # Skip section and annotation records
+    # seq=0 is the welcome announcement; its base stop is the first display stop.
+    welcome_stop = get_welcome_stop(route_view)
+    if welcome_stop and welcome_stop[1]:
+        # Use safe normalization with first stop ID as fallback
+        first_seq = next(
+            (seq for seq in route_view.sequences if seq.record_kind == "stop"),
+            None
+        )
+        fallback = first_seq.stop_id if first_seq else "STOP001"
+        return safe_normalize_output_name(welcome_stop[1], fallback)
+
+    # Find the first ordinary sequence entry when no welcome record exists.
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),
         None
@@ -212,9 +222,68 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     if not first_stop or not first_stop.name_en:
         return None
     
-    # Normalize to runtime identifier (matches normalize_output_name behavior)
-    from .textures.common import normalize_output_name
-    return normalize_output_name(first_stop.name_en)
+    # Use safe normalization with stop_id as fallback
+    return safe_normalize_output_name(first_stop.name_en, first_stop.stop_id)
+
+
+def _announcement_base_stop_id(stop_id: str) -> str | None:
+    """Return the 10-character stop ID behind a W/G announcement ID."""
+    if len(stop_id) > 10 and stop_id[-1] in {"W", "G"}:
+        base_id = stop_id[:-1]
+        if len(base_id) > 10 and base_id[-4:-1].isdigit():
+            return base_id[:-3]
+        return base_id
+    return None
+
+
+def get_welcome_stop(route_view: RouteView) -> tuple[str, str] | None:
+    """Return the workbook names for the route's seq=0 welcome stop."""
+    welcome = next(
+        (seq for seq in route_view.sequences if seq.sequence == 0 and seq.stop_id.endswith("W")),
+        None,
+    )
+    if not welcome:
+        return None
+    base_id = welcome.start or _announcement_base_stop_id(welcome.stop_id)
+    candidates = [base_id] if base_id else []
+    if welcome.stop_id.endswith(("W", "G")):
+        candidates.append(welcome.stop_id[:-(len(route_view.selection.route) + 1)])
+    stop = next((s for s in route_view.stops if s.stop_id in candidates), None)
+    if stop is None:
+        stop = next((s for s in route_view.stops if s.stop_id == welcome.stop_id), None)
+    if not stop:
+        return None
+    return stop.name_tc, stop.name_en
+
+
+def _route_code_from_name(name_en: str) -> str:
+    raw_words = name_en.split()
+    if any("/" in word for word in raw_words) and len(raw_words) >= 2:
+        return f"{raw_words[0][:2]}{raw_words[1][0]}".upper()
+    words = [word for word in normalize_output_name(name_en).split() if word]
+    if len(words) >= 3:
+        return "".join(word[0] for word in words).upper()
+    if len(words) == 2:
+        return f"{words[0][:2]}{words[1][0]}".upper()
+    return (words[0][:3] if words else "STOP").upper()
+
+
+def get_route_dpip_name(route_view: RouteView) -> str | None:
+    """Build the route-specific DPIP name, e.g. ``~307P_FUT``."""
+    terminal = next(
+        (seq for seq in reversed(route_view.sequences) if seq.stop_id.endswith("G")),
+        None,
+    )
+    if not terminal:
+        return None
+    base_id = terminal.start or _announcement_base_stop_id(terminal.stop_id)
+    candidates = [base_id] if base_id else []
+    if terminal.stop_id.endswith(("W", "G")):
+        candidates.append(terminal.stop_id[:-(len(route_view.selection.route) + 1)])
+    stop = next((s for s in route_view.stops if s.stop_id in candidates), None)
+    if not stop or not stop.name_en:
+        return None
+    return f"~{route_view.selection.route}_{_route_code_from_name(stop.name_en)}"
 
 
 def runtime_asset_path(

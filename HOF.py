@@ -768,8 +768,8 @@ $stoplist2
             pai_page1=i.flip[0] if len(i.flip) > 0 else '',
             RTID=str(i.RTID)
         ) for i in self.termini]
-        list_stopreporter = [self.stopreporter_template_v2.substitute(name=i.name, EngDisplay=i.EngDisplay, Line2String=i.Line2String, Outbound_sectionfare=i.Outbound_sectionfare, Inbound_sectionfare=i.Inbound_sectionfare, comment=i.comment) for i in self.stopreporter]
-        list_ddu = [self.ddu_template_v2.substitute(RTNO=i.RTNO, Outbound_dir=i.Outbound_dir, sectiontimes_Y=i.sectiontimes_Y, Inbound_dir=i.Inbound_dir, sectiontimes_Z=i.sectiontimes_Z, Outbound_price=i.Outbound_price, Inbound_price=i.Inbound_price) for i in self.ddu]
+        list_stopreporter = [self.stopreporter_template_v2.substitute(name=i.name, EngDisplay=i.EngDisplay, Line2String=i.Line2String, Outbound_sectionfare=i._Outbound_sectionfare, Inbound_sectionfare=i._Inbound_sectionfare, comment=i.comment) for i in self.stopreporter]
+        list_ddu = [self.ddu_template_v2.substitute(RTNO=i.RTNO, Outbound_dir=i.Outbound_dir, sectiontimes_Y=i.sectiontimes_Y, Inbound_dir=i.Inbound_dir, sectiontimes_Z=i.sectiontimes_Z, Outbound_price=i._Outbound_price, Inbound_price=i._Inbound_price) for i in self.ddu]
         returnstring = '\n'.join([
             self.header_template_v2.substitute(name=self.name, servicetrip=self.servicetrip),
             self.termini_full_template_v2.substitute(termini='\n'.join(list_termini)),
@@ -1035,11 +1035,13 @@ $stoplist2
                 if not isinstance(raw_value, str) or len(raw_value) < 1:
                     _add_warning(field_name, str(raw_value), 0, line_index)
                     return 0
-                suffix = raw_value[-1]
-                if not suffix.isdigit():
-                    # _add_warning(field_name, str(raw_value), 0, line_index) # Allow non-digit suffixes (e.g., "NoSound") but treat them as 0q
+                # Extract trailing digits (e.g., "Direction10" -> "10", "Direction1" -> "1")
+                match = re.search(r'(\d+)$', raw_value)
+                if not match:
+                    # No trailing digits found (e.g., "NoSound")
                     return 0
-                return _safe_non_negative_int(suffix, field_name, line_index)
+                numeric_suffix = match.group(1)
+                return _safe_non_negative_int(numeric_suffix, field_name, line_index)
 
             def _safe_price(
                 raw_value: str,
@@ -1093,30 +1095,56 @@ $stoplist2
                 elif line == "[servicetrip]":
                     hof_entry.servicetrip = lines[i + 1]
                     i += 2
+                elif line == '[end]':
+                    bsl_v2 = False
+                    tls_v2 = False
+                    i += 1
+                    continue
                 elif tls_v2:
                     datum = line.split('\t')
-                    conversion = [True if datum[0] == '{ALLEX}' else False]
-                    conversion.extend(datum[1:]) # type: ignore
-                    # param1 = lines[i + 8].split("+")
-                    # if len(param1) == 1:
-                    #     eric1 = lines[i+2]
-                    #     out1 = param1[0].strip()
-                    # else:
-                    #     eric1 = param1[0].strip()
-                    #     out1 = param1[1].strip()
-                    param1 = conversion[-1].split("+") # type: ignore
+                    # v2 terminus format: allexit\teric\tdestination\tbusfull\tpai_page4\tpai_page3\tpai_page2\tpai_page1\tRTID
+                    # But line.strip() removes leading/trailing tabs, so minimum is 7 fields when allexit is empty
+                    if len(datum) < 7:
+                        i += 1
+                        continue
+                    
+                    # Check if allexit field is present
+                    has_allexit = datum[0] == '{ALLEX}' or datum[0] == ''
+                    allexit = datum[0] == '{ALLEX}'
+                    
+                    if has_allexit:
+                        # Format: allexit\teric\tdestination\tbusfull\tpai_page4\tpai_page3\tpai_page2\tpai_page1\tRTID
+                        if len(datum) < 9:
+                            i += 1
+                            continue
+                        eric = datum[1]
+                        destination = datum[2]
+                        busfull = datum[3]
+                        flip_list = [datum[7], datum[6], datum[5], datum[4]]  # reversed
+                        rtid = datum[8]
+                    else:
+                        # Leading tab was stripped, so datum[0] is actually eric
+                        # Format: eric\tdestination\tbusfull\tpai_page4\tpai_page3\tpai_page2\tpai_page1\tRTID
+                        eric = datum[0]
+                        destination = datum[1]
+                        busfull = datum[2]
+                        flip_list = [datum[6], datum[5], datum[4], datum[3]] if len(datum) >= 7 else ['', '', '', '']  # reversed
+                        rtid = datum[6] if len(datum) > 6 else datum[-1]
+                    
+                    param1 = rtid.split("+")
                     if len(param1) == 1:
-                        eric1 = conversion[1]
+                        eric1 = eric
                         out1 = param1[0].strip()
                     else:
                         eric1 = param1[0].strip()
                         out1 = param1[1].strip()
+                    
                     hof_entry.add_terminus(
-                        conversion[0],
-                        conversion[1],
-                        eric1,
-                        conversion[2],
-                        conversion[3:7][::-1],
+                        allexit,
+                        eric,
+                        destination,
+                        busfull,
+                        flip_list,
                         out1
                     )
                     i +=1
@@ -1131,10 +1159,11 @@ $stoplist2
                     if len(stop_name) < 1:
                         i += 1
                         continue
-                    if len(stop_name) >= 5 or (len(time_parts := datum[1].split()) <= 2 and len(time_parts) > 0 and time_parts[0].isdigit()):
+                    # Check if it's a stopreporter (has time info in datum[2]) or DDU (short name)
+                    if len(stop_name) >= 5 or (len(datum) > 2 and len(time_parts := datum[2].split()) <= 3 and len(time_parts) > 0 and time_parts[0].replace('NS', '0').isdigit()):
                         # parse full stopreporter
                         chi_sec, eng_sec, man_sec = 0, 0, 0
-                        time_parts = datum[1].split()
+                        time_parts = datum[2].split() if len(datum) > 2 else []
                         if time_parts == ["NoSound"]:
                             chi_sec, eng_sec, man_sec = 0,0,0
                         else:
@@ -1158,15 +1187,6 @@ $stoplist2
                         #     eng_sec = int(time_parts[1])
                         # if len(time_parts) == 3:
                         #     man_sec = int(time_parts[2]) - chi_sec - eng_sec
-                        inbound_price = -1.0
-                        if len(datum) > 2:
-                            inbound_price = _safe_price(
-                                datum[2],
-                                "Inbound_sectionfare",
-                                i,
-                                -1.0,
-                                allow_missing_prefix=False,
-                            )
                         outbound_price = -1.0
                         if len(datum) > 3:
                             outbound_price = _safe_price(
@@ -1176,61 +1196,67 @@ $stoplist2
                                 -1.0,
                                 allow_missing_prefix=False,
                             )
+                        inbound_price = -1.0
+                        if len(datum) > 4:
+                            inbound_price = _safe_price(
+                                datum[4],
+                                "Inbound_sectionfare",
+                                i,
+                                -1.0,
+                                allow_missing_prefix=False,
+                            )
                         hof_entry.add_stopreporter(
                             stop_name,
-                            datum[4] if len(datum) > 4 else "",
+                            datum[1] if len(datum) > 1 else "",
                             chi_sec,
                             eng_sec,
                             man_sec,
-                            inbound_price,
                             outbound_price,
+                            inbound_price,
                             comment=datum[5] if len(datum) > 5 else ""
                         )
                         
-                        i += 6
+                        i += 1
                     else:
                         # parse DDU
                         outbound_dir_raw = datum[1] if len(datum) > 1 else ""
                         inbound_dir_raw = datum[2] if len(datum) > 2 else ""
                         sectiontimes_Y = _safe_ddu_section(outbound_dir_raw, "sectiontimes_Y", i)
                         sectiontimes_Z = _safe_ddu_section(inbound_dir_raw, "sectiontimes_Z", i)
-                        inbound_price = _safe_price(
+                        outbound_price = _safe_price(
                             datum[3] if len(datum) > 3 else "",
-                            "Inbound_price",
+                            "Outbound_price",
                             i,
                             0.0,
                             allow_missing_prefix=True,
                         )
-                        outbound_price = _safe_price(
+                        inbound_price = _safe_price(
                             datum[4] if len(datum) > 4 else "",
-                            "Outbound_price",
+                            "Inbound_price",
                             i,
                             0.0,
                             allow_missing_prefix=True,
                         )
                         hof_entry.add_ddu(
                             stop_name,
-                            outbound_dir_raw[:-1].strip(),
-                            inbound_dir_raw[:-1].strip(),
-                            inbound_price,
+                            outbound_dir_raw[:-1].strip() if outbound_dir_raw else "",
+                            inbound_dir_raw[:-1].strip() if inbound_dir_raw else "",
                             outbound_price,
+                            inbound_price,
                             sectiontimes_Y,
                             sectiontimes_Z
                         )
                         
-                        i += 5
+                        i += 1
                         continue
                 elif line == '[addterminus_list]':
                     # bsl_v2 = True
                     tls_v2 = True
+                    i += 1
                 elif line == '[addbusstop_list]':
                     # tls_v2 = True
                     bsl_v2 = True
-                    
-                elif line == '[end]':
-                    bsl_v2 = False
-                    tls_v2 = False
-                    continue
+                    i += 1
                 elif line == "[addterminus]":
                     # param = lines[i].replace("[addterminus]", "").strip()
                     param1 = lines[i + 8].split("+")

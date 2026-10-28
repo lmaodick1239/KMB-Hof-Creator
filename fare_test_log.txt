@@ -1,0 +1,36 @@
+[2026-10-28 03:24:06] Loading /tmp/tmp01l8_255/fare_test.hof
+[2026-10-28 03:24:06] Error loading from /tmp/tmp01l8_255/fare_test.hof: AttributeError: 'bool' object has no attribute 'split'
+[2026-10-28 03:25:17] Loading /tmp/tmp6xbs_jn_/fare_test.hof
+[2026-10-28 03:25:17] Line 26: ChiSeconds failed to read from 'Stop', using fallback 0.
+[2026-10-28 03:25:17] Line 26: EngSeconds failed to read from 'A', using fallback 0.
+[2026-10-28 03:25:17] Loaded from /tmp/tmp6xbs_jn_/fare_test.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:25:54] Loading /tmp/tmpx240tr8u/fare_test.hof
+[2026-10-28 03:25:54] Loaded from /tmp/tmpx240tr8u/fare_test.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:32:15] Loading /tmp/tmpjsgurb5l/fare_test.hof
+[2026-10-28 03:32:15] Loaded from /tmp/tmpjsgurb5l/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:33:28] Loading /tmp/tmpcuk11zbg/fare_test.hof
+[2026-10-28 03:33:28] Loaded from /tmp/tmpcuk11zbg/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:08] Loading /tmp/tmp2ufih4ms/fare_test.hof
+[2026-10-28 03:34:08] Loaded from /tmp/tmp2ufih4ms/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:34] Loading /tmp/tmphgwjtokc/fare_test.hof
+[2026-10-28 03:34:34] Loaded from /tmp/tmphgwjtokc/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:45:52] Loading /tmp/tmp1ady60gu/fare_test.hof
+[2026-10-28 03:45:52] Loaded from /tmp/tmp1ady60gu/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:46:44] Loading /tmp/tmph30p4ofd/fare_test.hof
+[2026-10-28 03:46:44] Loaded from /tmp/tmph30p4ofd/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:50:31] Loading /tmp/tmpcqzy4v6v/fare_test.hof
+[2026-10-28 03:50:31] Loaded from /tmp/tmpcqzy4v6v/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:55:21] Loading /tmp/tmp1sn1b4ln/fare_test.hof
+[2026-10-28 03:55:21] Loaded from /tmp/tmp1sn1b4ln/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:18:17] Loading /tmp/tmpyuxkmdne/fare_test.hof
+[2026-10-28 04:18:17] Loaded from /tmp/tmpyuxkmdne/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:19:59] Loading /tmp/tmpcvv5dlcb/fare_test.hof
+[2026-10-28 04:19:59] Loaded from /tmp/tmpcvv5dlcb/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:30:38] Loading /tmp/tmpgmjbzc57/fare_test.hof
+[2026-10-28 04:30:38] Loaded from /tmp/tmpgmjbzc57/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:54:07] Loading /tmp/tmpfb5x72od/fare_test.hof
+[2026-10-28 04:54:07] Loaded from /tmp/tmpfb5x72od/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:55:17] Loading /tmp/tmp92es46zc/fare_test.hof
+[2026-10-28 04:55:17] Loaded from /tmp/tmp92es46zc/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 12:49:10] Loading /tmp/tmpn6wu24vc/fare_test.hof
+[2026-10-28 12:49:10] Loaded from /tmp/tmpn6wu24vc/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.

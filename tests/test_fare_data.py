@@ -10,6 +10,7 @@ import pytest
 
 from app.kmb_hof.fare_data import (
     DEFAULT_JSON_BUS_URL,
+    DEFAULT_ROUTE_FARE_LIST_URL,
     FareDataError,
     SectionFareConflict,
     fetch_json_bus,
@@ -18,11 +19,105 @@ from app.kmb_hof.fare_data import (
     validate_section_fares,
     find_route_fare,
     fare_route_matches,
+    fetch_route_fare_list,
+    find_route_fare_list_entry,
 )
-from app.kmb_hof.models import FareDataset, FareRecord, RouteFareRecord
+from app.kmb_hof.models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def _route_fare_list_data():
+    return {
+        "routeList": {
+            "101 outbound": {
+                "route": "101",
+                "co": ["kmb"],
+                "bound": {"kmb": "O", "ctb": "I"},
+                "orig": {"en": "Central"},
+                "dest": {"en": "Sham Shui Po"},
+                "stops": {"kmb": ["K1", "K2", "K3"], "ctb": ["C1"]},
+                "fares": ["5.4", "8.2"],
+            }
+        }
+    }
+
+
+def test_route_fare_list_default_url_is_hkbus_feed():
+    assert DEFAULT_ROUTE_FARE_LIST_URL == "https://github.com/hkbus/hk-bus-crawling/raw/refs/heads/gh-pages/routeFareList.json"
+
+
+def test_route_fare_list_normalizes_nested_operator_feed():
+    from app.kmb_hof.fare_data import _normalize_route_fare_list
+
+    result = _normalize_route_fare_list(_route_fare_list_data(), "https://example.test/routes.json")
+
+    assert result == RouteFareList((RouteFareListEntry(
+        route="101", bound="O", origin="Central", destination="Sham Shui Po",
+        operator="kmb", stop_ids=("K1", "K2", "K3"), fares=("5.4", "8.2"),
+    ),), "https://example.test/routes.json")
+
+
+def test_route_fare_list_skips_non_kmb_entries():
+    data = _route_fare_list_data()
+    data["routeList"]["ctb-only"] = {
+        "route": "1",
+        "co": ["ctb"],
+    }
+
+    from app.kmb_hof.fare_data import _normalize_route_fare_list
+
+    result = _normalize_route_fare_list(data, "https://example.test/routes.json")
+
+    assert len(result.entries) == 1
+    assert result.entries[0].operator == "kmb"
+
+
+def test_route_fare_list_rejects_malformed_kmb_entry():
+    data = {"routeList": {"broken": {"route": "101", "co": ["kmb"]}}}
+
+    from app.kmb_hof.fare_data import _normalize_route_fare_list
+
+    with pytest.raises(FareDataError):
+        _normalize_route_fare_list(data, "https://example.test/routes.json")
+
+
+@pytest.mark.parametrize("data", [[], {"routeList": []}, {"routeList": {"bad": None}}])
+def test_route_fare_list_rejects_malformed_root_or_entries(data):
+    from app.kmb_hof.fare_data import _normalize_route_fare_list
+
+    with pytest.raises(FareDataError):
+        _normalize_route_fare_list(data, "https://example.test/routes.json")
+
+
+def test_route_fare_list_fetch_uses_https_fetcher_and_timeout(monkeypatch):
+    import app.kmb_hof.fare_data as fare_data
+
+    calls = []
+    monkeypatch.setattr(fare_data, "_fetch_url", lambda url, timeout: (calls.append((url, timeout)) or json.dumps(_route_fare_list_data()).encode()))
+    result = fetch_route_fare_list("https://example.test/routes.json", timeout=7)
+
+    assert calls == [("https://example.test/routes.json", 7)]
+    assert result.source_url == "https://example.test/routes.json"
+
+
+def test_route_fare_list_selection_requires_unique_exact_match():
+    entry = RouteFareListEntry("101", "O", "Central", "Sham Shui Po", "kmb", ("K1", "K2"), ("5.4",))
+    dataset = RouteFareList((entry,), "https://example.test/routes.json")
+
+    assert find_route_fare_list_entry(dataset, "101", "O") is entry
+    assert find_route_fare_list_entry(dataset, "101", "I") is None
+    assert find_route_fare_list_entry(RouteFareList((entry, entry), dataset.source_url), "101", "O") is None
+
+
+def test_route_fare_list_selection_uses_optional_termini():
+    first = RouteFareListEntry("101", "O", "Central", "Sham Shui Po", "kmb", (), ())
+    second = RouteFareListEntry("101", "O", "Central", "Kowloon", "kmb", (), ())
+    dataset = RouteFareList((first, second), "")
+
+    assert find_route_fare_list_entry(dataset, "101", "O") is None
+    assert find_route_fare_list_entry(dataset, "101", "O", destination="Kowloon") is second
 
 
 @pytest.fixture
@@ -135,6 +230,43 @@ def test_fetch_json_bus_normalizes_numeric_route_id(mock_urlopen, tmp_path):
     
     assert result.routes[0].route_id == "101"
     assert result.routes[0].full_fare == "12.0"
+
+
+def test_fetch_json_bus_parses_live_camel_case_properties(mock_urlopen, tmp_path):
+    """Parse the property names used by the live JSON_BUS feed."""
+    geojson = {
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": []},
+            "properties": {
+                "routeId": 1482,
+                "routeSeq": 1,
+                "fullFare": 12.9,
+                "companyCode": "KMB+CTB",
+                "routeNameE": "101",
+                "lastUpdateDate": "2025-05-16T00:00:00",
+            },
+        }],
+    }
+    mock_response = Mock()
+    mock_response.read.return_value = json.dumps(geojson).encode("utf-8")
+    mock_response.__enter__ = Mock(return_value=mock_response)
+    mock_response.__exit__ = Mock(return_value=False)
+    mock_urlopen.return_value = mock_response
+
+    result = fetch_json_bus(cache_dir=tmp_path)
+
+    assert result.routes == (
+        RouteFareRecord(
+            route_id="101",
+            company_code="KMB+CTB",
+            route_name_en="101",
+            full_fare="12.9",
+            route_seq=1,
+            last_update_date="2025-05-16T00:00:00",
+        ),
+    )
 
 
 def test_fetch_json_bus_cache_fallback_on_network_error(mock_urlopen, valid_geojson, tmp_path):

@@ -41,6 +41,31 @@ def test_exact_route_bound_type_matching():
               for s in view.sequences)
 
 
+def test_route_selection_derives_hof_terminus_from_announcement_records():
+    """A route view exposes terminal destination and announcement displays."""
+    stops = (
+        StopRecord("ORIGIN", name_tc="起點", name_en="Origin"),
+        StopRecord("TERMINAL", name_tc="終點", name_en="Terminal"),
+        StopRecord("WELCOME", name_tc="歡迎", name_en="WELCOME ONBOARD"),
+        StopRecord("THANKYOU", name_tc="多謝", name_en="THANK YOU"),
+    )
+    sequences = (
+        SequenceRecord("101", "Terminal", "正常", 0, "WELCOME", start="ORIGIN"),
+        SequenceRecord("101", "Terminal", "正常", 1, "ORIGIN"),
+        SequenceRecord("101", "Terminal", "正常", 2, "TERMINAL"),
+        SequenceRecord("101", "Terminal", "正常", 3, "THANKYOU", start="TERMINAL"),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "Terminal", "正常")
+    )
+
+    assert len(view.termini) == 1
+    assert view.termini[0].destination == "Terminal"
+    assert view.termini[0].welcome_display == "WELCOME ONBOARD"
+    assert view.termini[0].thank_you_display == "THANK YOU"
+
+
 def test_numeric_sequence_ordering():
     """Test sequences are sorted numerically by sequence number."""
     stops = (
@@ -541,3 +566,77 @@ def test_section_boundaries_without_fare_data():
     # Should show N/A for fare
     assert len(view.section_boundaries) == 1
     assert view.section_boundaries[0].fare_amount == "N/A"
+
+
+def test_section_boundary_preserves_source_order():
+    """Regression test: SECT markers should associate with the next stop in source order.
+    
+    In source order: S001(seq=1), S002(seq=2), SECT(seq=998), S003(seq=3)
+    After numeric sort: S001(seq=1), S002(seq=2), S003(seq=3), SECT(seq=998)
+    The SECT should still associate with S003 (the next stop in source order).
+    """
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+        StopRecord("S003", name_en="Stop3"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),  # In source, before S003
+        SequenceRecord("101R", "Y", "bus", 3, "S003"),  # SECT marks THIS stop
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+    
+    view = service.select(RouteSelection("101R", "Y", "bus"))
+    
+    # SECT should point to S003 (seq=3)
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].next_stop_seq == 3
+
+
+def test_section_boundary_multiple_markers():
+    """Test multiple SECT markers each associate with their following stop."""
+    stops = tuple(StopRecord(f"S{i:03d}", name_en=f"Stop{i}") for i in range(1, 6))
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT1"),  # Before S002
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+        SequenceRecord("101R", "Y", "bus", 3, "S003"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT2"),  # Before S004
+        SequenceRecord("101R", "Y", "bus", 4, "S004"),
+        SequenceRecord("101R", "Y", "bus", 5, "S005"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+    
+    view = service.select(RouteSelection("101R", "Y", "bus"))
+    
+    # Should have two section boundaries
+    assert len(view.section_boundaries) == 2
+    assert view.section_boundaries[0].sect_id == "SECT1"
+    assert view.section_boundaries[0].next_stop_seq == 2
+    assert view.section_boundaries[1].sect_id == "SECT2"
+    assert view.section_boundaries[1].next_stop_seq == 4
+
+
+def test_section_boundary_at_end_of_route():
+    """Test SECT marker at end of route has no following stop."""
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),  # At end
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+    
+    view = service.select(RouteSelection("101R", "Y", "bus"))
+    
+    # SECT at end should have next_stop_seq=None
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].next_stop_seq is None

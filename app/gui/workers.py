@@ -4,15 +4,17 @@ QRunnable workers that emit progress signals and can be cancelled.
 """
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Any, Literal
+from urllib.error import URLError
 
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
-from ..kmb_hof.fare_data import FareDataset, fetch_json_bus
+from ..kmb_hof.fare_data import FareDataError, fetch_json_bus, fetch_route_fare_list
 from ..kmb_hof.generation import GenerationReport, run_generation, run_generation_multi
 from ..kmb_hof.hof_builder import UnresolvedHOFResult, build_hof_from_route
-from ..kmb_hof.models import Dataset, GenerationOptions, RouteView
+from ..kmb_hof.models import Dataset, FareDataset, GenerationOptions, RouteFareList, RouteView
 from ..kmb_hof.workbook import CacheMetadata, WorkbookParseResult, fetch_workbook
 
 
@@ -44,6 +46,7 @@ class FetchWorkbookResult:
 class FetchFareResult:
     """Result from fare data fetching."""
     fare_dataset: FareDataset
+    route_fare_list: RouteFareList | None = None
 
 
 @dataclass
@@ -51,6 +54,12 @@ class GenerationWorkerResult:
     """Result from generation worker."""
     report: GenerationReport
     unresolved_hof: UnresolvedHOFResult | None
+    route_view: RouteView | None = None
+    route_views: tuple[RouteView, ...] = ()
+    fare_dataset: FareDataset | None = None
+    options: GenerationOptions | None = None
+    workbook_metadata: dict[str, Any] | None = None
+    route_fare_list: RouteFareList | None = None
 
 
 class FetchWorkbookWorker(QRunnable):
@@ -122,6 +131,10 @@ class FetchFareWorker(QRunnable):
             
             # Fetch fare data
             fare_dataset = fetch_json_bus()
+            try:
+                route_fare_list = fetch_route_fare_list()
+            except (FareDataError, URLError, json.JSONDecodeError, UnicodeDecodeError):
+                route_fare_list = None
             
             if self._is_cancelled:
                 self.signals.cancelled.emit()
@@ -129,7 +142,7 @@ class FetchFareWorker(QRunnable):
             
             self.signals.progress.emit(1, 2, f"Loaded {len(fare_dataset.routes)} route fares")
             
-            result = FetchFareResult(fare_dataset=fare_dataset)
+            result = FetchFareResult(fare_dataset=fare_dataset, route_fare_list=route_fare_list)
             
             self.signals.progress.emit(2, 2, "Fare fetch complete")
             self.signals.finished.emit(result)
@@ -147,7 +160,8 @@ class GenerationWorker(QRunnable):
         fare_dataset: FareDataset | None,
         options: GenerationOptions,
         workbook_metadata: dict[str, Any],
-        build_hof: bool = False
+        build_hof: bool = False,
+        route_fare_list: RouteFareList | None = None,
     ):
         super().__init__()
         self.route_view = route_view
@@ -155,6 +169,7 @@ class GenerationWorker(QRunnable):
         self.options = options
         self.workbook_metadata = workbook_metadata
         self.build_hof = build_hof
+        self.route_fare_list = route_fare_list
         self.signals = WorkerSignals()
         self._is_cancelled = False
     
@@ -182,6 +197,7 @@ class GenerationWorker(QRunnable):
                     fare_dataset=self.fare_dataset,
                     display_system=self.options.display_system,
                     audio_root=self.options.audio_root,
+                    route_fare_list=self.route_fare_list,
                 )
                 current_step += 1
                 
@@ -196,7 +212,8 @@ class GenerationWorker(QRunnable):
                 self.route_view,
                 self.fare_dataset,
                 self.options,
-                self.workbook_metadata
+                self.workbook_metadata,
+                route_fare_list=self.route_fare_list,
             )
             
             if self._is_cancelled:
@@ -214,7 +231,12 @@ class GenerationWorker(QRunnable):
             
             result = GenerationWorkerResult(
                 report=report,
-                unresolved_hof=unresolved_hof
+                unresolved_hof=unresolved_hof,
+                route_view=self.route_view,
+                fare_dataset=self.fare_dataset,
+                options=self.options,
+                workbook_metadata=self.workbook_metadata,
+                route_fare_list=self.route_fare_list,
             )
             
             self.signals.finished.emit(result)
@@ -233,12 +255,14 @@ class GenerationMultiWorker(QRunnable):
         fare_dataset: FareDataset | None,
         options: GenerationOptions,
         workbook_metadata: dict[str, Any],
+        route_fare_list: RouteFareList | None = None,
     ):
         super().__init__()
         self.route_views = route_views
         self.fare_dataset = fare_dataset
         self.options = options
         self.workbook_metadata = workbook_metadata
+        self.route_fare_list = route_fare_list
         self.signals = WorkerSignals()
         self._is_cancelled = False
     
@@ -264,7 +288,8 @@ class GenerationMultiWorker(QRunnable):
                 self.route_views,
                 self.fare_dataset,
                 self.options,
-                self.workbook_metadata
+                self.workbook_metadata,
+                route_fare_list=self.route_fare_list,
             )
             
             if self._is_cancelled:
@@ -282,7 +307,12 @@ class GenerationMultiWorker(QRunnable):
             
             result = GenerationWorkerResult(
                 report=report,
-                unresolved_hof=None  # Multi-route doesn't use HOF builder yet
+                unresolved_hof=None,  # Multi-route doesn't use HOF builder yet
+                route_views=self.route_views,
+                fare_dataset=self.fare_dataset,
+                options=self.options,
+                workbook_metadata=self.workbook_metadata,
+                route_fare_list=self.route_fare_list,
             )
             
             self.signals.finished.emit(result)

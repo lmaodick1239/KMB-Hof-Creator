@@ -10,7 +10,13 @@ from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .common import FontAssets, TemplateAssets, TextureError
+from .common import (
+    FontAssets,
+    TemplateAssets,
+    TextureError,
+    normalize_dpip_chinese,
+    normalize_dpip_english,
+)
 from ..models import RouteView, StopRecord
 
 
@@ -118,8 +124,8 @@ def generate_dpip_long_route(
         )
     
     # Normalize destination
-    dest_chi = destination_tc.replace("@", "")
-    dest_eng = destination_en.replace("@", " ").upper()
+    dest_chi = normalize_dpip_chinese(destination_tc)
+    dest_eng = normalize_dpip_english(destination_en).upper()
     
     try:
         # Create base canvas (assuming standard dimensions from reference)
@@ -460,8 +466,8 @@ def generate_dpip_long_stop_list(
                 y_pos = height_list[idx]
                 
                 # Normalize stop names
-                chi_name = stop.name_tc.replace("@", "")
-                eng_name = stop.name_en.replace("@", " ")
+                chi_name = normalize_dpip_chinese(stop.name_tc)
+                eng_name = normalize_dpip_english(stop.name_en)
                 
                 # Handle missing stop data
                 if not chi_name:

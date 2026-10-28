@@ -2,26 +2,26 @@
 
 from typing import Literal
 
-from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset
+from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord
 from .fare_data import find_route_fare
 
 
 def _build_section_boundaries(
     classified_sequences: list[SequenceRecord],
+    source_order_sequences: list[SequenceRecord],
     selection: RouteSelection,
     fare_dataset: FareDataset | None = None,
 ) -> tuple[SectionBoundary, ...]:
     """
     Build section boundary markers from SECT records and fare data.
     
-    SECT markers typically appear at seq=998, which sorts after regular stops
-    numerically. However, in the original data file order, SECT998 appears
-    BEFORE the stop it marks. We identify the "next stop" as the first regular
-    stop with sequence number LESS than 998 that comes after the SECT in the
-    sorted list.
+    SECT markers typically appear at seq=998. In the original data file order, 
+    SECT998 appears BEFORE the stop it marks. We use source_order_sequences
+    to correctly associate each SECT with its following stop.
     
     Args:
         classified_sequences: List of classified SequenceRecord objects (sorted by sequence)
+        source_order_sequences: List in original source file order
         selection: Route selection for fare lookup
         fare_dataset: Optional fare dataset for fare resolution
         
@@ -30,39 +30,14 @@ def _build_section_boundaries(
     """
     boundaries: list[SectionBoundary] = []
     
-    # Build list of regular stop sequences for lookup
-    regular_stops = [s for s in classified_sequences if s.record_kind == "stop"]
-    
-    for seq in classified_sequences:
+    for idx, seq in enumerate(source_order_sequences):
         if seq.record_kind == "section":
-            # The SECT marker (seq=998) marks a boundary before a regular stop
-            # Find the first regular stop that comes AFTER this SECT in the original order
-            # Since we're sorted numerically, we need to look at stops BEFORE the SECT
-            # that would have originally come after it in file order
-            
-            # Strategy: the next regular stop sequence number tells us where the section starts
-            # Look for the smallest regular stop sequence that's > last seen regular stop before this SECT
+            # Find the next regular stop in source order
             next_stop_seq = None
-            
-            # Find the position of this SECT in the list
-            sect_idx = classified_sequences.index(seq)
-            
-            # Look backwards to find the last regular stop before this SECT (numerically)
-            last_stop_seq_before_sect = None
-            for i in range(sect_idx - 1, -1, -1):
-                if classified_sequences[i].record_kind == "stop":
-                    last_stop_seq_before_sect = classified_sequences[i].sequence
+            for next_idx in range(idx + 1, len(source_order_sequences)):
+                if source_order_sequences[next_idx].record_kind == "stop":
+                    next_stop_seq = source_order_sequences[next_idx].sequence
                     break
-            
-            # Now find the first regular stop AFTER that sequence
-            if last_stop_seq_before_sect is not None:
-                for stop in regular_stops:
-                    if stop.sequence > last_stop_seq_before_sect:
-                        next_stop_seq = stop.sequence
-                        break
-            elif regular_stops:
-                # No stop before SECT, so first stop is the target
-                next_stop_seq = regular_stops[0].sequence
             
             # Try to resolve fare
             fare_amount = "N/A"
@@ -73,6 +48,7 @@ def _build_section_boundaries(
                 if route_fare is not None:
                     for fare in route_fare.section_fares:
                         # SECT markers represent the boundary before the next stop.
+                        # Check both the SECT sequence itself and the next stop sequence
                         if fare.on_seq == seq.sequence or (next_stop_seq and fare.on_seq == next_stop_seq):
                             fare_amount = f"${fare.price}"
                             break
@@ -177,11 +153,8 @@ class RouteDataService:
             )
         ]
         
-        # Sort by sequence number (numeric)
-        matched.sort(key=lambda s: s.sequence)
-        
-        # Classify and validate each record
-        classified_sequences: list[SequenceRecord] = []
+        # Classify and validate each record (preserve source order)
+        source_order_sequences: list[SequenceRecord] = []
         served_stops: list[StopRecord] = []
         unknown_stops: list[str] = []
         
@@ -211,17 +184,42 @@ class RouteDataService:
                 start=seq.start,
                 record_kind=kind,
             )
-            classified_sequences.append(classified_seq)
+            source_order_sequences.append(classified_seq)
         
-        # Build section boundaries
+        # Sort by sequence number (numeric) for display order
+        classified_sequences = sorted(source_order_sequences, key=lambda s: s.sequence)
+
+        termini: list[TerminusRecord] = []
+        terminal = next(
+            (seq for seq in reversed(classified_sequences) if seq.record_kind == "stop"),
+            None,
+        )
+        if terminal is not None:
+            terminal_stop = self._stop_lookup.get(terminal.stop_id)
+            welcome = next(
+                (seq for seq in classified_sequences if seq.sequence == 0),
+                None,
+            )
+            welcome_stop = self._stop_lookup.get(welcome.stop_id) if welcome else None
+            termini.append(
+                TerminusRecord(
+                    code=f"{selection.route}-{selection.bound}",
+                    route=selection.route,
+                    destination=selection.bound,
+                    welcome_display=welcome_stop.name_en if welcome_stop else "",
+                    thank_you_display=terminal_stop.name_en if terminal_stop else "",
+                )
+            )
+        
+        # Build section boundaries using source order for correct association
         section_boundaries = _build_section_boundaries(
-            classified_sequences, selection, fare_dataset
+            classified_sequences, source_order_sequences, selection, fare_dataset
         )
         
         return RouteView(
             selection=selection,
             stops=tuple(served_stops),
             sequences=tuple(classified_sequences),
-            termini=(),  # Termini not handled in this task
+            termini=tuple(termini),
             section_boundaries=section_boundaries,
         )

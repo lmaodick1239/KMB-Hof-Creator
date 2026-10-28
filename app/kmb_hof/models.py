@@ -91,6 +91,23 @@ class FareDataset:
 
 
 @dataclass(frozen=True)
+class RouteFareListEntry:
+    route: str
+    bound: str
+    origin: str
+    destination: str
+    operator: str
+    stop_ids: tuple[str, ...]
+    fares: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RouteFareList:
+    entries: tuple[RouteFareListEntry, ...]
+    source_url: str
+
+
+@dataclass(frozen=True)
 class RouteSelection:
     route: str
     bound: str

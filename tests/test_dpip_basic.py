@@ -186,6 +186,49 @@ def test_5stop_fixture_canvas_uses_base_template_only(monkeypatch, tmp_path):
     assert Image.open(result.output_path).size == (1094, 934)
 
 
+def test_3stop_normalizes_english_and_chinese_separators(monkeypatch, tmp_path):
+    from app.kmb_hof.textures.common import FontAssets, TemplateAssets
+    from app.kmb_hof.textures import dpip_basic
+
+    drawn = []
+    class Font:
+        size = 100
+
+    class Draw:
+        def __init__(self, image):
+            pass
+        def text(self, position, text, **kwargs):
+            drawn.append(text)
+
+    monkeypatch.setattr(dpip_basic.ImageFont, "truetype", lambda *args, **kwargs: Font())
+    monkeypatch.setattr(dpip_basic, "_textsize", lambda text, font: (1, 1))
+    monkeypatch.setattr(dpip_basic.ImageDraw, "Draw", Draw)
+    base = tmp_path / "asset.png"
+    result = dpip_basic.generate_dpip_3stop_item(
+        "中@環|碼頭", "Central@Ferry|Pier", "Central Ferry Pier",
+        output_dir=tmp_path, fonts=FontAssets(base, base),
+        templates=TemplateAssets(base, base, base, base, base),
+    )
+    assert result.status == "complete"
+    assert drawn == ["中環碼頭", "Central Ferry Pier"]
+
+
+def test_5stop_normalizes_english_pipe_separator(monkeypatch):
+    from app.kmb_hof.textures.dpip_basic import _process_5stop_english
+
+    class Font:
+        size = 1
+
+    monkeypatch.setattr("app.kmb_hof.textures.dpip_basic._textsize", lambda text, font: (1, 1))
+    assert _process_5stop_english("Central|Ferry", Font()) == "Central Ferry"
+
+
+def test_english_normalizer_collapses_whitespace_around_markers():
+    from app.kmb_hof.textures.common import normalize_dpip_english
+
+    assert normalize_dpip_english("  Central @  Ferry|Pier  ") == "Central Ferry Pier"
+
+
 def test_font_assets_fail_without_licensed_fonts():
     """Test font asset check fails without licensed fonts."""
     # Stub fonts in fixtures are not valid TTF files

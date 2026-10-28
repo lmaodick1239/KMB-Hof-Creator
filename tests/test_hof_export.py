@@ -105,7 +105,7 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
     )
     
     # Stop "Wan Chai @ Test" should preserve @ in EngDisplay
-    wan_chai_stop = [s for s in result.hof.stopreporter if s.name == "Wan Chai @ Test"][0]
+    wan_chai_stop = [s for s in result.hof.stopreporter if s.name == "Wan Chai Test"][0]
     assert "@" in wan_chai_stop.EngDisplay
     assert wan_chai_stop.EngDisplay == "Wan Chai @ Test"
 

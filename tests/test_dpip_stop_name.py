@@ -14,7 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from app.kmb_hof.export_plan import get_dpip_stop_name, runtime_asset_path
+from app.kmb_hof.export_plan import (
+    get_dpip_stop_name,
+    get_route_dpip_name,
+    get_welcome_stop,
+    runtime_asset_path,
+)
 from app.kmb_hof.models import (
     RouteSelection,
     RouteView,
@@ -456,3 +461,51 @@ def test_dpip_stop_name_documentation_matches_gpshoilun():
     """
     # This is a documentation test - it always passes but records the requirement
     assert True
+
+
+def test_welcome_stop_uses_seq_zero_announcement_base_stop():
+    route_view = RouteView(
+        selection=RouteSelection("275R", "富蝶總站", "正常"),
+        stops=(StopRecord("BR03E12000", "大埔中心", "Tai Po Centre"),),
+        sequences=(
+            SequenceRecord("275R", "富蝶總站", "正常", 0, "BR03E12000275RW", record_kind="stop"),
+        ),
+    )
+
+    assert get_welcome_stop(route_view) == ("大埔中心", "Tai Po Centre")
+
+
+def test_welcome_stop_supports_live_route_suffix_ids():
+    """Live workbook announcement IDs append a three-digit route code."""
+    route_view = RouteView(
+        selection=RouteSelection("101", "堅尼地城", "正常"),
+        stops=(StopRecord("KW16T11000", "觀塘總站", "KWUN TONG TERMINUS"),),
+        sequences=(
+            SequenceRecord("101", "堅尼地城", "正常", 0, "KW16T11000101W", record_kind="stop"),
+        ),
+    )
+
+    assert get_welcome_stop(route_view) == ("觀塘總站", "KWUN TONG TERMINUS")
+
+
+def test_route_dpip_name_uses_terminal_base_stop_and_route():
+    route_view = RouteView(
+        selection=RouteSelection("307P", "富蝶總站", "正常"),
+        stops=(StopRecord("FU07T10000", "富蝶總站", "FU TIP B/T"),),
+        sequences=(
+            SequenceRecord("307P", "富蝶總站", "正常", 0, "CA01T11501307PW", record_kind="stop"),
+            SequenceRecord("307P", "富蝶總站", "正常", 1, "CA01T11501", record_kind="stop"),
+            SequenceRecord("307P", "富蝶總站", "正常", 2, "FU07T10000307PG", record_kind="stop"),
+        ),
+    )
+
+    assert get_route_dpip_name(route_view) == "~307P_FUT"
+
+
+def test_route_dpip_name_uses_three_word_initials():
+    route_view = RouteView(
+        selection=RouteSelection("X1", "A", "normal"),
+        stops=(StopRecord("S123456789", name_en="Central Ferry Pier"),),
+        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G"),),
+    )
+    assert get_route_dpip_name(route_view) == "~X1_CFP"

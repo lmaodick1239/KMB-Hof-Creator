@@ -4,6 +4,7 @@ Loads existing .ui forms and wires them to the generation workflow with
 background workers, progress tracking, and unresolved field review.
 """
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..kmb_hof.fare_data import FareDataset
-from ..kmb_hof.models import Dataset, GenerationOptions, RouteSelection, RouteView
+from ..kmb_hof.generation import run_generation
+from ..kmb_hof.models import Dataset, GenerationOptions, RouteFareList, RouteSelection, RouteView
 from ..kmb_hof.route_data import RouteDataService
 from .add_dialogs import AddBusStopDialog, AddDDUDialog, AddRouteEntryDialog, AddTerminiDialog
 from .review_dialog import UnresolvedReviewDialog
@@ -52,6 +54,7 @@ class MainWindow(QMainWindow):
         self.dataset: Dataset | None = None
         self.workbook_metadata: dict[str, str] | None = None
         self.fare_dataset: FareDataset | None = None
+        self.route_fare_list: RouteFareList | None = None
         self.current_route_view: RouteView | None = None
         self.selected_route_views: list[RouteView] = []  # Multiple route selections
         self.route_data_service: RouteDataService | None = None
@@ -320,6 +323,7 @@ class MainWindow(QMainWindow):
     def _on_fare_fetched(self, result: FetchFareResult):
         """Handle fare fetch completion."""
         self.fare_dataset = result.fare_dataset
+        self.route_fare_list = result.route_fare_list
         self.fare_cache_status = result.fare_dataset.cache_status
         
         self.statusBar().showMessage(
@@ -487,7 +491,10 @@ class MainWindow(QMainWindow):
         bound = selected_bound if selected_bound in bounds else bounds[0]
         route_type = selected_type if selected_type in route_types else route_types[0]
         if (bound, route_type) not in variants:
-            bound, route_type = sorted(variants)[0]
+            bound, route_type = min(
+                variants,
+                key=lambda variant: (variant[1] != "正常", variant[0], variant[1]),
+            )
             if self.comboBox_bound:
                 self.comboBox_bound.setCurrentText(bound)
             if self.comboBox_route_type:
@@ -500,7 +507,7 @@ class MainWindow(QMainWindow):
             # Update read-only preview
             if self.textEdit_route_preview:
                 preview_text = f"Route: {self.current_route_view.selection.route}\n"
-                preview_text += f"Bound: {self.current_route_view.selection.bound} ({'Outbound' if bound == 'O' else 'Inbound'})\n"
+                preview_text += f"Bound: {self.current_route_view.selection.bound}\n"
                 preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
                 
                 if len(variants) > 1:
@@ -575,7 +582,7 @@ class MainWindow(QMainWindow):
             # Update preview
             if self.textEdit_route_preview:
                 preview_text = f"Route: {self.current_route_view.selection.route}\n"
-                preview_text += f"Bound: {self.current_route_view.selection.bound} ({'Outbound' if bound == 'O' else 'Inbound'})\n"
+                preview_text += f"Bound: {self.current_route_view.selection.bound}\n"
                 preview_text += f"Type: {self.current_route_view.selection.route_type}\n"
                 
                 if len(variants) > 1:
@@ -831,7 +838,8 @@ class MainWindow(QMainWindow):
                 tuple(routes_to_generate),
                 self.fare_dataset,
                 options,
-                workbook_metadata
+                workbook_metadata,
+                route_fare_list=self.route_fare_list,
             )
         else:
             from .workers import GenerationWorker
@@ -840,7 +848,8 @@ class MainWindow(QMainWindow):
                 self.fare_dataset,
                 options,
                 workbook_metadata,
-                build_hof=True
+                build_hof=True,
+                route_fare_list=self.route_fare_list,
             )
         
         worker.signals.progress.connect(self._on_generation_progress)
@@ -894,7 +903,34 @@ class MainWindow(QMainWindow):
             
             reviewed_values = dialog.get_reviewed_values()
             if self.textEdit_status:
-                self.textEdit_status.append(f"Resolved {len(reviewed_values)} HOF fields (not saved).")
+                self.textEdit_status.append(f"Resolved {len(reviewed_values)} HOF fields.")
+
+            if reviewed_values and (result.route_view or result.route_views) and result.options:
+                reviewed_options = replace(
+                    result.options,
+                    reviewed_hof_values={
+                        **dict(result.options.reviewed_hof_values),
+                        **reviewed_values,
+                    },
+                )
+                if result.route_views:
+                    from ..kmb_hof.generation import run_generation_multi
+
+                    report = run_generation_multi(
+                        result.route_views,
+                        result.fare_dataset,
+                        reviewed_options,
+                        result.workbook_metadata or {},
+                        route_fare_list=result.route_fare_list,
+                    )
+                else:
+                    report = run_generation(
+                        result.route_view,
+                        result.fare_dataset,
+                        reviewed_options,
+                        result.workbook_metadata or {},
+                        route_fare_list=result.route_fare_list,
+                    )
         
         # Show completion summary
         complete_count = sum(1 for item in report.items if item.status == "complete")

@@ -1,0 +1,2 @@
+[2026-10-28 02:59:05] Loading /tmp/test_roundtrip.hof
+[2026-10-28 02:59:05] Error loading from /tmp/test_roundtrip.hof: AttributeError: 'bool' object has no attribute 'split'

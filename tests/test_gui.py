@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
+from urllib.error import URLError
 
 import pytest
 from PySide6.QtCore import QCoreApplication, Qt
@@ -19,12 +20,14 @@ if not QCoreApplication.instance():
 
 from app.gui.add_dialogs import AddBusStopDialog, AddDDUDialog, AddRouteEntryDialog, AddTerminiDialog
 from app.gui.review_dialog import UnresolvedReviewDialog
-from app.gui.workers import FetchFareWorker, FetchWorkbookWorker, GenerationWorker
+from app.gui.workers import FetchFareWorker, FetchWorkbookWorker, GenerationMultiWorker, GenerationWorker
+from app.kmb_hof.fare_data import FareDataError
 from app.kmb_hof.hof_builder import UnresolvedField
 from app.kmb_hof.models import (
     Dataset,
     FareDataset,
     GenerationOptions,
+    RouteFareList,
     RouteSelection,
     RouteView,
     SequenceRecord,
@@ -138,6 +141,29 @@ def test_route_variant_selectors_include_all_directions_and_types(qapp):
 
     assert [window.comboBox_bound.itemText(i) for i in range(window.comboBox_bound.count())] == ["I", "O"]
     assert [window.comboBox_route_type.itemText(i) for i in range(window.comboBox_route_type.count())] == ["bus", "express"]
+    window.close()
+
+
+def test_route_variant_defaults_to_normal_service(qapp):
+    """Selecting a route prefers the normal service over short-turn variants."""
+    from app.gui.main_window import MainWindow
+    from app.kmb_hof.route_data import RouteDataService
+
+    window = MainWindow()
+    window.dataset = Dataset(
+        routes=("101",),
+        sequences=(
+            SequenceRecord("101", "Short turn", "中環", 1, "S1"),
+            SequenceRecord("101", "Full route", "正常", 1, "S1"),
+        ),
+    )
+    window.route_data_service = RouteDataService(window.dataset)
+    window._load_generation_panel()
+
+    item = window.listWidget_routes.item(0)
+    window.listWidget_routes.setCurrentItem(item)
+
+    assert window.comboBox_route_type.currentText() == "正常"
     window.close()
 
 
@@ -402,12 +428,15 @@ def test_fetch_workbook_worker(mock_fetch, qapp):
     assert result.cache_status == "fresh"
 
 
+@patch('app.gui.workers.fetch_route_fare_list')
 @patch('app.gui.workers.fetch_json_bus')
-def test_fetch_fare_worker(mock_fetch, qapp):
+def test_fetch_fare_worker(mock_fetch, mock_route_fares, qapp):
     """Test FetchFareWorker executes and emits signals."""
     # Mock return value
     mock_fare_dataset = FareDataset(routes=())
+    route_fare_list = RouteFareList(entries=(), source_url="test")
     mock_fetch.return_value = mock_fare_dataset
+    mock_route_fares.return_value = route_fare_list
     
     worker = FetchFareWorker()
     
@@ -425,6 +454,49 @@ def test_fetch_fare_worker(mock_fetch, qapp):
     finished_spy.assert_called_once()
     result = finished_spy.call_args[0][0]
     assert result.fare_dataset == mock_fare_dataset
+    assert result.route_fare_list is route_fare_list
+
+
+@patch('app.gui.workers.fetch_route_fare_list', side_effect=FareDataError("supplement unavailable"))
+@patch('app.gui.workers.fetch_json_bus')
+def test_fetch_fare_worker_keeps_json_bus_when_supplement_fails(mock_fetch, mock_route_fares, qapp):
+    fare_dataset = FareDataset(routes=())
+    mock_fetch.return_value = fare_dataset
+    worker = FetchFareWorker()
+    finished = Mock()
+    errors = Mock()
+    worker.signals.finished.connect(finished)
+    worker.signals.error.connect(errors)
+
+    worker.run()
+
+    mock_fetch.assert_called_once()
+    mock_route_fares.assert_called_once()
+    errors.assert_not_called()
+    finished.assert_called_once()
+    result = finished.call_args[0][0]
+    assert result.fare_dataset is fare_dataset
+    assert result.route_fare_list is None
+
+
+@patch('app.gui.workers.fetch_route_fare_list', side_effect=URLError("temporary network failure"))
+@patch('app.gui.workers.fetch_json_bus')
+def test_fetch_fare_worker_keeps_json_bus_on_supplement_transport_error(mock_fetch, mock_route_fares, qapp):
+    fare_dataset = FareDataset(routes=())
+    mock_fetch.return_value = fare_dataset
+    worker = FetchFareWorker()
+    finished = Mock()
+    errors = Mock()
+    worker.signals.finished.connect(finished)
+    worker.signals.error.connect(errors)
+
+    worker.run()
+
+    errors.assert_not_called()
+    finished.assert_called_once()
+    result = finished.call_args[0][0]
+    assert result.fare_dataset is fare_dataset
+    assert result.route_fare_list is None
 
 
 def test_worker_cancellation(qapp):
@@ -449,6 +521,7 @@ def test_generation_worker_passes_hof_arguments_by_name(qapp, tmp_path):
     """HOF generation receives the correct builder arguments."""
     from unittest.mock import patch
     from app.gui.workers import GenerationWorker, GenerationWorkerResult
+    from app.kmb_hof.models import RouteFareList
 
     route_view = RouteView(selection=RouteSelection("101", "I", "express"))
     options = GenerationOptions(
@@ -459,11 +532,12 @@ def test_generation_worker_passes_hof_arguments_by_name(qapp, tmp_path):
         project_root=tmp_path,
     )
     hof_result = object()
+    route_fare_list = RouteFareList(entries=(), source_url="test")
     report = Mock(items=())
 
     with patch("app.gui.workers.build_hof_from_route", return_value=hof_result) as build, \
          patch("app.gui.workers.run_generation", return_value=report):
-        worker = GenerationWorker(route_view, None, options, {}, build_hof=True)
+        worker = GenerationWorker(route_view, None, options, {}, build_hof=True, route_fare_list=route_fare_list)
         finished = []
         worker.signals.finished.connect(finished.append)
         worker.run()
@@ -473,9 +547,68 @@ def test_generation_worker_passes_hof_arguments_by_name(qapp, tmp_path):
         fare_dataset=None,
         display_system="Gorba",
         audio_root=tmp_path,
+        route_fare_list=route_fare_list,
     )
     assert isinstance(finished[0], GenerationWorkerResult)
     assert finished[0].unresolved_hof is hof_result
+
+
+def test_generation_multi_worker_passes_route_fare_list(qapp, tmp_path):
+    from app.kmb_hof.models import RouteFareList
+
+    route_view = RouteView(selection=RouteSelection("101", "O", "bus"))
+    options = GenerationOptions(
+        display_system="Hanover", families=frozenset(), audio_root=tmp_path,
+        asset_root=tmp_path, project_root=tmp_path,
+    )
+    route_fare_list = RouteFareList(entries=(), source_url="test")
+    with patch("app.gui.workers.run_generation_multi", return_value=Mock(items=())) as run_multi:
+        worker = GenerationMultiWorker(
+            (route_view,), None, options, {}, route_fare_list=route_fare_list,
+        )
+        worker.run()
+
+    assert run_multi.call_args.kwargs["route_fare_list"] is route_fare_list
+
+
+def test_generation_multi_worker_retains_routes_for_review_rerun(qapp, tmp_path):
+    route_views = (
+        RouteView(selection=RouteSelection("101", "O", "bus")),
+        RouteView(selection=RouteSelection("102", "I", "express")),
+    )
+    options = GenerationOptions(
+        display_system="Hanover", families=frozenset(), audio_root=tmp_path,
+        asset_root=tmp_path, project_root=tmp_path,
+    )
+    with patch("app.gui.workers.run_generation_multi", return_value=Mock(items=())):
+        worker = GenerationMultiWorker(
+            route_views, None, options, {"source_id": "test"},
+        )
+        finished = []
+        worker.signals.finished.connect(finished.append)
+        worker.run()
+
+    assert finished[0].route_views == route_views
+    assert finished[0].options is options
+    assert finished[0].workbook_metadata == {"source_id": "test"}
+
+
+def test_generation_worker_result_retains_route_fare_list(qapp, tmp_path):
+    from app.kmb_hof.models import RouteFareList
+
+    route_view = RouteView(selection=RouteSelection("101", "O", "bus"))
+    options = GenerationOptions(
+        display_system="Hanover", families=frozenset(), audio_root=tmp_path,
+        asset_root=tmp_path, project_root=tmp_path,
+    )
+    route_fare_list = RouteFareList(entries=(), source_url="test")
+    with patch("app.gui.workers.run_generation", return_value=Mock(items=())):
+        worker = GenerationWorker(route_view, None, options, {}, route_fare_list=route_fare_list)
+        finished = []
+        worker.signals.finished.connect(finished.append)
+        worker.run()
+
+    assert finished[0].route_fare_list is route_fare_list
 
 
 @patch('app.gui.workers.run_generation')

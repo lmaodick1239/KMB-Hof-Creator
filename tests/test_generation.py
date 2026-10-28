@@ -3,6 +3,7 @@
 import json
 import shutil
 import tempfile
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from app.kmb_hof.models import (
     FareRecord,
     GenerationOptions,
     RouteFareRecord,
+    RouteFareList,
     RouteSelection,
     RouteView,
     SequenceRecord,
@@ -208,11 +210,76 @@ def test_run_generation_success_audio_only(
     assert manifest["enabled_families"] == ["audio"]
     assert len(manifest["output_items"]) == 2
     
-    # Check audio files published
-    audio_dir = temp_project_dir / "audio"
-    assert audio_dir.exists()
-    assert (audio_dir / "Central Ferry Pier.wav").exists()
-    assert (audio_dir / "Admiralty Station.wav").exists()
+    # Check audio files published to OMSI runtime path structure
+    sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert sound_dir.exists()
+    assert (sound_dir / "Central Ferry Pier.wav").exists()
+    assert (sound_dir / "Admiralty Station.wav").exists()
+
+
+def test_run_generation_passes_route_fare_list_to_hof_builder(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view,
+    sample_fare_dataset, workbook_metadata, monkeypatch,
+):
+    from app.kmb_hof import generation
+
+    route_fare_list = RouteFareList(entries=(), source_url="test")
+    received = []
+
+    class Hof:
+        def export_hof(self, path): pass
+        def export_hof_v2(self, path): pass
+        def save_to_db(self, path): pass
+
+    hof_result = SimpleNamespace(hof=Hof(), unresolved=(), warnings=())
+
+    monkeypatch.setattr(generation, "build_hof_from_route", lambda **kwargs: (
+        received.append(kwargs.get("route_fare_list")) or hof_result
+    ))
+    options = GenerationOptions(
+        display_system="Hanover", families=frozenset({"hof"}),
+        audio_root=temp_audio_dir, asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+    )
+
+    generation.run_generation(
+        sample_route_view, sample_fare_dataset, options, workbook_metadata,
+        route_fare_list=route_fare_list,
+    )
+
+    assert received == [route_fare_list]
+
+
+def test_run_generation_multi_passes_route_fare_list_to_hof_builder(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view,
+    sample_fare_dataset, workbook_metadata, monkeypatch,
+):
+    from app.kmb_hof import generation
+
+    route_fare_list = RouteFareList(entries=(), source_url="test")
+    received = []
+
+    class Hof:
+        def export_hof(self, path): pass
+        def export_hof_v2(self, path): pass
+        def save_to_db(self, path): pass
+
+    hof_result = SimpleNamespace(hof=Hof(), unresolved=(), warnings=())
+    monkeypatch.setattr(generation, "build_hof_from_route", lambda **kwargs: (
+        received.append(kwargs.get("route_fare_list")) or hof_result
+    ))
+    options = GenerationOptions(
+        display_system="Hanover", families=frozenset({"hof"}),
+        audio_root=temp_audio_dir, asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+    )
+
+    generation.run_generation_multi(
+        (sample_route_view,), sample_fare_dataset, options, workbook_metadata,
+        route_fare_list=route_fare_list,
+    )
+
+    assert received == [route_fare_list]
 
 
 def test_run_generation_dpip_8word_passes_stop_name(
@@ -367,10 +434,10 @@ def test_run_generation_partial_item_publishing(
     # Check items are marked partial
     assert all(item.status == "partial" for item in report.items if item.family == "audio")
     
-    # Check audio files still published
-    audio_dir = temp_project_dir / "audio"
-    assert (audio_dir / "Central Ferry Pier.wav").exists()
-    assert (audio_dir / "Admiralty Station.wav").exists()
+    # Check audio files still published to OMSI runtime path
+    sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert (sound_dir / "Central Ferry Pier.wav").exists()
+    assert (sound_dir / "Admiralty Station.wav").exists()
     
     # Check manifest records partial status
     with open(report.manifest_path, encoding="utf-8") as f:
@@ -531,7 +598,7 @@ def test_run_generation_missing_assets_fails_texture_families(
     
     options = GenerationOptions(
         display_system="Hanover",
-        families=frozenset({"audio", "led8", "dpip_8word"}),
+        families=frozenset({"audio", "led8", "dpip_8word", "hof"}),
         audio_root=temp_audio_dir,
         asset_root=empty_asset_dir,
         project_root=temp_project_dir,
@@ -554,6 +621,11 @@ def test_run_generation_missing_assets_fails_texture_families(
     texture_items = [item for item in report.items if item.family in ("led8", "dpip_8word")]
     assert all(item.status == "failed" for item in texture_items)
     assert all("Asset validation failed" in str(item.warnings) for item in texture_items)
+
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert len(hof_items) == 1
+    assert hof_items[0].status in ("complete", "partial")
+    assert all(path.exists() for path in hof_items[0].output_paths)
 
 
 def test_run_generation_empty_route_view(
@@ -1259,11 +1331,11 @@ def test_run_generation_multi_texture_families_separate(
     long_color_items = [item for item in report.items if item.family == "dpip_long_color"]
     assert len(long_color_items) == 2  # One per route
     
-    # Check outputs published
-    audio_dir = temp_project_dir / "audio"
-    assert audio_dir.exists()
-    assert (audio_dir / "Central Ferry Pier.wav").exists()
-    assert (audio_dir / "Admiralty Station.wav").exists()
+    # Check outputs published to OMSI runtime path
+    sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert sound_dir.exists()
+    assert (sound_dir / "Central Ferry Pier.wav").exists()
+    assert (sound_dir / "Admiralty Station.wav").exists()
 
 
 def test_run_generation_multi_manifest_route_level_fares(
@@ -1439,9 +1511,9 @@ def test_run_generation_multi_staging_cleanup(
     staging_dirs = list(temp_project_dir.glob(".staging_*"))
     assert len(staging_dirs) == 0
     
-    # Check outputs were published
-    audio_dir = temp_project_dir / "audio"
-    assert audio_dir.exists()
+    # Check outputs were published to OMSI runtime path
+    sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert sound_dir.exists()
 
 
 def test_run_generation_multi_output_paths_point_to_published(

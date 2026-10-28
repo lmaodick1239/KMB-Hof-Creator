@@ -8,10 +8,11 @@ from typing import Any
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
-from .models import FareDataset, FareRecord, RouteFareRecord
+from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord
 
 
 DEFAULT_JSON_BUS_URL = "https://static.data.gov.hk/td/routes-fares-geojson/JSON_BUS.json"
+DEFAULT_ROUTE_FARE_LIST_URL = "https://github.com/hkbus/hk-bus-crawling/raw/refs/heads/gh-pages/routeFareList.json"
 FETCH_TIMEOUT_SECONDS = 30
 
 
@@ -27,6 +28,79 @@ class CacheEntry:
 class FareDataError(Exception):
     """Raised when fare data cannot be fetched or validated."""
     pass
+
+
+def fetch_route_fare_list(
+    url: str = DEFAULT_ROUTE_FARE_LIST_URL,
+    timeout: int = FETCH_TIMEOUT_SECONDS,
+) -> RouteFareList:
+    """Fetch and normalize the supplemental routeFareList feed."""
+    try:
+        return _normalize_route_fare_list(json.loads(_fetch_url(url, timeout)), url)
+    except (URLError, HTTPError, json.JSONDecodeError, UnicodeDecodeError, FareDataError) as error:
+        raise FareDataError(f"Unable to fetch route fare list: {error}") from error
+
+
+def _normalize_route_fare_list(data: Any, source_url: str) -> RouteFareList:
+    if not isinstance(data, dict):
+        raise FareDataError("Top-level routeFareList JSON must be an object")
+    route_list = data.get("routeList")
+    if not isinstance(route_list, dict):
+        raise FareDataError("'routeList' must be an object")
+
+    entries = []
+    for label, entry in route_list.items():
+        if not isinstance(entry, dict):
+            raise FareDataError(f"Route entry {label!r} must be an object")
+        companies = entry.get("co")
+        if isinstance(companies, list) and "kmb" not in companies:
+            continue
+        try:
+            route = entry["route"]
+            bounds = entry["bound"]
+            origins = entry["orig"]
+            destinations = entry["dest"]
+            stops = entry["stops"]
+            fares = entry["fares"]
+            if not isinstance(route, (str, int)) or not isinstance(bounds, dict):
+                raise TypeError("invalid route or bound")
+            if not all(isinstance(value, dict) for value in (origins, destinations, stops)):
+                raise TypeError("orig, dest, and stops must be objects")
+            operator = "kmb"
+            bound = bounds[operator]
+            stop_ids = stops[operator]
+            origin = origins["en"]
+            destination = destinations["en"]
+            if not isinstance(bound, str) or not isinstance(origin, str) or not isinstance(destination, str):
+                raise TypeError("bound and English termini must be strings")
+            if not isinstance(stop_ids, list) or not stop_ids or not all(isinstance(stop, (str, int)) for stop in stop_ids):
+                raise TypeError("operator stops must be a non-empty list")
+            if not isinstance(fares, list) or not all(isinstance(fare, (str, int, float)) and not isinstance(fare, bool) for fare in fares):
+                raise TypeError("fares must be a list of strings or numbers")
+            entries.append(RouteFareListEntry(
+                route=str(route), bound=bound, origin=origin, destination=destination,
+                operator=operator, stop_ids=tuple(map(str, stop_ids)),
+                fares=tuple(map(str, fares)),
+            ))
+        except (KeyError, TypeError) as error:
+            raise FareDataError(f"Malformed route entry {label!r}: {error}") from error
+    return RouteFareList(tuple(entries), source_url)
+
+
+def find_route_fare_list_entry(
+    dataset: RouteFareList,
+    route: str,
+    bound: str,
+    origin: str = "",
+    destination: str = "",
+    operator: str = "kmb",
+) -> RouteFareListEntry | None:
+    matches = [entry for entry in dataset.entries if (
+        entry.route == route and entry.bound == bound and entry.operator == operator
+        and (not origin or entry.origin == origin)
+        and (not destination or entry.destination == destination)
+    )]
+    return matches[0] if len(matches) == 1 else None
 
 
 def fetch_json_bus(
@@ -351,25 +425,27 @@ def _normalize_geojson_features(data: dict[str, Any]) -> tuple[RouteFareRecord, 
         
         # Extract and normalize required fields
         try:
-            route_id = str(props.get("ROUTE_ID", ""))
-            if isinstance(props.get("ROUTE_ID"), float):
-                route_id_val = props["ROUTE_ID"]
+            route_id_value = props.get("ROUTE_ID", props.get("routeNameE", props.get("routeId", "")))
+            route_id = str(route_id_value)
+            if isinstance(route_id_value, float):
+                route_id_val = route_id_value
                 if route_id_val == int(route_id_val):
                     route_id = str(int(route_id_val))
             
-            route_seq = int(props.get("ROUTE_SEQ", 0))
+            route_seq = int(props.get("ROUTE_SEQ", props.get("routeSeq", 0)))
             
-            full_fare = str(props.get("FULL_FARE", ""))
-            if isinstance(props.get("FULL_FARE"), (int, float)):
-                full_fare = str(props["FULL_FARE"])
+            full_fare_value = props.get("FULL_FARE", props.get("fullFare", ""))
+            full_fare = str(full_fare_value)
+            if isinstance(full_fare_value, (int, float)):
+                full_fare = str(full_fare_value)
             
             record = RouteFareRecord(
                 route_id=route_id,
-                company_code=str(props.get("COMPANY_CODE", "")),
-                route_name_en=str(props.get("ROUTE_NAMEE", "")),
+                company_code=str(props.get("COMPANY_CODE", props.get("companyCode", ""))),
+                route_name_en=str(props.get("ROUTE_NAMEE", props.get("routeNameE", ""))),
                 full_fare=full_fare,
                 route_seq=route_seq,
-                last_update_date=str(props.get("LAST_UPDATE_DATE", "")),
+                last_update_date=str(props.get("LAST_UPDATE_DATE", props.get("lastUpdateDate", ""))),
                 section_fares=()  # Unresolved until explicitly matched
             )
             results.append(record)

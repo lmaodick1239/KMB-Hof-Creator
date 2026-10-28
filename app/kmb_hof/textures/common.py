@@ -186,6 +186,39 @@ def normalize_output_name(text: str) -> str:
     return normalized
 
 
+def safe_normalize_output_name(text: str, fallback_id: str) -> str:
+    """Safely normalize text with fallback to stop_id for non-ASCII-only or invalid text.
+    
+    Handles cases where normalize_output_name() would fail or return empty:
+    - Non-ASCII-only text (e.g., Chinese-only stop names)
+    - Text that becomes empty after stripping non-alphanumeric characters
+    - Unsafe or reserved names
+    
+    Args:
+        text: English stop/route name to normalize
+        fallback_id: Fallback identifier (typically stop_id) to use if normalization fails
+        
+    Returns:
+        Normalized filename stem or fallback_id if normalization fails
+    """
+    try:
+        result = normalize_output_name(text)
+        return result
+    except InvalidNameError:
+        # Normalization failed - use fallback
+        return fallback_id
+
+
+def normalize_dpip_chinese(text: str) -> str:
+    """Remove DPIP segment separators from Chinese display text."""
+    return re.sub(r"[@|]", "", text)
+
+
+def normalize_dpip_english(text: str) -> str:
+    """Convert DPIP segment separators to single spaces in English text."""
+    return re.sub(r"\s+", " ", re.sub(r"[@|]", " ", text)).strip()
+
+
 def build_generator_input(
     stop_id: str,
     name_tc: str,

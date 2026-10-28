@@ -1,0 +1,32 @@
+[2026-10-28 03:24:06] Loading /tmp/tmpe7um61ox/ddu_price_test.hof
+[2026-10-28 03:24:06] Error loading from /tmp/tmpe7um61ox/ddu_price_test.hof: AttributeError: 'bool' object has no attribute 'split'
+[2026-10-28 03:25:17] Loading /tmp/tmpl9r0c2oa/ddu_price_test.hof
+[2026-10-28 03:25:17] Loaded from /tmp/tmpl9r0c2oa/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:32:15] Loading /tmp/tmp1wm8qiay/ddu_price_test.hof
+[2026-10-28 03:32:15] Loaded from /tmp/tmp1wm8qiay/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:33:28] Loading /tmp/tmpwuchx6pc/ddu_price_test.hof
+[2026-10-28 03:33:28] Loaded from /tmp/tmpwuchx6pc/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:08] Loading /tmp/tmp41lle4v4/ddu_price_test.hof
+[2026-10-28 03:34:08] Loaded from /tmp/tmp41lle4v4/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:34] Loading /tmp/tmpmywnyfzc/ddu_price_test.hof
+[2026-10-28 03:34:34] Loaded from /tmp/tmpmywnyfzc/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:45:53] Loading /tmp/tmprfn1qmcp/ddu_price_test.hof
+[2026-10-28 03:45:53] Loaded from /tmp/tmprfn1qmcp/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:46:44] Loading /tmp/tmp0q5gqoiu/ddu_price_test.hof
+[2026-10-28 03:46:44] Loaded from /tmp/tmp0q5gqoiu/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:50:31] Loading /tmp/tmpca04yq1e/ddu_price_test.hof
+[2026-10-28 03:50:31] Loaded from /tmp/tmpca04yq1e/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 03:55:21] Loading /tmp/tmp6u91c9if/ddu_price_test.hof
+[2026-10-28 03:55:21] Loaded from /tmp/tmp6u91c9if/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 04:18:17] Loading /tmp/tmpycccix17/ddu_price_test.hof
+[2026-10-28 04:18:17] Loaded from /tmp/tmpycccix17/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 04:19:59] Loading /tmp/tmpwh1qp09m/ddu_price_test.hof
+[2026-10-28 04:19:59] Loaded from /tmp/tmpwh1qp09m/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 04:30:38] Loading /tmp/tmp1jk61fkg/ddu_price_test.hof
+[2026-10-28 04:30:38] Loaded from /tmp/tmp1jk61fkg/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 04:54:07] Loading /tmp/tmpc2cac9o9/ddu_price_test.hof
+[2026-10-28 04:54:07] Loaded from /tmp/tmpc2cac9o9/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 04:55:17] Loading /tmp/tmpyww4efuq/ddu_price_test.hof
+[2026-10-28 04:55:17] Loaded from /tmp/tmpyww4efuq/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 12:49:10] Loading /tmp/tmp8y2f9vci/ddu_price_test.hof
+[2026-10-28 12:49:10] Loaded from /tmp/tmp8y2f9vci/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.

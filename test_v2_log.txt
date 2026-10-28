@@ -1,0 +1,49 @@
+[2026-10-28 03:24:06] Loading /tmp/tmp2pi9dbji/test_v2.hof
+[2026-10-28 03:24:06] Loaded from /tmp/tmp2pi9dbji/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:25:17] Loading /tmp/tmpot476jqg/test_v2.hof
+[2026-10-28 03:25:17] Loaded from /tmp/tmpot476jqg/test_v2.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:32:15] Loading /tmp/tmphd_47hm7/test_v2.hof
+[2026-10-28 03:32:15] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:32:15] Loaded from /tmp/tmphd_47hm7/test_v2.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:32:35] Loading /tmp/tmpbseyvb_7/test_v2.hof
+[2026-10-28 03:32:35] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:32:35] Loaded from /tmp/tmpbseyvb_7/test_v2.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:33:28] Loading /tmp/tmpy9qzqp6_/test_v2.hof
+[2026-10-28 03:33:28] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:33:28] Loaded from /tmp/tmpy9qzqp6_/test_v2.hof: 0 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:08] Loading /tmp/tmpmpyyjvhp/test_v2.hof
+[2026-10-28 03:34:08] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:34:08] Loaded from /tmp/tmpmpyyjvhp/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:34:34] Loading /tmp/tmp6jn10mir/test_v2.hof
+[2026-10-28 03:34:34] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:34:34] Loaded from /tmp/tmp6jn10mir/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:45:52] Loading /tmp/tmpt_d3nt_m/test_v2.hof
+[2026-10-28 03:45:52] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:45:52] Loaded from /tmp/tmpt_d3nt_m/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:46:44] Loading /tmp/tmpt8h8a2j0/test_v2.hof
+[2026-10-28 03:46:44] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:46:44] Loaded from /tmp/tmpt8h8a2j0/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:50:31] Loading /tmp/tmpz6s4_xj3/test_v2.hof
+[2026-10-28 03:50:31] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:50:31] Loaded from /tmp/tmpz6s4_xj3/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 03:55:21] Loading /tmp/tmp3ezuwmg8/test_v2.hof
+[2026-10-28 03:55:21] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 03:55:21] Loaded from /tmp/tmp3ezuwmg8/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:18:17] Loading /tmp/tmpsfpn1fng/test_v2.hof
+[2026-10-28 04:18:17] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 04:18:17] Loaded from /tmp/tmpsfpn1fng/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:19:59] Loading /tmp/tmp2dooui8p/test_v2.hof
+[2026-10-28 04:19:59] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 04:19:59] Loaded from /tmp/tmp2dooui8p/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:30:38] Loading /tmp/tmpmzf954fu/test_v2.hof
+[2026-10-28 04:30:38] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 04:30:38] Loaded from /tmp/tmpmzf954fu/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:54:07] Loading /tmp/tmp0fe549q7/test_v2.hof
+[2026-10-28 04:54:07] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 04:54:07] Loaded from /tmp/tmp0fe549q7/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 04:55:17] Loading /tmp/tmpw2u2sfuz/test_v2.hof
+[2026-10-28 04:55:17] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 04:55:17] Loaded from /tmp/tmpw2u2sfuz/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 12:49:10] Loading /tmp/tmp94omkr10/test_v2.hof
+[2026-10-28 12:49:10] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 12:49:10] Loaded from /tmp/tmp94omkr10/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.

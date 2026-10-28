@@ -10,7 +10,13 @@ from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .common import FontAssets, TemplateAssets, TextureError
+from .common import (
+    FontAssets,
+    TemplateAssets,
+    TextureError,
+    normalize_dpip_chinese,
+    normalize_dpip_english,
+)
 
 
 class DPIPGenerationError(TextureError):
@@ -132,7 +138,8 @@ def generate_dpip_8word_item(
         except Exception as exc:
             raise DPIPGenerationError(f"Failed to copy rail template: {exc}") from exc
     
-    # Split Chinese text by @ separator
+    # Split Chinese text by either supported segment separator.
+    chi_text = chi_text.replace("|", "@")
     if chi_text == "":
         segments = [""]
     else:
@@ -242,8 +249,8 @@ def generate_dpip_3stop_item(
             )
     
     # Remove marker separators
-    inputChi = chi_text.replace("@", "")
-    inputEng = eng_text.replace("@", " ")
+    inputChi = normalize_dpip_chinese(chi_text)
+    inputEng = normalize_dpip_english(eng_text)
     
     try:
         # Select font size for Chinese text
@@ -332,7 +339,7 @@ def generate_dpip_5stop_item(
             warnings=("Chinese text empty, cannot generate 5-stop",),
         )
     
-    inputChi = chi_text.replace("@", "")
+    inputChi = normalize_dpip_chinese(chi_text)
     
     try:
         base_5stop = Image.open(templates.dpip_5stop_base).convert("RGB")

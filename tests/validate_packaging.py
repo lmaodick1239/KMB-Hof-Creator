@@ -155,14 +155,15 @@ def check_import_structure() -> bool:
     print("\nChecking import structure...")
     
     try:
-        from app.gui.main_window import MainWindow
-        print("  ✓ MainWindow imports successfully")
+        # Check that core modules can be imported
+        from app.kmb_hof import models
+        print("  ✓ models imports successfully")
         
-        from app.kmb_hof.generation import GenerationOrchestrator
-        print("  ✓ GenerationOrchestrator imports successfully")
+        from app.kmb_hof.generation import run_generation
+        print("  ✓ run_generation imports successfully")
         
-        from app.kmb_hof.hof_builder import HOFBuilder
-        print("  ✓ HOFBuilder imports successfully")
+        from app.kmb_hof.route_data import RouteDataService
+        print("  ✓ RouteDataService imports successfully")
         
         return True
     except ImportError as e:

@@ -14,13 +14,14 @@ from typing import Literal
 
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
-from .export_plan import runtime_asset_path, get_dpip_stop_name
+from .export_plan import get_route_dpip_name, get_dpip_stop_name, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
     GenerationItemResult,
     GenerationOptions,
     GenerationReport,
+    RouteFareList,
     RouteView,
     StopRecord,
 )
@@ -31,6 +32,7 @@ from .textures.common import (
     check_font_assets,
     check_template_assets,
     normalize_output_name,
+    safe_normalize_output_name,
 )
 from .textures.dpip_basic import (
     DPIPItemResult,
@@ -109,27 +111,19 @@ def _run_audio_family(
     results = []
     
     for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
-            results.append(
-                GenerationItemResult(
-                    family="audio",
-                    item_key=stop.stop_id,
-                    status="failed",
-                    output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
-                )
-            )
-            continue
+        # Use safe normalization with stop_id fallback
+        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
         
         try:
+            # Route through runtime_asset_path for correct OMSI structure
+            target_path = runtime_asset_path("Sound", output_stem, staging_dir)
+            
             audio_result = assemble_audio(
                 cantonese_file=stop.audio_tc,
                 english_file=stop.audio_en,
                 mandarin_file=stop.audio_pth,
                 audio_root=audio_root,
-                output_dir=staging_dir / "audio",
+                output_dir=target_path.parent,
                 english_stem=output_stem,
             )
             
@@ -176,26 +170,18 @@ def _run_led8_family(
     results = []
     
     for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
-            results.append(
-                GenerationItemResult(
-                    family="led8",
-                    item_key=stop.stop_id,
-                    status="failed",
-                    output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
-                )
-            )
-            continue
+        # Use safe normalization with stop_id fallback
+        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
         
         try:
+            # Route through runtime_asset_path for correct OMSI structure
+            target_path = runtime_asset_path("mon", output_stem, staging_dir)
+            
             led_results = generate_led8_item(
                 stop_name=stop.name_tc,
                 chi_text=stop.name_tc,
                 output_stem=output_stem,
-                output_dir=staging_dir / "led8",
+                output_dir=target_path.parent,
                 fonts=fonts,
                 templates=templates,
             )
@@ -247,26 +233,18 @@ def _run_led6_family(
     results = []
     
     for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
-            results.append(
-                GenerationItemResult(
-                    family="led6",
-                    item_key=stop.stop_id,
-                    status="failed",
-                    output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
-                )
-            )
-            continue
+        # Use safe normalization with stop_id fallback
+        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
         
         try:
+            # Route through runtime_asset_path for correct OMSI structure
+            target_path = runtime_asset_path("6mon", output_stem, staging_dir)
+            
             led_results = generate_led6_item(
                 stop_name=stop.name_tc,
                 chi_text=stop.name_tc,
                 output_stem=output_stem,
-                output_dir=staging_dir / "led6",
+                output_dir=target_path.parent,
                 fonts=fonts,
                 templates=templates,
             )
@@ -316,21 +294,30 @@ def _run_dpip_8word_family(
         List of GenerationItemResult
     """
     results = []
+    welcome = get_welcome_stop(route_view)
+    if welcome:
+        welcome_tc, welcome_en = welcome
+        welcome_stem = normalize_output_name(f"~{route_view.selection.route}_{welcome_en}")
+        try:
+            generated = generate_dpip_8word_item(
+                stop_name=f"~{route_view.selection.route}W",
+                chi_text=welcome_tc,
+                output_stem=welcome_stem,
+                target_path=runtime_asset_path("8_words_chi", welcome_stem, staging_dir),
+                fonts=fonts,
+                templates=templates,
+            )
+            results.extend(
+                GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", item.status,
+                                     (item.output_path,), item.warnings)
+                for item in generated
+            )
+        except Exception as exc:
+            results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
     
     for stop in route_view.stops:
-        try:
-            output_stem = normalize_output_name(stop.name_en or stop.stop_id)
-        except Exception as exc:
-            results.append(
-                GenerationItemResult(
-                    family="dpip_8word",
-                    item_key=stop.stop_id,
-                    status="failed",
-                    output_paths=(),
-                    warnings=(f"Failed to normalize output name: {exc}",),
-                )
-            )
-            continue
+        # Use safe normalization with stop_id fallback
+        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
         
         try:
             dpip_result = generate_dpip_8word_item(
@@ -425,7 +412,7 @@ def _run_dpip_3stop_family(
     page_idx = 1
     for seq in route_view.sequences:
         # Skip section and annotation records
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
             continue
         
         # Find corresponding stop record
@@ -527,7 +514,7 @@ def _run_dpip_5stop_family(
     page_idx = 1
     for seq in route_view.sequences:
         # Skip section and annotation records
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
             continue
         
         # Find corresponding stop record
@@ -612,7 +599,7 @@ def _run_dpip_long_route_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_dpip_stop_name(route_view)
+    dpip_stop_name = get_route_dpip_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -692,7 +679,7 @@ def _run_dpip_long_color_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_dpip_stop_name(route_view)
+    dpip_stop_name = get_route_dpip_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -707,7 +694,7 @@ def _run_dpip_long_color_family(
     # Get served stops from sequences (skip non-stop records)
     served_stops = []
     for seq in route_view.sequences:
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
             continue
         stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
         if stop:
@@ -786,7 +773,7 @@ def _run_dpip_long_dot_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_dpip_stop_name(route_view)
+    dpip_stop_name = get_route_dpip_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -801,7 +788,7 @@ def _run_dpip_long_dot_family(
     # Get served stops from sequences (skip non-stop records)
     served_stops = []
     for seq in route_view.sequences:
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
             continue
         stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
         if stop:
@@ -878,7 +865,7 @@ def _run_dpip_long_stop_list_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_dpip_stop_name(route_view)
+    dpip_stop_name = get_route_dpip_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -893,7 +880,7 @@ def _run_dpip_long_stop_list_family(
     # Get served stops from sequences (skip non-stop records)
     served_stops = []
     for seq in route_view.sequences:
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
             continue
         stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
         if stop:
@@ -959,6 +946,7 @@ def _run_hof_family(
     fare_dataset: FareDataset,
     options: GenerationOptions,
     staging_dir: Path,
+    route_fare_list: RouteFareList | None = None,
 ) -> list[GenerationItemResult]:
     """Run HOF generation family.
     
@@ -996,6 +984,7 @@ def _run_hof_family(
             termini=route_view.termini,
             display_system=options.display_system,
             audio_root=options.audio_root,
+            route_fare_list=route_fare_list,
             reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
         )
         
@@ -1048,6 +1037,7 @@ def run_generation(
     fare_dataset: FareDataset,
     options: GenerationOptions,
     workbook_metadata: dict,
+    route_fare_list: RouteFareList | None = None,
 ) -> GenerationReport:
     """Orchestrate generation families and publish manifest.
     
@@ -1105,31 +1095,15 @@ def run_generation(
                         )
                     )
                 
-                # Still run audio if enabled
-                if "audio" in options.families:
-                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
-                    all_results.extend(audio_results)
-                
-                manifest_path = options.project_root / "manifest.json"
-                _write_manifest(
-                    manifest_path=manifest_path,
-                    run_id=run_id,
-                    route_view=route_view,
-                    fare_dataset=fare_dataset,
-                    options=options,
-                    workbook_metadata=workbook_metadata,
-                    items=tuple(all_results),
-                )
-                
-                return GenerationReport(
-                    run_id=run_id,
-                    selections=(route_view.selection,),
-                    items=tuple(all_results),
-                    manifest_path=manifest_path,
-                )
+                # Continue non-texture families; preflight must not suppress HOF.
+                preflight_results = all_results
+            else:
+                preflight_results = []
+        else:
+            preflight_results = []
         
         # Run families
-        all_results = []
+        all_results = list(preflight_results)
         
         # Audio family
         if "audio" in options.families:
@@ -1294,7 +1268,7 @@ def run_generation(
         # HOF family
         if "hof" in options.families:
             try:
-                hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir)
+                hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir, route_fare_list)
                 all_results.extend(hof_results)
             except Exception as exc:
                 all_results.append(
@@ -1341,6 +1315,7 @@ def run_generation_multi(
     fare_dataset: FareDataset,
     options: GenerationOptions,
     workbook_metadata: dict,
+    route_fare_list: RouteFareList | None = None,
 ) -> GenerationReport:
     """Orchestrate generation families for multiple routes and publish manifest.
     
@@ -1572,6 +1547,7 @@ def run_generation_multi(
                     hof_result = build_hof_from_route(
                         route_view=route_view,
                         fare_dataset=fare_dataset,
+                        route_fare_list=route_fare_list,
                         termini=route_view.termini,
                         display_system=options.display_system,
                         audio_root=options.audio_root,

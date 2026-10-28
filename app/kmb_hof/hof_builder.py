@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
-from .models import FareDataset, RouteView, TerminusRecord, generate_busstop_uuid
-from .fare_data import find_route_fare
+from .models import FareDataset, RouteFareList, RouteView, TerminusRecord, generate_busstop_uuid
+from .fare_data import find_route_fare, find_route_fare_list_entry
+from .textures.common import safe_normalize_output_name
+from .audio import _resolve_audio_filename, _load_audio_segment
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -33,6 +35,16 @@ class UnresolvedHOFResult:
 
 class HOFBuilderError(Exception):
     """Base exception for HOF builder operations."""
+
+
+def _is_announcement_sequence(sequence) -> bool:
+    """Return whether a sequence row is a route welcome/thank-you record."""
+    return sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G"))
+
+
+def _hof_display(text: str) -> str:
+    """Use HOF's @ separator for scrolling display segments."""
+    return text.replace("|", "@").replace(">", "@")
 
 
 def _get_audio_duration_seconds(audio_path: Path) -> int:
@@ -103,6 +115,17 @@ def _get_full_fare(route_id: str, fare_dataset: FareDataset | None) -> float | N
     return None
 
 
+def _get_reviewed_price(reviewed_hof_values: dict[str, str], field_name: str) -> float | None:
+    """Parse a manually reviewed numeric HOF value when one was supplied."""
+    raw_value = reviewed_hof_values.get(field_name)
+    if raw_value is None:
+        return None
+    try:
+        return float(raw_value)
+    except (TypeError, ValueError):
+        return None
+
+
 def build_hof_from_route(
     route_view: RouteView,
     fare_dataset: FareDataset | None = None,
@@ -112,7 +135,8 @@ def build_hof_from_route(
     name: str | None = None,
     servicetrip: str = "Not In Service",
     hof: HOF_Hanover | None = None,
-    reviewed_hof_values: dict[str, str] | None = None
+    reviewed_hof_values: dict[str, str] | None = None,
+    route_fare_list: RouteFareList | None = None,
 ) -> UnresolvedHOFResult:
     """
     Build HOF object from canonical route data without inventing required values.
@@ -131,6 +155,7 @@ def build_hof_from_route(
         servicetrip: Service trip text
         hof: Optional existing HOF to append to (for project-level accumulation)
         reviewed_hof_values: Optional manual overrides for HOF field values
+        route_fare_list: Optional supplemental directional route fare data
     
     Returns:
         UnresolvedHOFResult with HOF object and list of unresolved fields
@@ -166,6 +191,31 @@ def build_hof_from_route(
     ]
     first_seq = min(served_sequences) if served_sequences else 1
     last_seq = max(served_sequences) if served_sequences else 1
+
+    served_stops = [
+        (seq, stop_lookup[seq.stop_id])
+        for seq in route_view.sequences
+        if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
+        and seq.stop_id in stop_lookup
+    ]
+    supplemental_entry = None
+    if route_fare_list is not None and served_stops:
+        supplemental_entry = find_route_fare_list_entry(
+            route_fare_list,
+            route_view.selection.route,
+            route_view.selection.bound,
+            origin=served_stops[0][1].name_en,
+            destination=served_stops[-1][1].name_en,
+        )
+    supplemental_fares: dict[str, float] = {}
+    if supplemental_entry is not None:
+        for index, fare in enumerate(supplemental_entry.fares):
+            if index >= len(served_stops) - 1:
+                break
+            try:
+                supplemental_fares[served_stops[index][1].stop_id] = float(fare)
+            except (TypeError, ValueError):
+                continue
     
     # Add terminus records
     for terminus_rec in termini:
@@ -212,6 +262,11 @@ def build_hof_from_route(
     for seq_idx, seq in enumerate(route_view.sequences):
         if seq.record_kind != "stop":
             continue
+
+        # Route announcement records are emitted once as synthetic welcome/
+        # thank-you records below, rather than duplicated as ordinary stops.
+        if _is_announcement_sequence(seq):
+            continue
         
         stop = stop_lookup.get(seq.stop_id)
         if stop is None:
@@ -224,8 +279,9 @@ def build_hof_from_route(
         man_seconds = 0
         
         if audio_root and stop.audio_tc:
-            tc_path = audio_root / stop.audio_tc
-            chi_seconds = _get_audio_duration_seconds(tc_path)
+            tc_path = _resolve_audio_filename(stop.audio_tc, audio_root)
+            _, duration = _load_audio_segment(tc_path)
+            chi_seconds = int(duration)
             if chi_seconds == 0 and stop.audio_tc:
                 unresolved.append(UnresolvedField(
                     field_name="ChiSeconds",
@@ -235,8 +291,9 @@ def build_hof_from_route(
                 ))
         
         if audio_root and stop.audio_en:
-            en_path = audio_root / stop.audio_en
-            eng_seconds = _get_audio_duration_seconds(en_path)
+            en_path = _resolve_audio_filename(stop.audio_en, audio_root)
+            _, duration = _load_audio_segment(en_path)
+            eng_seconds = int(duration)
             if eng_seconds == 0 and stop.audio_en:
                 unresolved.append(UnresolvedField(
                     field_name="EngSeconds",
@@ -246,9 +303,9 @@ def build_hof_from_route(
                 ))
         
         if audio_root and stop.audio_pth:
-            pth_path = audio_root / stop.audio_pth
-            pth_duration = _get_audio_duration_seconds(pth_path)
-            man_seconds = pth_duration
+            pth_path = _resolve_audio_filename(stop.audio_pth, audio_root)
+            _, pth_duration = _load_audio_segment(pth_path)
+            man_seconds = int(pth_duration)
             if man_seconds == 0 and stop.audio_pth:
                 unresolved.append(UnresolvedField(
                     field_name="ManSeconds",
@@ -281,7 +338,8 @@ def build_hof_from_route(
                     reason=f"No fare record for seq {current_seq} to {last_seq}",
                     suggested_value="0.0"
                 ))
-            
+
+        if fare_dataset and seq.stop_id in stop_sequences:
             # Inbound: fare from first stop to current stop (reverse direction)
             inbound_price = _find_fare_price(
                 route_id=route_view.selection.route,
@@ -307,20 +365,31 @@ def build_hof_from_route(
                 reason="Stop sequence position not found",
                 suggested_value="0.0"
             ))
+
+        if supplemental_entry is not None:
+            if route_view.selection.bound == "O":
+                outbound_fare = supplemental_fares.get(seq.stop_id, -1.0)
+                inbound_fare = -1.0
+            elif route_view.selection.bound == "I":
+                inbound_fare = supplemental_fares.get(seq.stop_id, -1.0)
+                outbound_fare = -1.0
         
         # Add stopreporter through public API
-        eng_display = stop.name_en or stop.name_tc or stop.stop_id
+        eng_display = _hof_display(stop.name_en or stop.name_tc or stop.stop_id)
         
+        # Use normalized name for runtime asset lookups with stop_id fallback
+        runtime_name = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+
         # Generate UUID for busstop ID with stop_id and sequence index as salt
         # This ensures duplicate stops (like in circular routes) get unique UUIDs
         busstop_uuid = generate_busstop_uuid(
-            name=stop.name_en or stop.stop_id,
+            name=runtime_name,
             eng_display=eng_display,
             salt=f"{stop.stop_id}_{seq.sequence}"  # Use stop_id and sequence number
         )
         
         hof.add_stopreporter(
-            name=stop.name_en or stop.stop_id,
+            name=runtime_name,
             EngDisplay=eng_display,
             ChiSeconds=chi_seconds,
             EngSeconds=eng_seconds,
@@ -338,7 +407,7 @@ def build_hof_from_route(
         
         # Welcome record: ~<route>_<terminus-code>
         welcome_name = f"~{route_code}_{terminus_code}"
-        welcome_display = terminus_rec.welcome_display
+        welcome_display = _hof_display(terminus_rec.welcome_display)
         
         if not welcome_display:
             # Track unresolved if workbook display is missing
@@ -370,7 +439,7 @@ def build_hof_from_route(
         
         # Thank-you record: #<route>_<terminus-code>
         thankyou_name = f"#{route_code}_{terminus_code}"
-        thankyou_display = terminus_rec.thank_you_display
+        thankyou_display = _hof_display(terminus_rec.thank_you_display)
         
         if not thankyou_display:
             # Track unresolved if workbook display is missing
@@ -405,9 +474,13 @@ def build_hof_from_route(
     
     # Try to get full fare as fallback for DDU prices
     full_fare_value = _get_full_fare(route_id, fare_dataset)
+    reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
+    if reviewed_full_fare is not None:
+        full_fare_value = reviewed_full_fare
     
     # Count stops for section times (simplified)
-    stop_count = len([s for s in route_view.sequences if s.record_kind == "stop"])
+    route_fare = find_route_fare(fare_dataset, route_id)
+    section_count = len(route_view.section_boundaries)
     
     hof.add_ddu(
         RTNO=route_id,
@@ -415,8 +488,8 @@ def build_hof_from_route(
         Inbound_dir=f"{route_id} ← Inbound",
         Outbound_price=full_fare_value if full_fare_value else -1.0,
         Inbound_price=full_fare_value if full_fare_value else -1.0,
-        sectiontimes_Y=stop_count,
-        sectiontimes_Z=stop_count
+        sectiontimes_Y=section_count,
+        sectiontimes_Z=section_count
     )
     
     if full_fare_value is None:
@@ -433,11 +506,17 @@ def build_hof_from_route(
     stop_names_z = []
     
     for seq in route_view.sequences:
-        if seq.record_kind != "stop":
+        if seq.record_kind != "stop" or _is_announcement_sequence(seq):
             continue
         stop = stop_lookup.get(seq.stop_id)
         if stop:
-            stop_names_y.append(stop.name_en or stop.stop_id)
+            stop_names_y.append(
+                safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+            )
+
+    for terminus_rec in termini:
+        stop_names_y.insert(0, f"~{terminus_rec.route}_{terminus_rec.code}")
+        stop_names_y.append(f"#{terminus_rec.route}_{terminus_rec.code}")
     
     # For dual direction, reverse for Z direction
     stop_names_z = list(reversed(stop_names_y))
