@@ -5,11 +5,11 @@ English and Chinese text, HOF runtime names, display names, and filesystem-safe
 asset stems.
 
 Key distinctions:
-- source_name: selects name_en or fallback_id
-- runtime_name: normalizes markers (|, >, ~, !) to @ then replaces @ with spaces
+- source_name: selects name_en or fallback_id, preserving all markers
+- runtime_name: nameentostopreporter semantics (only | and > to @, count logic)
 - hof_display: preserves @ markers for HOF runtime display
 - asset_stem: filesystem-safe output name without markers
-- clean_en/clean_tc: removes all markers for DPIP/LED display
+- clean_en/clean_tc: removes markers for DPIP/LED display (broader flattening)
 """
 
 import re
@@ -21,12 +21,14 @@ class NamingRecord:
     """Frozen naming record containing all derived name forms.
     
     Attributes:
+        source_name: Original source name preserving all markers
         runtime_name: HOF runtime name with @ markers normalized to spaces
         display_name: HOF display name preserving @ markers
         clean_en: English display name with all markers removed
         clean_tc: Chinese display name with all markers removed
         asset_stem: Filesystem-safe asset filename stem
     """
+    source_name: str
     runtime_name: str
     display_name: str
     clean_en: str
@@ -238,8 +240,10 @@ def build_naming_record(
         
     Examples:
         >>> rec = build_naming_record("Central|Station", "中環@車站", "S001")
+        >>> rec.source_name
+        'Central|Station'
         >>> rec.runtime_name
-        'Central Station '
+        'Central Station'
         >>> rec.display_name
         'Central@Station'
         >>> rec.clean_en
@@ -257,6 +261,7 @@ def build_naming_record(
     stem = asset_stem(runtime, fallback_id)
     
     return NamingRecord(
+        source_name=src,
         runtime_name=runtime,
         display_name=display,
         clean_en=clean_english,

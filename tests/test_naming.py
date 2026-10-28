@@ -370,6 +370,7 @@ def test_build_naming_record_basic():
     """Test building complete naming record."""
     rec = build_naming_record("Central Station", "中環車站", "S001")
     
+    assert rec.source_name == "Central Station"
     assert rec.runtime_name == "Central Station"
     assert rec.display_name == "Central Station"
     assert rec.clean_en == "Central Station"
@@ -381,6 +382,7 @@ def test_build_naming_record_with_markers():
     """Test naming record with markers."""
     rec = build_naming_record("Central|Station>North", "中環@車站", "S001")
     
+    assert rec.source_name == "Central|Station>North"
     assert rec.runtime_name == "Central Station North"
     assert rec.display_name == "Central@Station@North"
     assert rec.clean_en == "Central Station North"
@@ -392,6 +394,7 @@ def test_build_naming_record_empty_english():
     """Test naming record with empty English name uses fallback."""
     rec = build_naming_record("", "中環車站", "S001")
     
+    assert rec.source_name == "S001"
     assert rec.runtime_name == "S001"
     assert rec.display_name == "S001"
     assert rec.clean_en == "S001"
@@ -403,6 +406,8 @@ def test_build_naming_record_two_at_markers():
     """Test naming record with 2 @ markers."""
     rec = build_naming_record("Ferry@Pier", "天星@碼頭", "S001")
     
+    # Source preserves original
+    assert rec.source_name == "Ferry@Pier"
     # Runtime strips after appending @
     assert rec.runtime_name == "Ferry Pier"
     # Display preserves @
@@ -424,9 +429,43 @@ def test_build_naming_record_frozen():
         rec.runtime_name = "Modified"
 
 
+def test_build_naming_record_preserves_source_markers():
+    """Test source_name field retains original markers."""
+    # Test with ~ and ! which runtime_name does NOT normalize
+    rec = build_naming_record("Central~Station!North", "中環車站", "S001")
+    
+    # Source preserves all original markers
+    assert rec.source_name == "Central~Station!North"
+    # Runtime only normalizes | and >, so ~ and ! are preserved
+    assert rec.runtime_name == "Central~Station!North"
+    # Display normalizes all markers to @
+    assert rec.display_name == "Central@Station@North"
+    # Clean removes all markers
+    assert rec.clean_en == "Central Station North"
+
+
+def test_build_naming_record_source_name_retains_hof_markers():
+    """Test source_name preserves markers for HOF/source identity."""
+    # Mix of all marker types
+    rec = build_naming_record("Ferry|Pier>Central~East!West@North", "碼頭", "S001")
+    
+    # Source must retain exact input
+    assert rec.source_name == "Ferry|Pier>Central~East!West@North"
+    # Runtime only normalizes | and >
+    assert rec.runtime_name == "Ferry Pier Central~East!West North"
+    # Display normalizes all to @
+    assert rec.display_name == "Ferry@Pier@Central@East@West@North"
+    # Clean removes all
+    assert rec.clean_en == "Ferry Pier Central East West North"
+
+
 def test_naming_record_exposes_downstream_values():
     """Test naming record exposes all values needed downstream."""
     rec = build_naming_record("Central|Station~North!(MTR)", "中環@車站|北角", "S001")
+    
+    # Source preserves original
+    assert isinstance(rec.source_name, str)
+    assert rec.source_name == "Central|Station~North!(MTR)"
     
     # HOF runtime identifier (only | and > normalized)
     assert isinstance(rec.runtime_name, str)
