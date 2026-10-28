@@ -12,6 +12,9 @@ from typing import Literal
 
 from PIL import ImageFont
 
+from app.kmb_hof.naming import clean_en as naming_clean_en
+from app.kmb_hof.naming import clean_tc as naming_clean_tc
+
 
 class TextureError(Exception):
     """Base exception for texture generation operations."""
@@ -210,13 +213,19 @@ def safe_normalize_output_name(text: str, fallback_id: str) -> str:
 
 
 def normalize_dpip_chinese(text: str) -> str:
-    """Remove DPIP segment separators from Chinese display text."""
-    return re.sub(r"[@|]", "", text)
+    """Remove DPIP segment separators from Chinese display text.
+    
+    Delegates to shared naming.clean_tc for consistent handling.
+    """
+    return naming_clean_tc(text)
 
 
 def normalize_dpip_english(text: str) -> str:
-    """Convert DPIP segment separators to single spaces in English text."""
-    return re.sub(r"\s+", " ", re.sub(r"[@|]", " ", text)).strip()
+    """Convert DPIP segment separators to single spaces in English text.
+    
+    Delegates to shared naming.clean_en for consistent handling.
+    """
+    return naming_clean_en(text)
 
 
 def build_generator_input(
