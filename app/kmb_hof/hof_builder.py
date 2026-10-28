@@ -13,6 +13,7 @@ from .models import FareDataset, RouteFareList, RouteView, TerminusRecord, gener
 from .fare_data import find_route_fare, find_route_fare_list_entry
 from .textures.common import safe_normalize_output_name
 from .audio import _resolve_audio_filename, _load_audio_segment
+from . import naming
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -44,7 +45,7 @@ def _is_announcement_sequence(sequence) -> bool:
 
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
-    return text.replace("|", "@").replace(">", "@")
+    return naming.hof_display(text)
 
 
 def _get_audio_duration_seconds(audio_path: Path) -> int:
@@ -647,9 +648,10 @@ def build_hof_from_route(
             supplemental_fares_dir2=supplemental_fares_dir2,
         )
 
-        # Use lossless name for runtime HOF identity with stop_id fallback (Issue #1)
-        runtime_name = stop.name_en or stop.stop_id
-        eng_display = _hof_display(stop.name_en or stop.name_tc or stop.stop_id)
+        # Use naming module for lossless HOF runtime identity (Task 4)
+        source_name = naming.source_name(stop.name_en, stop.stop_id)
+        runtime_name = naming.runtime_name(source_name)
+        eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
 
         # Create occurrence-specific deterministic IDs using sequence positions
         # This ensures each occurrence of a repeated stop gets unique IDs
@@ -782,8 +784,10 @@ def build_hof_from_route(
                 continue
             stop = view_stop_lookup.get(seq.stop_id)
             if stop:
-                # Lossless runtime identity (Issue #1)
-                runtime_name = stop.name_en or stop.stop_id
+                # Use naming module for lossless runtime identity (Task 4)
+                source_name = naming.source_name(stop.name_en, stop.stop_id)
+                runtime_name = naming.runtime_name(source_name)
+                eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
 
                 # Create occurrence-specific deterministic IDs using sequence positions
                 # For paired views: dir1 uses (seq, 0), dir2 uses (0, seq)
@@ -798,7 +802,7 @@ def build_hof_from_route(
                 # Generate the UUID the same way as stopreporter creation
                 autoskip_uuid = generate_busstop_uuid(
                     name=autoskip_name,
-                    eng_display=_hof_display(stop.name_en or stop.name_tc or stop.stop_id),
+                    eng_display=eng_display,
                     salt=f"{stop.stop_id}_autoskip{occurrence_suffix}"
                 )
                 stop_ids.append(autoskip_uuid)
@@ -813,7 +817,7 @@ def build_hof_from_route(
                 stop_names.append(runtime_name)
                 ordinary_uuid = generate_busstop_uuid(
                     name=runtime_name,
-                    eng_display=_hof_display(stop.name_en or stop.name_tc or stop.stop_id),
+                    eng_display=eng_display,
                     salt=f"{stop.stop_id}_ordinary{occurrence_suffix}"
                 )
                 stop_ids.append(ordinary_uuid)
