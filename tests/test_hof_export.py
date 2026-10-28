@@ -96,7 +96,7 @@ def sample_fare_dataset() -> FareDataset:
 
 
 def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dataset):
-    """Test that workbook name_en with @ is preserved in EngDisplay."""
+    """Test that workbook name_en with @ is preserved in EngDisplay but converted to space in runtime name."""
     result = build_hof_from_route(
         route_view=sample_route_view,
         termini=sample_route_view.termini,
@@ -104,10 +104,17 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
         display_system="Hanover"
     )
 
-    # Stop "Wan Chai @ Test" should preserve @ in EngDisplay
-    # Runtime name uses lossless name_en, so "Wan Chai @ Test", not normalized
-    wan_chai_stop = [s for s in result.hof.stopreporter if s.name == "Wan Chai @ Test"][0]
-    assert "@" in wan_chai_stop.EngDisplay
+    # Runtime name uses nameentostopreporter: @ → space
+    # "Wan Chai @ Test" → "Wan Chai   Test" (two spaces between words because @ becomes space)
+    wan_chai_stop = [s for s in result.hof.stopreporter if "Wan Chai" in s.name and not s.name.startswith("_")]
+    assert len(wan_chai_stop) == 1, f"Expected one stop, found {len(wan_chai_stop)}"
+    wan_chai_stop = wan_chai_stop[0]
+    
+    # Verify runtime name has @ converted to space
+    assert wan_chai_stop.name == "Wan Chai   Test", f"Expected 'Wan Chai   Test', got '{wan_chai_stop.name}'"
+    
+    # EngDisplay preserves @ markers from source
+    assert "@" in wan_chai_stop.EngDisplay, f"Expected @ in EngDisplay, got '{wan_chai_stop.EngDisplay}'"
     assert wan_chai_stop.EngDisplay == "Wan Chai @ Test"
 
 

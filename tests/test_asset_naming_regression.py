@@ -106,7 +106,7 @@ class TestHOFRuntimeNameMatching:
         assert "Central Ferry Pier" in names   # Ordinary variant
 
     def test_hof_name_with_markers_normalized(self):
-        """HOF name preserves markers in lossless runtime names."""
+        """HOF name converts @ to space in lossless runtime names but preserves @ in EngDisplay."""
         stop = StopRecord(
             stop_id="S002",
             name_tc="金鐘站",
@@ -122,11 +122,15 @@ class TestHOFRuntimeNameMatching:
         )
         
         hof_result = build_hof_from_route(route_view)
-        names = {s.name for s in hof_result.hof.stopreporter}
         
-        # Lossless runtime names preserve @ in name field
-        assert "_Admiralty@Line 2" in names  # Autoskip variant
-        assert "Admiralty@Line 2" in names   # Ordinary variant
+        # Runtime names convert @ to space (nameentostopreporter logic)
+        names = {s.name for s in hof_result.hof.stopreporter}
+        assert "_Admiralty Line 2" in names  # Autoskip variant
+        assert "Admiralty Line 2" in names   # Ordinary variant
+        
+        # EngDisplay preserves @ markers from source
+        ordinary_stop = [s for s in hof_result.hof.stopreporter if s.name == "Admiralty Line 2"][0]
+        assert ordinary_stop.EngDisplay == "Admiralty@Line 2"
 
     def test_hof_name_chinese_only_uses_stop_id(self):
         """HOF name for Chinese-only text uses stop_id as fallback."""

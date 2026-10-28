@@ -24,8 +24,8 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     """Verify each direction's infosystem contains autoskip, PHTH (conditional), ordinary in exact order."""
     # Setup: Two stops, one with PHTH audio
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", "PTH.ogg", None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -38,7 +38,15 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
         section_boundaries=(),
     )
     termini = (
-        TerminusRecord(code="101R-O", route="101R", "Terminal", "Bus Full", "Welcome", "Thank You", ()),
+        TerminusRecord(
+            code="101R-O",
+            route="101R",
+            destination="Terminal",
+            busfull="Bus Full",
+            welcome_display="Welcome",
+            thank_you_display="Thank You",
+            flip_pages=()
+        ),
     )
     
     result = build_hof_from_route(route_view=route_view, termini=termini)
@@ -46,7 +54,7 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     # Extract infosystem bustoplist1
     infosys = result.hof.infosystem[0]
     names = infosys.busstop_list1_class._busstops
-    ids = infosys.busstoplist1_ids
+    ids = infosys.busstop_list1_class.bustops_withid
     
     # Expected order:
     # Welcome (~101R_101R-O)
@@ -83,8 +91,8 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
 def test_infosystem_phth_only_where_required():
     """Verify PHTH entry only appears for stops with audio_pth."""
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", None, None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -97,7 +105,15 @@ def test_infosystem_phth_only_where_required():
         section_boundaries=(),
     )
     termini = (
-        TerminusRecord(code="101R-O", route="101R", "Terminal", "Bus Full", "Welcome", "Thank You", ()),
+        TerminusRecord(
+            code="101R-O",
+            route="101R",
+            destination="Terminal",
+            busfull="Bus Full",
+            welcome_display="Welcome",
+            thank_you_display="Thank You",
+            flip_pages=()
+        ),
     )
     
     result = build_hof_from_route(route_view=route_view, termini=termini)
@@ -113,13 +129,13 @@ def test_infosystem_phth_only_where_required():
 def test_welcome_thankyou_only_match_their_direction():
     """Verify welcome/thank-you entries only appear in matching direction."""
     stops_dir1 = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
     )
     sequences_dir1 = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
     )
     stops_dir2 = (
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", None, None, None),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
     )
     sequences_dir2 = (
         SequenceRecord("101R", "I", "bus", 1, "S002", 0, "stop"),
@@ -140,8 +156,24 @@ def test_welcome_thankyou_only_match_their_direction():
     
     # Termini with distinct bounds
     termini = (
-        TerminusRecord(code="101R-O", route="101R", "Terminal A", "Full A", "Welcome A", "Thanks A", ()),
-        TerminusRecord(code="101R-I", route="101R", "Terminal B", "Full B", "Welcome B", "Thanks B", ()),
+        TerminusRecord(
+            code="101R-O",
+            route="101R",
+            destination="Terminal A",
+            busfull="Full A",
+            welcome_display="Welcome A",
+            thank_you_display="Thanks A",
+            flip_pages=()
+        ),
+        TerminusRecord(
+            code="101R-I",
+            route="101R",
+            destination="Terminal B",
+            busfull="Full B",
+            welcome_display="Welcome B",
+            thank_you_display="Thanks B",
+            flip_pages=()
+        ),
     )
     
     result = build_hof_from_route(
@@ -171,8 +203,8 @@ def test_repeated_stop_occurrences_remain_distinct():
     """Verify repeated stop IDs in same direction get distinct stopreporter entries with unique IDs."""
     # Loop route: S001 → S002 → S001
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", None, None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -218,8 +250,8 @@ def test_repeated_stop_occurrences_remain_distinct():
 def test_names_and_ids_resolve_to_same_stopreporter():
     """Verify infosystem names and IDs are parallel and resolve to matching stopreporter records."""
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", "PTH.ogg", None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -237,7 +269,7 @@ def test_names_and_ids_resolve_to_same_stopreporter():
     
     infosys = result.hof.infosystem[0]
     names = infosys.busstop_list1_class._busstops
-    ids = infosys.busstoplist1_ids
+    ids = infosys.busstop_list1_class.bustops_withid
     
     # Build ID→stopreporter lookup
     stopreporter_by_id = {s.busstopID: s for s in result.hof.stopreporter}
@@ -252,8 +284,8 @@ def test_names_and_ids_resolve_to_same_stopreporter():
 def test_lossless_hof_runtime_names_preserved():
     """Verify HOF runtime names use lossless source names (name_en or stop_id)."""
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "", "第二", "02-TC.ogg", "02-EN.ogg", None, None, None),  # Empty name_en
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="", name_en="", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),  # Empty name_en
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -282,7 +314,7 @@ def test_lossless_hof_runtime_names_preserved():
 def test_hof_display_text_normalized_with_at_markers():
     """Verify HOF display text uses @ for separators (| and > converted to @)."""
     stops = (
-        StopRecord("S001", "First|Station>North", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First|Station>North", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -298,9 +330,10 @@ def test_hof_display_text_normalized_with_at_markers():
     result = build_hof_from_route(route_view=route_view, termini=termini)
     
     # Find stopreporter for S001
+    # Runtime name uses nameentostopreporter: | and > → @, then @ → space
     first_ordinary = [s for s in result.hof.stopreporter if s.name == "First Station North"][0]
     
-    # Display should have @ markers (| and > converted)
+    # Display should have @ markers (| and > converted to @, but @ preserved)
     assert first_ordinary.EngDisplay == "First@Station@North", f"Expected 'First@Station@North', got '{first_ordinary.EngDisplay}'"
 
 
@@ -308,9 +341,9 @@ def test_each_direction_uses_own_ordered_sequences():
     """Verify each direction builds lists from its own sequence order, not reversed."""
     # Direction 1: S001 → S002 → S003
     stops_dir1 = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", None, None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", None, None, None),
-        StopRecord("S003", "Third", "第三", "03-TC.ogg", "03-EN.ogg", None, None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
+        StopRecord(stop_id="S003", name_tc="第三", name_en="Third", audio_tc="03-TC.ogg", audio_en="03-EN.ogg"),
     )
     sequences_dir1 = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -320,9 +353,9 @@ def test_each_direction_uses_own_ordered_sequences():
     
     # Direction 2: S004 → S005 → S006 (different stops, NOT reversed)
     stops_dir2 = (
-        StopRecord("S004", "Fourth", "第四", "04-TC.ogg", "04-EN.ogg", None, None, None),
-        StopRecord("S005", "Fifth", "第五", "05-TC.ogg", "05-EN.ogg", None, None, None),
-        StopRecord("S006", "Sixth", "第六", "06-TC.ogg", "06-EN.ogg", None, None, None),
+        StopRecord(stop_id="S004", name_tc="第四", name_en="Fourth", audio_tc="04-TC.ogg", audio_en="04-EN.ogg"),
+        StopRecord(stop_id="S005", name_tc="第五", name_en="Fifth", audio_tc="05-TC.ogg", audio_en="05-EN.ogg"),
+        StopRecord(stop_id="S006", name_tc="第六", name_en="Sixth", audio_tc="06-TC.ogg", audio_en="06-EN.ogg"),
     )
     sequences_dir2 = (
         SequenceRecord("101R", "I", "bus", 1, "S004", 0, "stop"),
@@ -367,9 +400,9 @@ def test_each_direction_uses_own_ordered_sequences():
 def test_shared_phth_registered_once():
     """Verify shared PHTH stopreporter is registered once, not duplicated per stop."""
     stops = (
-        StopRecord("S001", "First", "第一", "01-TC.ogg", "01-EN.ogg", "PTH1.ogg", None, None),
-        StopRecord("S002", "Second", "第二", "02-TC.ogg", "02-EN.ogg", "PTH2.ogg", None, None),
-        StopRecord("S003", "Third", "第三", "03-TC.ogg", "03-EN.ogg", "PTH3.ogg", None, None),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", audio_pth="PTH1.ogg"),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH2.ogg"),
+        StopRecord(stop_id="S003", name_tc="第三", name_en="Third", audio_tc="03-TC.ogg", audio_en="03-EN.ogg", audio_pth="PTH3.ogg"),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
