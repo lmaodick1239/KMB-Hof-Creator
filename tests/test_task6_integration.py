@@ -1,0 +1,636 @@
+"""Task 6: End-to-end HOF generation validation tests.
+
+Validates multi-route generation with asymmetric paired views and one-view behavior.
+"""
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from app.kmb_hof.generation import run_generation, run_generation_multi
+from app.kmb_hof.models import (
+    FareDataset,
+    FareRecord,
+    GenerationOptions,
+    RouteFareRecord,
+    RouteSelection,
+    RouteView,
+    SectionBoundary,
+    SequenceRecord,
+    StopRecord,
+    TerminusRecord,
+)
+
+
+@pytest.fixture
+def temp_project_dir(tmp_path):
+    """Create temporary project directory."""
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    return project_dir
+
+
+@pytest.fixture
+def temp_audio_dir(tmp_path):
+    """Create temporary audio directory with test files."""
+    audio_dir = tmp_path / "audio"
+    audio_dir.mkdir()
+    
+    # Create minimal audio files (stub MP3 headers)
+    for name in ["canton.mp3", "english.mp3", "mandarin.mp3"]:
+        audio_file = audio_dir / name
+        # Write minimal MP3 header (ID3v2 + frame header)
+        audio_file.write_bytes(
+            b"ID3\x04\x00\x00\x00\x00\x00\x00"  # ID3v2.4 header
+            b"\xff\xfb\x90\x00"  # MPEG frame header
+            + b"\x00" * 100  # Padding
+        )
+    
+    return audio_dir
+
+
+@pytest.fixture
+def temp_asset_dir(tmp_path):
+    """Create temporary asset directory with stub fonts/templates."""
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    
+    # Create fonts directory with stub files
+    fonts_dir = asset_dir / "fonts"
+    fonts_dir.mkdir()
+    (fonts_dir / "MicrosoftJhengHei-Bold.ttf").write_bytes(b"stub font")
+    (fonts_dir / "NewKailun_MingLiU.ttf").write_bytes(b"stub font")
+    
+    return asset_dir
+
+
+def test_run_generation_multi_asymmetric_paired_views(
+    temp_project_dir, temp_audio_dir, temp_asset_dir
+):
+    """Exercise run_generation_multi() with asymmetric paired views.
+    
+    Assert accumulated infosystem records use each direction's stop list,
+    terminal labels, IDs, and DDU counts. Paired routes should create ONE
+    infosystem record with both directions populated.
+    """
+    # Outbound direction: 3 stops, 1 section boundary
+    stops_o = (
+        StopRecord(
+            stop_id="S001",
+            name_tc="起點",
+            name_en="Origin",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S002",
+            name_tc="中途",
+            name_en="Midpoint",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S003",
+            name_tc="終點",
+            name_en="Terminal",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+    )
+    sequences_o = (
+        SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),
+        SequenceRecord("101", "O", "1", 2, "S002", record_kind="stop"),
+        SequenceRecord("101", "O", "1", 3, "S003", record_kind="stop"),
+    )
+    section_boundaries_o = (
+        SectionBoundary(
+            sect_id="SECT1",
+            sequence=998,
+            next_stop_seq=2,
+            fare_amount="$5.0",
+            route_id="101",
+        ),
+    )
+    route_view_o = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=stops_o,
+        sequences=sequences_o,
+        section_boundaries=section_boundaries_o,
+        termini=(
+            TerminusRecord(
+                code="101-O",
+                route="101",
+                destination="Terminal",
+                busfull="Bus Full",
+            ),
+        ),
+    )
+    
+    # Inbound direction: 5 stops (different from outbound), 3 section boundaries
+    stops_i = (
+        StopRecord(
+            stop_id="S010",
+            name_tc="返回一",
+            name_en="Return Alpha",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S011",
+            name_tc="返回二",
+            name_en="Return Beta",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S012",
+            name_tc="返回三",
+            name_en="Return Gamma",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S013",
+            name_tc="返回四",
+            name_en="Return Delta",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S014",
+            name_tc="返回五",
+            name_en="Return Epsilon",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+    )
+    sequences_i = (
+        SequenceRecord("101", "I", "1", 1, "S010", record_kind="stop"),
+        SequenceRecord("101", "I", "1", 2, "S011", record_kind="stop"),
+        SequenceRecord("101", "I", "1", 3, "S012", record_kind="stop"),
+        SequenceRecord("101", "I", "1", 4, "S013", record_kind="stop"),
+        SequenceRecord("101", "I", "1", 5, "S014", record_kind="stop"),
+    )
+    section_boundaries_i = (
+        SectionBoundary(
+            sect_id="SECT2",
+            sequence=998,
+            next_stop_seq=2,
+            fare_amount="$4.0",
+            route_id="101",
+        ),
+        SectionBoundary(
+            sect_id="SECT3",
+            sequence=999,
+            next_stop_seq=3,
+            fare_amount="$6.0",
+            route_id="101",
+        ),
+        SectionBoundary(
+            sect_id="SECT4",
+            sequence=1000,
+            next_stop_seq=4,
+            fare_amount="$8.0",
+            route_id="101",
+        ),
+    )
+    route_view_i = RouteView(
+        selection=RouteSelection("101", "I", "1"),
+        stops=stops_i,
+        sequences=sequences_i,
+        section_boundaries=section_boundaries_i,
+        termini=(
+            TerminusRecord(
+                code="101-I",
+                route="101",
+                destination="Origin",
+                busfull="Full",
+            ),
+        ),
+    )
+    
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="10.0",
+                route_seq=1,
+                section_fares=(),
+            ),
+            RouteFareRecord(
+                route_id="101-I",
+                company_code="KMB",
+                route_name_en="101",
+                full_fare="10.0",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    workbook_metadata = {
+        "source_id": "test_workbook",
+        "sha256": "def456",
+        "cache_status": "fresh",
+    }
+    
+    report = run_generation_multi(
+        route_views=(route_view_o, route_view_i),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check single project-level HOF item
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert len(hof_items) == 1
+    assert hof_items[0].item_key == "project"
+    assert hof_items[0].status in ("complete", "partial"), f"HOF generation failed: {hof_items[0].warnings}"
+    
+    # Load and inspect accumulated HOF
+    hof_db_path = temp_project_dir / "hof" / "project_hof.db"
+    assert hof_db_path.exists(), "HOF DB file should exist"
+    
+    # Parse HOF using HOF library
+    from HOF import HOF_Hanover
+    
+    hof = HOF_Hanover()
+    hof.load_from_db(str(hof_db_path))
+    
+    # Check that HOF has ONE infosystem record (for paired route 101)
+    assert len(hof.infosystem) == 1, "Paired routes should create ONE infosystem record"
+    info = hof.infosystem[0]
+    
+    # Check outbound list (list1) has 3 stops from O direction
+    list1_names = info.busstop_list1_class._busstops
+    list1_ids = info.busstop_list1_class.bustops_withid
+    
+    # Filter out synthetic records (welcome/thank-you) and PHTH, preserving order
+    regular_stops_o_indices = [
+        i for i, name in enumerate(list1_names)
+        if not name.startswith('~') and not name.startswith('#')
+        and "PleaseHoldTheHandrail" not in name
+    ]
+    regular_stops_o_names = [list1_names[i] for i in regular_stops_o_indices]
+    regular_stops_o_ids = [list1_ids[i] for i in regular_stops_o_indices]
+    
+    # Assert exact order: _Origin, Origin, _Midpoint, Midpoint, _Terminal, Terminal
+    assert len(regular_stops_o_names) == 6, f"Expected 6 O-direction stops, got {len(regular_stops_o_names)}"
+    expected_o_order = [
+        "_Origin", "Origin",
+        "_Midpoint", "Midpoint",
+        "_Terminal", "Terminal"
+    ]
+    for i, (expected_name, actual_name) in enumerate(zip(expected_o_order, regular_stops_o_names)):
+        assert actual_name == expected_name, \
+            f"O-direction position {i}: expected '{expected_name}', got '{actual_name}'"
+    assert regular_stops_o_names == expected_o_order, \
+        f"O-direction stop order incorrect: {regular_stops_o_names}"
+    
+    # Check inbound list (list2) has 5 stops from I direction
+    list2_names = info.busstop_list2_class._busstops
+    list2_ids = info.busstop_list2_class.bustops_withid
+    
+    # Filter out synthetic records (welcome/thank-you) and PHTH, preserving order
+    regular_stops_i_indices = [
+        i for i, name in enumerate(list2_names)
+        if not name.startswith('~') and not name.startswith('#')
+        and "PleaseHoldTheHandrail" not in name
+    ]
+    regular_stops_i_names = [list2_names[i] for i in regular_stops_i_indices]
+    regular_stops_i_ids = [list2_ids[i] for i in regular_stops_i_indices]
+    
+    # Assert exact order: _Return Alpha, Return Alpha, ..., _Return Epsilon, Return Epsilon
+    assert len(regular_stops_i_names) == 10, f"Expected 10 I-direction stops, got {len(regular_stops_i_names)}"
+    expected_i_order = [
+        "_Return Alpha", "Return Alpha",
+        "_Return Beta", "Return Beta",
+        "_Return Gamma", "Return Gamma",
+        "_Return Delta", "Return Delta",
+        "_Return Epsilon", "Return Epsilon"
+    ]
+    for i, (expected_name, actual_name) in enumerate(zip(expected_i_order, regular_stops_i_names)):
+        assert actual_name == expected_name, \
+            f"I-direction position {i}: expected '{expected_name}', got '{actual_name}'"
+    assert regular_stops_i_names == expected_i_order, \
+        f"I-direction stop order incorrect: {regular_stops_i_names}"
+    
+    # Check that list IDs are parallel to names
+    assert len(list1_ids) == len(list1_names), "List1 IDs must be parallel to names"
+    assert len(list2_ids) == len(list2_names), "List2 IDs must be parallel to names"
+    
+    # Verify IDs resolve to stopreporter records (all entries)
+    name_to_id = {stop.name: stop.busstopID for stop in hof.stopreporter}
+    for name, expected_id in zip(list1_names, list1_ids):
+        assert name in name_to_id, f"Name {name} not found in stopreporter"
+        assert expected_id == name_to_id[name], f"ID mismatch for {name}"
+    for name, expected_id in zip(list2_names, list2_ids):
+        assert name in name_to_id, f"Name {name} not found in stopreporter"
+        assert expected_id == name_to_id[name], f"ID mismatch for {name}"
+    
+    # Verify ID alignment at exact positions for regular stops
+    # Each regular stop name must have a matching ID at the same position
+    for i, (name, stop_id) in enumerate(zip(regular_stops_o_names, regular_stops_o_ids)):
+        expected_id = name_to_id[name]
+        assert stop_id == expected_id, \
+            f"O-direction position {i}: ID mismatch for '{name}' - expected {expected_id}, got {stop_id}"
+
+    for i, (name, stop_id) in enumerate(zip(regular_stops_i_names, regular_stops_i_ids)):
+        expected_id = name_to_id[name]
+        assert stop_id == expected_id, \
+            f"I-direction position {i}: ID mismatch for '{name}' - expected {expected_id}, got {stop_id}"
+    
+    # Check direction labels from terminal stops
+    assert len(hof.ddu) >= 1
+    # Find the DDU record for route 101
+    ddu = [d for d in hof.ddu if d.RTNO == "101"][0]
+    assert ddu.Outbound_dir == "Terminal", "O direction label should be from last O stop"
+    assert ddu.Inbound_dir == "Return Epsilon", "I direction label should be from last I stop"
+    
+    # Check DDU section counts match each direction independently
+    assert ddu.sectiontimes_Y == 1, "O direction has 1 section boundary"
+    assert ddu.sectiontimes_Z == 3, "I direction has 3 section boundaries"
+
+
+def test_run_generation_multi_independent_and_paired_routes(
+    temp_project_dir, temp_audio_dir, temp_asset_dir
+):
+    """Test that independent routes and paired routes coexist correctly.
+    
+    Route 101 O+I should pair, route 202 Y should be independent.
+    """
+    # Route 101 O
+    route_101_o = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=(StopRecord(stop_id="S001", name_en="A", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),),
+        sequences=(SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),),
+        section_boundaries=(SectionBoundary("SECT1", 998, 2, "$5.0", "101"),),
+        termini=(TerminusRecord("101-O", "101", "A"),),
+    )
+    
+    # Route 101 I (pairs with O)
+    route_101_i = RouteView(
+        selection=RouteSelection("101", "I", "1"),
+        stops=(
+            StopRecord(stop_id="S010", name_en="B", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
+            StopRecord(stop_id="S011", name_en="C", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("101", "I", "1", 1, "S010", record_kind="stop"),
+            SequenceRecord("101", "I", "1", 2, "S011", record_kind="stop"),
+        ),
+        section_boundaries=(
+            SectionBoundary("SECT2", 998, 2, "$4.0", "101"),
+            SectionBoundary("SECT3", 999, 3, "$6.0", "101"),
+        ),
+        termini=(TerminusRecord("101-I", "101", "C"),),
+    )
+    
+    # Route 202 Y (independent, no pair)
+    route_202_y = RouteView(
+        selection=RouteSelection("202", "Y", "bus"),
+        stops=(StopRecord(stop_id="S020", name_en="D", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),),
+        sequences=(SequenceRecord("202", "Y", "bus", 1, "S020", record_kind="stop"),),
+        section_boundaries=(SectionBoundary("SECT4", 998, 2, "$7.0", "202"),),
+        termini=(TerminusRecord("202-Y", "202", "D"),),
+    )
+    
+    fare_dataset = FareDataset(routes=(), source_url="https://example.com", source_sha256="abc", cache_status="fresh")
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    workbook_metadata = {"source_id": "test", "sha256": "def", "cache_status": "fresh"}
+    
+    report = run_generation_multi(
+        route_views=(route_101_o, route_101_i, route_202_y),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Load HOF
+    hof_db_path = temp_project_dir / "hof" / "project_hof.db"
+    assert hof_db_path.exists()
+    
+    from HOF import HOF_Hanover
+    hof = HOF_Hanover()
+    hof.load_from_db(str(hof_db_path))
+    
+    # Should have 2 infosystem records: one for paired 101, one for independent 202
+    assert len(hof.infosystem) == 2, "Should have 2 infosystem records (1 paired + 1 independent)"
+    
+    # Should have 2 DDU records
+    assert len(hof.ddu) == 2
+    
+    # Check 101 (paired)
+    ddu_101 = [d for d in hof.ddu if d.RTNO == "101"][0]
+    assert ddu_101.sectiontimes_Y == 1, "101 O has 1 section"
+    assert ddu_101.sectiontimes_Z == 2, "101 I has 2 sections"
+    assert ddu_101.Inbound_dir != "(unresolved)", "101 I direction should be resolved"
+    
+    # Check 202 (independent)
+    ddu_202 = [d for d in hof.ddu if d.RTNO == "202"][0]
+    assert ddu_202.sectiontimes_Y == 1, "202 Y has 1 section"
+    assert ddu_202.sectiontimes_Z == -1, "202 has no opposite direction"
+    assert ddu_202.Inbound_dir == "(unresolved)", "202 opposite should be unresolved"
+
+
+def test_run_generation_one_view_missing_direction_unresolved(
+    temp_project_dir, temp_audio_dir, temp_asset_dir
+):
+    """Assert one-view run_generation() completes with missing-direction diagnostics.
+    
+    No fabricated reverse list should be created. Report should include unresolved field warning.
+    """
+    stops = (
+        StopRecord(
+            stop_id="S001",
+            name_tc="第一",
+            name_en="First",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S002",
+            name_tc="第二",
+            name_en="Second",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+        StopRecord(
+            stop_id="S003",
+            name_tc="第三",
+            name_en="Third",
+            audio_tc="canton.mp3",
+            audio_en="english.mp3",
+            audio_pth="mandarin.mp3",
+        ),
+    )
+    sequences = (
+        SequenceRecord("202", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("202", "Y", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("202", "Y", "bus", 3, "S003", record_kind="stop"),
+    )
+    section_boundaries = (
+        SectionBoundary(
+            sect_id="SECT1",
+            sequence=998,
+            next_stop_seq=2,
+            fare_amount="$5.0",
+            route_id="202",
+        ),
+        SectionBoundary(
+            sect_id="SECT2",
+            sequence=999,
+            next_stop_seq=3,
+            fare_amount="$7.0",
+            route_id="202",
+        ),
+    )
+    route_view = RouteView(
+        selection=RouteSelection("202", "Y", "bus"),
+        stops=stops,
+        sequences=sequences,
+        section_boundaries=section_boundaries,
+        termini=(
+            TerminusRecord(
+                code="202-Y",
+                route="202",
+                destination="Third Terminal",
+                busfull="Bus Full",
+            ),
+            TerminusRecord(
+                code="202-Z",
+                route="202",
+                destination="First Terminal",
+                busfull="Full",
+            ),
+        ),
+    )
+    
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="202-Y",
+                company_code="KMB",
+                route_name_en="202",
+                full_fare="8.0",
+                route_seq=1,
+                section_fares=(),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    
+    workbook_metadata = {
+        "source_id": "test_workbook",
+        "sha256": "def456",
+        "cache_status": "fresh",
+    }
+    
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    
+    # Check HOF item exists
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert len(hof_items) == 1
+    assert hof_items[0].status in ("complete", "partial")
+    
+    # Check that warnings include opposite_direction unresolved field
+    warnings_text = " ".join(str(w) for w in hof_items[0].warnings)
+    assert "opposite_direction" in warnings_text or "Unresolved HOF field: opposite_direction" in warnings_text, \
+        f"Warnings should mention opposite_direction unresolved: {hof_items[0].warnings}"
+    
+    # Load and inspect HOF
+    hof_db_path = temp_project_dir / "hof" / "202_Y_bus_hof.db"
+    assert hof_db_path.exists()
+    
+    from HOF import HOF_Hanover
+    
+    hof = HOF_Hanover()
+    hof.load_from_db(str(hof_db_path))
+    
+    # Check infosystem
+    assert len(hof.infosystem) == 1
+    info = hof.infosystem[0]
+    
+    # Check Y direction list has stops
+    list1_names = info.busstop_list1_class._busstops
+    regular_stops_y = [
+        name for name in list1_names 
+        if not name.startswith('~') and not name.startswith('#') 
+        and "PleaseHoldTheHandrail" not in name
+    ]
+    assert len(regular_stops_y) == 6  # 3 stops × 2 variants
+    assert "_First" in regular_stops_y
+    assert "First" in regular_stops_y
+    assert "_Third" in regular_stops_y
+    assert "Third" in regular_stops_y
+    
+    # Check Z direction list is empty or contains only empty string (no real stops fabricated)
+    list2_names = info.busstop_list2_class._busstops
+    non_empty_list2 = [name for name in list2_names if name]
+    assert len(non_empty_list2) == 0, "Z direction list should not fabricate real stops without opposite_view"
+    
+    # Check DDU
+    assert len(hof.ddu) >= 1
+    ddu = [d for d in hof.ddu if d.RTNO == "202"][0]
+    
+    # Y direction should have terminal label
+    assert ddu.Outbound_dir == "Third"
+    
+    # Z direction should be marked unresolved
+    assert ddu.Inbound_dir == "(unresolved)"
+    
+    # Y direction section count should be correct
+    assert ddu.sectiontimes_Y == 2
+    
+    # Z direction section count should be -1 (unresolved placeholder)
+    assert ddu.sectiontimes_Z == -1

@@ -1383,6 +1383,15 @@ def run_generation_multi(
         hof_warnings = []
         hof_unresolved = []
         
+        # Build pairing lookup: (route, route_type, bound) -> RouteView
+        view_lookup = {}
+        for rv in route_views:
+            key = (rv.selection.route, rv.selection.route_type, rv.selection.bound)
+            view_lookup[key] = rv
+
+        # Track which routes have been processed for HOF (to avoid duplicate pairing)
+        hof_processed_views = set()
+
         for route_view in route_views:
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
             
@@ -1542,27 +1551,59 @@ def run_generation_multi(
                     )
             
             # HOF family - accumulate into project-level HOF
+            # For paired routes, process only once (on the first route of the pair)
             if "hof" in options.families:
+                # Check if this view was already processed as part of a pair
+                view_key = (route_view.selection.route, route_view.selection.route_type, route_view.selection.bound)
+                if view_key in hof_processed_views:
+                    # Skip HOF processing - already handled as opposite_view
+                    continue
+
                 try:
+                    # Find opposite direction view for pairing
+                    opposite_view = None
+                    opposite_key = None
+                    candidates = []
+                    for key, view in view_lookup.items():
+                        if (key[0] == route_view.selection.route and
+                            key[1] == route_view.selection.route_type and
+                            key[2] != route_view.selection.bound):
+                            candidates.append((key, view))
+
+                    # Only pair if exactly one opposite bound exists
+                    if len(candidates) == 1:
+                        opposite_key, opposite_view = candidates[0]
+                        # Mark opposite as processed so we don't process it again
+                        hof_processed_views.add(opposite_key)
+
+                    # Collect all termini from both directions for paired routes
+                    all_termini = route_view.termini
+                    if opposite_view is not None:
+                        all_termini = route_view.termini + opposite_view.termini
+
                     hof_result = build_hof_from_route(
                         route_view=route_view,
                         fare_dataset=fare_dataset,
                         route_fare_list=route_fare_list,
-                        termini=route_view.termini,
+                        termini=all_termini,  # Pass all termini for paired routes
                         display_system=options.display_system,
                         audio_root=options.audio_root,
                         hof=accumulated_hof,  # Pass accumulated HOF
                         name="Project HOF" if accumulated_hof is None else None,
-                        reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
+                        reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {},
+                        opposite_view=opposite_view,
                     )
-                    
+
+                    # Mark this view as processed
+                    hof_processed_views.add(view_key)
+
                     # Store accumulated HOF for next route
                     accumulated_hof = hof_result.hof
-                    
+
                     # Collect warnings and unresolved fields
                     hof_warnings.extend(hof_result.warnings)
                     hof_unresolved.extend(hof_result.unresolved)
-                    
+
                 except Exception as exc:
                     all_results.append(
                         GenerationItemResult(

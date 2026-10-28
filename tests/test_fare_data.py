@@ -824,3 +824,70 @@ def test_feature_validation_handles_missing_optional_properties(mock_urlopen, tm
     assert route.company_code == ""
     assert route.route_name_en == ""
     assert route.last_update_date == ""
+
+
+# Task 5 Follow-up: find_route_fare must not return opposite bound's data
+
+def test_find_route_fare_with_bound_does_not_fallback_to_wrong_route_seq():
+    """When bound Z requested but only route_seq=1 exists with multiple routes, should return None."""
+    fare_dataset = FareDataset(routes=(
+        RouteFareRecord(
+            route_id="88X",
+            route_seq=1,  # Y-bound only
+            full_fare="18.0",
+        ),
+        RouteFareRecord(
+            route_id="99R",  # Another route exists - not legacy single-record dataset
+            route_seq=1,
+            full_fare="10.0",
+        ),
+    ))
+    
+    # Request Z-bound (route_seq=2) for 88X, should not get Y-bound (route_seq=1)
+    result = find_route_fare(fare_dataset, "88X", "Z")
+    
+    assert result is None, "Should not return route_seq=1 when Z-bound (route_seq=2) requested in multi-record dataset"
+
+
+def test_find_route_fare_with_bound_rejects_duplicate_route_seq():
+    """When multiple records with same route_id and route_seq exist, should return None."""
+    fare_dataset = FareDataset(routes=(
+        RouteFareRecord(
+            route_id="88X",
+            route_seq=2,
+            full_fare="18.0",
+        ),
+        RouteFareRecord(
+            route_id="88X",
+            route_seq=2,  # Duplicate route_seq=2
+            full_fare="20.0",
+        ),
+    ))
+    
+    # Request Z-bound with duplicate route_seq=2 records
+    result = find_route_fare(fare_dataset, "88X", "Z")
+    
+    assert result is None, "Should return None when duplicate route_seq records exist"
+
+
+def test_find_route_fare_composite_key_takes_precedence():
+    """Composite route-bound identifier (e.g., '88X-Y') should match before route_seq logic."""
+    fare_dataset = FareDataset(routes=(
+        RouteFareRecord(
+            route_id="88X-Y",  # Composite key
+            route_seq=1,
+            full_fare="18.0",
+        ),
+        RouteFareRecord(
+            route_id="88X",
+            route_seq=1,
+            full_fare="99.0",
+        ),
+    ))
+    
+    # Should match composite key "88X-Y" first
+    result = find_route_fare(fare_dataset, "88X", "Y")
+    
+    assert result is not None
+    assert result.route_id == "88X-Y"
+    assert result.full_fare == "18.0"

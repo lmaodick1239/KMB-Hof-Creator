@@ -110,43 +110,43 @@ def fetch_json_bus(
 ) -> FareDataset:
     """
     Fetch JSON_BUS GeoJSON over HTTPS, validate, normalize, and cache.
-    
+
     Args:
         url: The JSON_BUS.json URL (default: approved gov.hk URL)
         timeout: Bounded timeout in seconds
         cache_dir: Optional cache directory for last-known-good bytes
-        
+
     Returns:
         FareDataset with route/full-fare records and cache metadata
-        
+
     Raises:
         FareDataError: On fetch failure, validation failure, or corrupt cache
     """
     cache_path = _get_cache_path(cache_dir, url) if cache_dir else None
-    
+
     # Attempt fresh fetch
     try:
         raw_bytes = _fetch_url(url, timeout)
         sha256_hash = hashlib.sha256(raw_bytes).hexdigest()
-        
+
         # Validate and parse
         data = _validate_geojson(raw_bytes)
         routes = _normalize_geojson_features(data)
-        
+
         # Cache successful fetch
         if cache_path:
             _write_cache(cache_path, url, sha256_hash, raw_bytes)
-        
+
         from datetime import datetime, timezone
         timestamp = datetime.now(timezone.utc).isoformat()
-        
+
         return FareDataset(
             routes=routes,
             source_url=url,
             source_sha256=sha256_hash,
             cache_status="fresh"
         )
-        
+
     except (URLError, HTTPError, FareDataError) as fetch_error:
         # Try cache fallback
         if cache_path and cache_path.exists():
@@ -154,7 +154,7 @@ def fetch_json_bus(
                 cache_entry = _read_cache(cache_path, url)
                 data = _validate_geojson(cache_entry.raw_bytes)
                 routes = _normalize_geojson_features(data)
-                
+
                 return FareDataset(
                     routes=routes,
                     source_url=cache_entry.url,
@@ -165,7 +165,7 @@ def fetch_json_bus(
                 raise FareDataError(
                     f"Fetch failed and cache invalid: {fetch_error}; {cache_error}"
                 ) from cache_error
-        
+
         # No cache available
         raise FareDataError(f"Fetch failed and no cache available: {fetch_error}") from fetch_error
 
@@ -173,38 +173,38 @@ def fetch_json_bus(
 def parse_section_fares(fare_records: list[dict[str, Any]]) -> tuple[FareRecord, ...]:
     """
     Parse explicit section-fare records using the FARE contract.
-    
+
     Args:
         fare_records: List of dicts with ROUTE_ID, ROUTE_SEQ, DAY_CODE,
                      ON_SEQ, OFF_SEQ, PRICE, LAST_UPDATE_DATE keys
-                     
+
     Returns:
         Tuple of validated FareRecord instances
-        
+
     Raises:
         FareDataError: On missing required keys or invalid types
     """
     required_keys = {"ROUTE_ID", "ROUTE_SEQ", "DAY_CODE", "ON_SEQ", "OFF_SEQ", "PRICE"}
     results: list[FareRecord] = []
-    
+
     for idx, record in enumerate(fare_records):
         missing = required_keys - set(record.keys())
         if missing:
             raise FareDataError(
                 f"Section fare record {idx} missing required keys: {missing}"
             )
-        
+
         try:
             # Normalize ROUTE_ID to string
             route_id = str(record["ROUTE_ID"])
             if isinstance(record["ROUTE_ID"], float) and record["ROUTE_ID"] == int(record["ROUTE_ID"]):
                 route_id = str(int(record["ROUTE_ID"]))
-            
+
             # Normalize PRICE to string
             price = str(record["PRICE"])
             if isinstance(record["PRICE"], (int, float)):
                 price = str(record["PRICE"])
-            
+
             fare = FareRecord(
                 route_id=route_id,
                 route_seq=int(record["ROUTE_SEQ"]),
@@ -215,12 +215,12 @@ def parse_section_fares(fare_records: list[dict[str, Any]]) -> tuple[FareRecord,
                 last_update_date=record.get("LAST_UPDATE_DATE", "")
             )
             results.append(fare)
-            
+
         except (ValueError, TypeError) as e:
             raise FareDataError(
                 f"Section fare record {idx} has invalid types: {e}"
             ) from e
-    
+
     return tuple(results)
 
 
@@ -232,7 +232,7 @@ class SectionFareConflict:
     on_seq: int
     off_seq: int
     candidates: tuple[FareRecord, ...]
-    
+
     def describe(self) -> str:
         """Describe the conflict with candidate details."""
         prices = ", ".join(f"{fare.price} (DAY_CODE={fare.day_code})" for fare in self.candidates)
@@ -248,17 +248,17 @@ def validate_section_fares(
 ) -> tuple[SectionFareConflict, ...]:
     """
     Validate section fare records and detect conflicts.
-    
+
     Groups FARE records by (route_id, route_seq, on_seq, off_seq) and detects
     conflicts where multiple records with different prices or day_codes exist
     for the same exact section.
-    
+
     Args:
         section_fares: Tuple of section fare records to validate
-        
+
     Returns:
         Tuple of SectionFareConflict for each conflicting group
-        
+
     Note:
         Returns empty tuple if no conflicts found. Conflicts occur when
         multiple records exist for the same exact key with different
@@ -269,7 +269,7 @@ def validate_section_fares(
     for fare in section_fares:
         key = (fare.route_id, fare.route_seq, fare.on_seq, fare.off_seq)
         groups.setdefault(key, []).append(fare)
-    
+
     # Find conflicts (multiple records with different day_code/price)
     conflicts: list[SectionFareConflict] = []
     for (route_id, route_seq, on_seq, off_seq), fare_list in groups.items():
@@ -284,7 +284,7 @@ def validate_section_fares(
                     off_seq=off_seq,
                     candidates=tuple(fare_list)
                 ))
-    
+
     return tuple(conflicts)
 
 
@@ -294,14 +294,14 @@ def resolve_route_fares(
 ) -> tuple[RouteFareRecord, ...]:
     """
     Resolve section fares for routes with explicit matching.
-    
+
     Args:
         fare_dataset: Dataset with route/full-fare records from GeoJSON
         section_fares: Optional explicit section-fare records to match
-        
+
     Returns:
         Tuple of RouteFareRecord with matched section_fares populated
-        
+
     Note:
         Returns unresolved (empty section_fares) when no matching record exists.
         Never derives section fares from fullFare.
@@ -314,13 +314,13 @@ def resolve_route_fares(
         for fare in section_fares:
             key = (fare.route_id, fare.route_seq)
             section_index.setdefault(key, []).append(fare)
-    
+
     # Match section fares to routes
     results: list[RouteFareRecord] = []
     for route in fare_dataset.routes:
         key = (route.route_id, route.route_seq)
         matched_fares = tuple(section_index.get(key, []))
-        
+
         # Return route with matched section fares (or empty tuple if unresolved)
         results.append(RouteFareRecord(
             route_id=route.route_id,
@@ -331,7 +331,7 @@ def resolve_route_fares(
             last_update_date=route.last_update_date,
             section_fares=matched_fares
         ))
-    
+
     return tuple(results)
 
 
@@ -340,19 +340,71 @@ def find_route_fare(
     route_id: str,
     bound: str = "",
 ) -> RouteFareRecord | None:
-    """Find a route fare using legacy or government identifiers."""
+    """
+    Find a route fare using legacy or government identifiers.
+
+    When bound is provided, attempts to match by:
+    1. Composite key {route_id}-{bound}
+    2. Unique route record with route_id and route_seq derived from bound (Y/O=1, Z/I=2)
+    3. Legacy single-record fallback: only when entire dataset has exactly one record
+
+    When NO bound provided:
+    4. Exact route_id match when exactly one record exists for route_id
+    5. Single match starting with {route_id}- (disambiguation)
+
+    Returns None when:
+    - Bound provided but requested route_seq not found in multi-record dataset
+    - Multiple records exist for the same route_id and route_seq (ambiguous)
+    """
     if fare_dataset is None:
         return None
+
+    # Try composite key with bound
     composite = f"{route_id}-{bound}" if bound else route_id
-    for route in fare_dataset.routes:
-        if route.route_id == composite:
-            return route
-    for route in fare_dataset.routes:
-        if route.route_id == route_id:
-            return route
-    matches = [route for route in fare_dataset.routes if route.route_id.startswith(f"{route_id}-")]
-    if len(matches) == 1:
-        return matches[0]
+    composite_matches = [route for route in fare_dataset.routes if route.route_id == composite]
+
+    # Finding 5: Reject ambiguous duplicate composite matches
+    if len(composite_matches) > 1:
+        # Multiple records with the same composite route_id-bound key - ambiguous
+        return None
+    elif len(composite_matches) == 1:
+        return composite_matches[0]
+
+    # Count total records matching route_id
+    route_id_matches = [route for route in fare_dataset.routes if route.route_id == route_id]
+
+    # When bound provided, try route_seq matching
+    if bound:
+        # Map bound to expected route_seq: Y/O typically 1, Z/I typically 2
+        expected_seq = 1 if bound in ("Y", "O") else 2 if bound in ("Z", "I") else None
+        if expected_seq is not None:
+            # Find all matches with route_id and expected route_seq
+            seq_matches = [route for route in route_id_matches if route.route_seq == expected_seq]
+
+            # Return match only if exactly one (reject duplicates)
+            if len(seq_matches) == 1:
+                return seq_matches[0]
+            elif len(seq_matches) > 1:
+                # Duplicate route_seq records - ambiguous, return None
+                return None
+
+            # No match with expected route_seq
+            # Legacy fallback: only if entire dataset has exactly one record
+            if len(fare_dataset.routes) == 1 and len(route_id_matches) == 1:
+                return route_id_matches[0]
+
+            # Multi-record dataset but requested route_seq not found - return None
+            return None
+
+    # No bound provided - use exact route_id match when exactly one exists for this route_id
+    if len(route_id_matches) == 1:
+        return route_id_matches[0]
+
+    # Try single match with route_id prefix (disambiguation)
+    prefix_matches = [route for route in fare_dataset.routes if route.route_id.startswith(f"{route_id}-")]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+
     return None
 
 
@@ -374,7 +426,7 @@ def _fetch_url(url: str, timeout: int) -> bytes:
     """Fetch URL over HTTPS with bounded timeout."""
     if not url.startswith("https://"):
         raise FareDataError(f"URL must use HTTPS: {url}")
-    
+
     req = Request(url, headers={"User-Agent": "KMB-Hof-Creator"})
     with urlopen(req, timeout=timeout) as response:
         return response.read()
@@ -390,39 +442,39 @@ def _validate_geojson(raw_bytes: bytes) -> dict[str, Any]:
             data = json.loads(raw_bytes.decode("utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e2:
             raise FareDataError(f"Invalid JSON: {e}; {e2}") from e2
-    
+
     if not isinstance(data, dict):
         raise FareDataError("Top-level JSON must be an object")
-    
+
     if data.get("type") != "FeatureCollection":
         raise FareDataError(
             f"Expected type 'FeatureCollection', got '{data.get('type')}'"
         )
-    
+
     if "features" not in data:
         raise FareDataError("Missing 'features' key in FeatureCollection")
-    
+
     if not isinstance(data["features"], list):
         raise FareDataError("'features' must be a list")
-    
+
     return data
 
 
 def _normalize_geojson_features(data: dict[str, Any]) -> tuple[RouteFareRecord, ...]:
     """Normalize GeoJSON features into RouteFareRecord instances."""
     results: list[RouteFareRecord] = []
-    
+
     for idx, feature in enumerate(data["features"]):
         if not isinstance(feature, dict):
             raise FareDataError(f"Feature {idx} is not an object")
-        
+
         if feature.get("type") != "Feature":
             raise FareDataError(f"Feature {idx} type is not 'Feature'")
-        
+
         props = feature.get("properties", {})
         if not isinstance(props, dict):
             raise FareDataError(f"Feature {idx} properties is not an object")
-        
+
         # Extract and normalize required fields
         try:
             route_id_value = props.get("ROUTE_ID", props.get("routeNameE", props.get("routeId", "")))
@@ -431,14 +483,14 @@ def _normalize_geojson_features(data: dict[str, Any]) -> tuple[RouteFareRecord, 
                 route_id_val = route_id_value
                 if route_id_val == int(route_id_val):
                     route_id = str(int(route_id_val))
-            
+
             route_seq = int(props.get("ROUTE_SEQ", props.get("routeSeq", 0)))
-            
+
             full_fare_value = props.get("FULL_FARE", props.get("fullFare", ""))
             full_fare = str(full_fare_value)
             if isinstance(full_fare_value, (int, float)):
                 full_fare = str(full_fare_value)
-            
+
             record = RouteFareRecord(
                 route_id=route_id,
                 company_code=str(props.get("COMPANY_CODE", props.get("companyCode", ""))),
@@ -449,12 +501,12 @@ def _normalize_geojson_features(data: dict[str, Any]) -> tuple[RouteFareRecord, 
                 section_fares=()  # Unresolved until explicitly matched
             )
             results.append(record)
-            
+
         except (ValueError, TypeError) as e:
             raise FareDataError(
                 f"Feature {idx} has invalid property types: {e}"
             ) from e
-    
+
     return tuple(results)
 
 
@@ -467,16 +519,16 @@ def _get_cache_path(cache_dir: Path, url: str) -> Path:
 def _write_cache(cache_path: Path, url: str, sha256: str, raw_bytes: bytes) -> None:
     """Write cache entry atomically with metadata."""
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    
+
     from datetime import datetime, timezone
     timestamp = datetime.now(timezone.utc).isoformat()
-    
+
     metadata = {
         "url": url,
         "timestamp": timestamp,
         "sha256": sha256
     }
-    
+
     # Write atomically using temp + rename
     temp_path = cache_path.with_suffix(".tmp")
     try:
@@ -486,7 +538,7 @@ def _write_cache(cache_path: Path, url: str, sha256: str, raw_bytes: bytes) -> N
             f.write(b"\n")
             # Write raw bytes
             f.write(raw_bytes)
-        
+
         temp_path.replace(cache_path)
     finally:
         if temp_path.exists():
@@ -502,23 +554,23 @@ def _read_cache(cache_path: Path, expected_url: str) -> CacheEntry:
             metadata = json.loads(metadata_line.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
             raise FareDataError(f"Corrupt cache metadata: {e}") from e
-        
+
         # Read raw bytes
         raw_bytes = f.read()
-    
+
     # Validate URL
     if metadata.get("url") != expected_url:
         raise FareDataError(
             f"Cache URL mismatch: expected {expected_url}, got {metadata.get('url')}"
         )
-    
+
     # Validate SHA-256
     actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     if metadata.get("sha256") != actual_sha256:
         raise FareDataError(
             f"Cache SHA-256 mismatch: expected {metadata.get('sha256')}, got {actual_sha256}"
         )
-    
+
     return CacheEntry(
         url=metadata["url"],
         timestamp=metadata["timestamp"],
