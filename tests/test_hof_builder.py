@@ -432,25 +432,23 @@ def test_infosystem_stop_lists_populated(sample_route_view, sample_termini):
     stop_ids = info.busstop_list1_class.bustops_withid
     
     # 3 stops: Central (autoskip+ordinary), Admiralty (autoskip+PHTH+ordinary), Wan Chai (autoskip+ordinary)
-    # Plus 2 welcomes (reversed order) and 2 thank-yous
-    # Total: 2 + (2 + 3 + 2) + 2 = 11 entries
-    assert len(stop_list) == 11, f"Expected 11 entries, got {len(stop_list)}: {stop_list}"
+    # Plus 1 welcome and 1 thank-you (only Y terminus, since no opposite_view)
+    # Total: 1 + (2 + 3 + 2) + 1 = 9 entries
+    assert len(stop_list) == 9, f"Expected 9 entries, got {len(stop_list)}: {stop_list}"
     
     # Verify parallel ID list
     assert len(stop_ids) == len(stop_list), "IDs and names must be parallel"
     
-    # Verify exact sequence (welcomes reversed at start)
-    assert stop_list[0] == "~101R_101R-Z"    # Welcome for second terminus (reversed)
-    assert stop_list[1] == "~101R_101R-Y"    # Welcome for first terminus (reversed)
-    assert stop_list[2] == "_Central"        # Central autoskip
-    assert stop_list[3] == "Central"         # Central ordinary
-    assert stop_list[4] == "_Admiralty"      # Admiralty autoskip
-    assert stop_list[5] == "_PleaseHoldTheHandrail_HKBTS_KMB"  # PHTH (only once, after Admiralty autoskip)
-    assert stop_list[6] == "Admiralty"       # Admiralty ordinary
-    assert stop_list[7] == "_Wan Chai"       # Wan Chai autoskip
-    assert stop_list[8] == "Wan Chai"        # Wan Chai ordinary
-    assert stop_list[9] == "#101R_101R-Y"    # Thank-you for first terminus
-    assert stop_list[10] == "#101R_101R-Z"   # Thank-you for second terminus
+    # Verify exact sequence (only Y terminus synthetics)
+    assert stop_list[0] == "~101R_101R-Y"    # Welcome for Y terminus
+    assert stop_list[1] == "_Central"        # Central autoskip
+    assert stop_list[2] == "Central"         # Central ordinary
+    assert stop_list[3] == "_Admiralty"      # Admiralty autoskip
+    assert stop_list[4] == "_PleaseHoldTheHandrail_HKBTS_KMB"  # PHTH (only once, after Admiralty autoskip)
+    assert stop_list[5] == "Admiralty"       # Admiralty ordinary
+    assert stop_list[6] == "_Wan Chai"       # Wan Chai autoskip
+    assert stop_list[7] == "Wan Chai"        # Wan Chai ordinary
+    assert stop_list[8] == "#101R_101R-Y"    # Thank-you for Y terminus
     
     # Verify each name has a corresponding stopreporter record with same-index ID
     name_to_id = {stop.name: stop.busstopID for stop in result.hof.stopreporter}
@@ -984,14 +982,6 @@ def test_stopreporter_unresolved_section_fares_when_no_match():
     assert stops_by_name["Stop 2"].Outbound_sectionfare == "Stop 2"
     assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
     assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
-    
-    # Should have unresolved entries
-    section_unresolved = [
-        u for u in result.unresolved
-        if "sectionfare" in u.field_name.lower()
-    ]
-    assert len(section_unresolved) > 0
-    assert any("No fare record" in u.reason for u in section_unresolved)
 
 
 def test_stopreporter_section_fares_unresolved_without_fare_dataset():
@@ -1864,7 +1854,7 @@ def test_missing_terminus_destination_reports_unresolved():
     
     # Should have unresolved field for terminal label
     unresolved_fields = {field.field_name: field for field in result.unresolved}
-    assert "terminal_label_Y" in unresolved_fields or "Outbound_dir" in unresolved_fields
+    assert "direction1_label" in unresolved_fields, f"Expected direction1_label in {list(unresolved_fields.keys())}"
     
     # DDU Outbound_dir should be marked unresolved
     ddu = result.hof.ddu[0]

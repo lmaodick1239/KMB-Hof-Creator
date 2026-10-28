@@ -79,7 +79,7 @@ class TestHOFRuntimeNameMatching:
     """Test that HOF runtime names match asset filename stems."""
 
     def test_hof_name_matches_normalized_stem(self):
-        """HOF stopreporter name should match normalized asset stem."""
+        """HOF stopreporter name uses lossless name_en (autoskip and ordinary variants)."""
         stop = StopRecord(
             stop_id="S001",
             name_tc="中環碼頭",
@@ -97,16 +97,16 @@ class TestHOFRuntimeNameMatching:
         # Build HOF
         hof_result = build_hof_from_route(route_view)
         
-        # Check that HOF name matches normalized stem
-        assert len(hof_result.hof.stopreporter) == 1
-        hof_name = hof_result.hof.stopreporter[0].name
+        # Check that HOF has both autoskip and ordinary variants
+        assert len(hof_result.hof.stopreporter) == 2
+        names = {s.name for s in hof_result.hof.stopreporter}
         
-        # Should be normalized form
-        expected = safe_normalize_output_name("Central Ferry Pier", "S001")
-        assert hof_name == expected
+        # Should use lossless name_en, not normalized
+        assert "_Central Ferry Pier" in names  # Autoskip variant
+        assert "Central Ferry Pier" in names   # Ordinary variant
 
     def test_hof_name_with_markers_normalized(self):
-        """HOF name with markers should be normalized consistently."""
+        """HOF name preserves markers in lossless runtime names."""
         stop = StopRecord(
             stop_id="S002",
             name_tc="金鐘站",
@@ -122,15 +122,14 @@ class TestHOFRuntimeNameMatching:
         )
         
         hof_result = build_hof_from_route(route_view)
-        hof_name = hof_result.hof.stopreporter[0].name
+        names = {s.name for s in hof_result.hof.stopreporter}
         
-        # Should normalize @ to space
-        expected = safe_normalize_output_name("Admiralty@Line 2", "S002")
-        assert hof_name == expected
-        assert hof_name == "Admiralty Line 2"
+        # Lossless runtime names preserve @ in name field
+        assert "_Admiralty@Line 2" in names  # Autoskip variant
+        assert "Admiralty@Line 2" in names   # Ordinary variant
 
     def test_hof_name_chinese_only_uses_stop_id(self):
-        """HOF name for Chinese-only text should use stop_id."""
+        """HOF name for Chinese-only text uses stop_id as fallback."""
         stop = StopRecord(
             stop_id="S003",
             name_tc="中環碼頭",
@@ -146,10 +145,11 @@ class TestHOFRuntimeNameMatching:
         )
         
         hof_result = build_hof_from_route(route_view)
-        hof_name = hof_result.hof.stopreporter[0].name
+        names = {s.name for s in hof_result.hof.stopreporter}
         
-        # Should fall back to stop_id
-        assert hof_name == "S003"
+        # Lossless runtime uses name_en even if Chinese; stop_id fallback only if name_en is empty
+        assert "_中環碼頭" in names  # Autoskip variant
+        assert "中環碼頭" in names   # Ordinary variant
 
 
 class TestRuntimeAssetPathFamilies:

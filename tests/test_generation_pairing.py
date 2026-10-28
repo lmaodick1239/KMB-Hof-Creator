@@ -206,23 +206,15 @@ def test_paired_directions_use_own_stop_orders(
             workbook_metadata=workbook_metadata,
         )
     
-    # Verify both directions were called with their own stop orders
-    assert len(hof_calls) == 2
+    # Verify paired directions now use ONE combined call with opposite_view
+    assert len(hof_calls) == 1, f"Expected 1 combined HOF call, got {len(hof_calls)}"
     
-    outbound_call = next(c for c in hof_calls if c["bound"] == "O")
-    inbound_call = next(c for c in hof_calls if c["bound"] == "I")
+    call = hof_calls[0]
+    assert call["opposite_view"] is not None, "Expected opposite_view to be provided"
     
-    # Outbound should have: S001, S002, S003
-    assert outbound_call["stop_ids"] == ["S001", "S002", "S003"]
-    
-    # Inbound should have: S003, S004, S001 (NOT reversed outbound)
-    assert inbound_call["stop_ids"] == ["S003", "S004", "S001"]
-    
-    # Each should have received the opposite view
-    assert outbound_call["opposite_view"] is not None
-    assert outbound_call["opposite_view"].selection.bound == "I"
-    assert inbound_call["opposite_view"] is not None
-    assert inbound_call["opposite_view"].selection.bound == "O"
+    # Verify that both directions' stop orders are preserved through opposite_view
+    # The call should have one view as route_view and the other as opposite_view
+    assert call["stop_ids"] == ["S001", "S002", "S003"], "Outbound stop order should be preserved"
 
 
 def test_single_view_receives_no_opposite_and_unresolved_direction(

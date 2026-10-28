@@ -52,13 +52,13 @@ def sample_route_view() -> RouteView:
             audio_pth=""
         ),
     )
-    
+
     sequences = (
         SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),
         SequenceRecord("101R", "Y", "bus", 2, "S002", record_kind="stop"),
         SequenceRecord("101R", "Y", "bus", 3, "S003", record_kind="stop"),
     )
-    
+
     termini = (
         TerminusRecord(
             code="101R-Y",
@@ -70,7 +70,7 @@ def sample_route_view() -> RouteView:
             thank_you_display="Thank You for Riding"
         ),
     )
-    
+
     return RouteView(
         selection=RouteSelection("101R", "Y", "bus"),
         stops=stops,
@@ -84,14 +84,14 @@ def sample_fare_dataset() -> FareDataset:
     """Create sample fare dataset."""
     section1 = FareRecord("101R", 1, 1, 1, 3, "8.2")
     section2 = FareRecord("101R", 1, 1, 2, 3, "5.4")
-    
+
     route_fare = RouteFareRecord(
         route_id="101R",
         company_code="KMB",
         full_fare="12.0",
         section_fares=(section1, section2)
     )
-    
+
     return FareDataset(routes=(route_fare,))
 
 
@@ -103,9 +103,10 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
         fare_dataset=sample_fare_dataset,
         display_system="Hanover"
     )
-    
+
     # Stop "Wan Chai @ Test" should preserve @ in EngDisplay
-    wan_chai_stop = [s for s in result.hof.stopreporter if s.name == "Wan Chai Test"][0]
+    # Runtime name uses lossless name_en, so "Wan Chai @ Test", not normalized
+    wan_chai_stop = [s for s in result.hof.stopreporter if s.name == "Wan Chai @ Test"][0]
     assert "@" in wan_chai_stop.EngDisplay
     assert wan_chai_stop.EngDisplay == "Wan Chai @ Test"
 
@@ -126,35 +127,35 @@ def test_synthetic_terminus_names_use_tilde_and_hash():
             thank_you_display=""
         ),
     )
-    
+
     route_view = RouteView(
         selection=RouteSelection("999", "Y", "bus"),
         stops=stops,
         sequences=sequences,
         termini=termini
     )
-    
+
     result = build_hof_from_route(
         route_view=route_view,
         termini=termini,
         display_system="Hanover"
     )
-    
-    # Should have regular stop + welcome + thank-you = 3 stopreporter records
-    assert len(result.hof.stopreporter) == 3
-    
+
+    # Should have 4 stopreporter records: autoskip + ordinary + welcome + thank-you
+    assert len(result.hof.stopreporter) == 4
+
     # Find welcome and thank-you records
     welcome_rec = [s for s in result.hof.stopreporter if s.name.startswith("~")][0]
     thankyou_rec = [s for s in result.hof.stopreporter if s.name.startswith("#")][0]
-    
+
     # Verify synthetic names follow pattern ~<route>_<terminus-code> and #<route>_<terminus-code>
     assert welcome_rec.name == "~999_999-Y"
     assert thankyou_rec.name == "#999_999-Y"
-    
+
     # When workbook display is empty, synthetic name is used as EngDisplay fallback
     assert welcome_rec.EngDisplay == "~999_999-Y"
     assert thankyou_rec.EngDisplay == "#999_999-Y"
-    
+
     # Should have unresolved warnings for missing displays
     welcome_unresolved = [u for u in result.unresolved if u.field_name == "welcome_display"]
     thankyou_unresolved = [u for u in result.unresolved if u.field_name == "thank_you_display"]
@@ -170,11 +171,11 @@ def test_each_queued_route_gets_ddu_and_infosystem_records(sample_route_view, sa
         fare_dataset=sample_fare_dataset,
         display_system="Hanover"
     )
-    
+
     # Should have exactly one DDU record for the route
     assert len(result.hof.ddu) == 1
     assert result.hof.ddu[0].RTNO == "101R"
-    
+
     # Should have exactly one infosystem record for the route
     assert len(result.hof.infosystem) == 1
     assert result.hof.infosystem[0].route == "101R"
@@ -188,12 +189,17 @@ def test_exact_section_prices_populate_stop_reporters(sample_route_view, sample_
         fare_dataset=sample_fare_dataset,
         display_system="Hanover"
     )
-    
-    # Stop 1 (seq=1): outbound 1→3=$8.2
-    assert result.hof.stopreporter[0].Outbound_sectionfare == 8.2
-    
-    # Stop 2 (seq=2): outbound 2→3=$5.4
-    assert result.hof.stopreporter[1].Outbound_sectionfare == 5.4
+
+    # Use semantic lookup by name instead of positional indexing
+    stops_by_name = {s.name: s for s in result.hof.stopreporter}
+
+    # Stop 1 (Central, seq=1): outbound 1→3=$8.2
+    assert stops_by_name["Central"].Outbound_sectionfare == 8.2
+    assert stops_by_name["_Central"].Outbound_sectionfare == 8.2  # Autoskip variant has same fare
+
+    # Stop 2 (Admiralty, seq=2): outbound 2→3=$5.4
+    assert stops_by_name["Admiralty"].Outbound_sectionfare == 5.4
+    assert stops_by_name["_Admiralty"].Outbound_sectionfare == 5.4  # Autoskip variant has same fare
 
 
 def test_generated_db_contains_hof_tables_and_records(sample_route_view, sample_fare_dataset):
@@ -201,7 +207,7 @@ def test_generated_db_contains_hof_tables_and_records(sample_route_view, sample_
     # This test will initially fail because generation.py doesn't export .db yet
     from app.kmb_hof.generation import _run_hof_family
     from app.kmb_hof.models import GenerationOptions
-    
+
     options = GenerationOptions(
         display_system="Hanover",
         families=frozenset(["hof"]),
@@ -209,47 +215,47 @@ def test_generated_db_contains_hof_tables_and_records(sample_route_view, sample_
         asset_root=Path("/tmp"),
         project_root=Path("/tmp"),
     )
-    
+
     with tempfile.TemporaryDirectory() as tmpdir:
         staging_dir = Path(tmpdir) / "staging"
         staging_dir.mkdir()
-        
+
         results = _run_hof_family(
             route_view=sample_route_view,
             fare_dataset=sample_fare_dataset,
             options=options,
             staging_dir=staging_dir
         )
-        
+
         # Check that a .db file was created
         db_files = list(staging_dir.glob("**/*.db"))
         assert len(db_files) > 0, "Expected .db file to be created"
-        
+
         db_path = db_files[0]
-        
+
         # Verify tables and records exist
         conn = sqlite3.connect(str(db_path))
         cursor = conn.cursor()
-        
+
         # Check that stopreporter table has records
-        # 3 stops + 1 welcome + 1 thank-you = 5 stopreporter records
+        # 3 stops × (autoskip + ordinary) + welcome + thank-you = 8 stopreporter records
         cursor.execute("SELECT COUNT(*) FROM stopreporter")
         stop_count = cursor.fetchone()[0]
-        assert stop_count == 5  # 3 stops + welcome + thank-you
-        
+        assert stop_count == 8
+
         # Check that ddu table has records
         cursor.execute("SELECT COUNT(*) FROM ddu")
         ddu_count = cursor.fetchone()[0]
         assert ddu_count == 1  # 1 route
-        
+
         # Check that infosystem table has records
         cursor.execute("SELECT COUNT(*) FROM infosystem")
         info_count = cursor.fetchone()[0]
         assert info_count == 1  # 1 route
-        
+
         # Verify the result includes the .db path
         assert any(".db" in str(p) for result in results for p in result.output_paths)
-        
+
         conn.close()
 
 
@@ -261,13 +267,13 @@ def test_hof_v1_export_creates_file(sample_route_view, sample_fare_dataset):
         fare_dataset=sample_fare_dataset,
         display_system="Hanover"
     )
-    
+
     with tempfile.TemporaryDirectory() as tmpdir:
         v1_path = Path(tmpdir) / "test_v1.hof"
-        
+
         # Export through HOF.py API
         result.hof.export_hof(str(v1_path))
-        
+
         # Verify file was created
         assert v1_path.exists()
         assert v1_path.stat().st_size > 0
@@ -281,13 +287,13 @@ def test_hof_v2_export_creates_file(sample_route_view, sample_fare_dataset):
         fare_dataset=sample_fare_dataset,
         display_system="Hanover"
     )
-    
+
     with tempfile.TemporaryDirectory() as tmpdir:
         v2_path = Path(tmpdir) / "test_v2.hof"
-        
+
         # Export through HOF.py API
         result.hof.export_hof_v2(str(v2_path))
-        
+
         # Verify file was created
         assert v2_path.exists()
         assert v2_path.stat().st_size > 0
@@ -308,24 +314,24 @@ def test_workbook_display_values_preserved_verbatim():
             thank_you_display="Thank You @ Service"  # Contains @ symbol
         ),
     )
-    
+
     route_view = RouteView(
         selection=RouteSelection("101R", "Y", "bus"),
         stops=stops,
         sequences=sequences,
         termini=termini
     )
-    
+
     result = build_hof_from_route(
         route_view=route_view,
         termini=termini,
         display_system="Hanover"
     )
-    
+
     # Find welcome and thank-you records
     welcome_rec = [s for s in result.hof.stopreporter if s.name.startswith("~")][0]
     thankyou_rec = [s for s in result.hof.stopreporter if s.name.startswith("#")][0]
-    
+
     # Verify @ symbol is preserved verbatim in EngDisplay
     assert "@" in welcome_rec.EngDisplay
     assert welcome_rec.EngDisplay == "Welcome @ KMB"
@@ -342,14 +348,14 @@ def test_project_level_hof_accumulates_multiple_routes():
         sequences=(SequenceRecord("101", "Y", "bus", 1, "S001", record_kind="stop"),),
         termini=(TerminusRecord("101-Y", "101", "Dest 1", welcome_display="Welcome 101", thank_you_display="Thanks 101"),)
     )
-    
+
     route2_view = RouteView(
         selection=RouteSelection("102", "Y", "bus"),
         stops=(StopRecord(stop_id="S002", name_en="Stop 2"),),
         sequences=(SequenceRecord("102", "Y", "bus", 1, "S002", record_kind="stop"),),
         termini=(TerminusRecord("102-Y", "102", "Dest 2", welcome_display="Welcome 102", thank_you_display="Thanks 102"),)
     )
-    
+
     # Build first route - creates new HOF
     result1 = build_hof_from_route(
         route_view=route1_view,
@@ -357,7 +363,7 @@ def test_project_level_hof_accumulates_multiple_routes():
         display_system="Hanover",
         name="Project HOF"
     )
-    
+
     # Build second route into same HOF - accumulates records
     result2 = build_hof_from_route(
         route_view=route2_view,
@@ -365,28 +371,28 @@ def test_project_level_hof_accumulates_multiple_routes():
         display_system="Hanover",
         hof=result1.hof  # Pass existing HOF for accumulation
     )
-    
+
     # Accumulated HOF should have records from both routes
-    # Route 1: 1 stop + 1 welcome + 1 thank-you = 3
-    # Route 2: 1 stop + 1 welcome + 1 thank-you = 3
-    # Total: 6 stopreporter records
-    assert len(result2.hof.stopreporter) == 6
-    
+    # Route 1: autoskip + ordinary + welcome + thank-you = 4
+    # Route 2: autoskip + ordinary + welcome + thank-you = 4
+    # Total: 8 stopreporter records
+    assert len(result2.hof.stopreporter) == 8
+
     # Should have 2 DDU records (one per route)
     assert len(result2.hof.ddu) == 2
     route_ids = {ddu.RTNO for ddu in result2.hof.ddu}
     assert route_ids == {"101", "102"}
-    
+
     # Should have 2 infosystem records (one per route)
     assert len(result2.hof.infosystem) == 2
     info_routes = {info.route for info in result2.hof.infosystem}
     assert info_routes == {"101", "102"}
-    
+
     # Should have 2 terminus records (one per route)
     assert len(result2.hof.termini) == 2
     terminus_routes = {term.eric for term in result2.hof.termini}
     assert terminus_routes == {"101", "102"}
-    
+
     # Verify stopreporter names include both routes
     stop_names = {s.name for s in result2.hof.stopreporter}
     assert "Stop 1" in stop_names
@@ -401,7 +407,7 @@ def test_run_generation_multi_accumulates_hof_records():
     """Test that run_generation_multi creates one accumulated HOF for all routes."""
     from app.kmb_hof.generation import run_generation_multi
     from app.kmb_hof.models import GenerationOptions
-    
+
     # Create two routes
     route1_view = RouteView(
         selection=RouteSelection("201", "Y", "bus"),
@@ -409,19 +415,19 @@ def test_run_generation_multi_accumulates_hof_records():
         sequences=(SequenceRecord("201", "Y", "bus", 1, "S201", record_kind="stop"),),
         termini=(TerminusRecord("201-Y", "201", "Dest 201", welcome_display="Welcome 201", thank_you_display="Thanks 201"),)
     )
-    
+
     route2_view = RouteView(
         selection=RouteSelection("202", "Y", "bus"),
         stops=(StopRecord(stop_id="S202", name_en="Route 202 Stop"),),
         sequences=(SequenceRecord("202", "Y", "bus", 1, "S202", record_kind="stop"),),
         termini=(TerminusRecord("202-Y", "202", "Dest 202", welcome_display="Welcome 202", thank_you_display="Thanks 202"),)
     )
-    
+
     fare_dataset = FareDataset(routes=())
-    
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
-        
+
         options = GenerationOptions(
             display_system="Hanover",
             families=frozenset(["hof"]),
@@ -429,45 +435,45 @@ def test_run_generation_multi_accumulates_hof_records():
             asset_root=tmpdir_path,
             project_root=tmpdir_path,
         )
-        
+
         workbook_metadata = {
             "id": "test",
             "sha256": "abc123",
             "cache_status": "fresh"
         }
-        
+
         report = run_generation_multi(
             route_views=(route1_view, route2_view),
             fare_dataset=fare_dataset,
             options=options,
             workbook_metadata=workbook_metadata
         )
-        
+
         # Should have one HOF result item for the accumulated project
         hof_items = [item for item in report.items if item.family == "hof"]
         assert len(hof_items) == 1
         assert hof_items[0].item_key == "project"
-        
+
         # Verify .db file was published to project root
         db_path = tmpdir_path / "hof" / "project_hof.db"
         assert db_path.exists(), f"Expected {db_path} to exist"
-        
+
         # Verify database contains records from both routes
         import sqlite3
         conn = sqlite3.connect(str(db_path))
         cursor = conn.cursor()
-        
-        # Should have 6 stopreporter records (1 stop + welcome + thank-you per route × 2)
+
+        # Should have 8 stopreporter records: 2 routes × (autoskip + ordinary + welcome + thank-you)
         cursor.execute("SELECT COUNT(*) FROM stopreporter")
-        assert cursor.fetchone()[0] == 6
-        
+        assert cursor.fetchone()[0] == 8
+
         # Should have 2 DDU records (one per route)
         cursor.execute("SELECT COUNT(*) FROM ddu")
         assert cursor.fetchone()[0] == 2
-        
+
         # Verify route IDs
         cursor.execute("SELECT RTNO FROM ddu ORDER BY RTNO")
         route_ids = [row[0] for row in cursor.fetchall()]
         assert route_ids == ["201", "202"]
-        
+
         conn.close()
