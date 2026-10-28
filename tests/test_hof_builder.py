@@ -138,6 +138,158 @@ def test_route_fare_list_missing_or_ambiguous_entry_does_not_invent_fares(sample
     assert stops_by_name["Wan Chai"].Inbound_sectionfare == "Wan Chai"
 
 
+def test_route_fare_list_paired_directions_with_distinct_feed_entries_and_non_reversed_stops(sample_fare_dataset):
+    """Task 3: Test distinct O/I feed entries map correctly to paired views with independent stop orders."""
+    # Create paired views with independent stop orders (not reversed)
+    # Outbound: S001 -> S002 -> S003
+    outbound_view = RouteView(
+        selection=RouteSelection("202", "O", "bus"),
+        stops=(
+            StopRecord("S001", name_tc="起點", name_en="Start", audio_tc="start_tc.mp3", audio_en="start_en.mp3"),
+            StopRecord("S002", name_tc="中站", name_en="Mid", audio_tc="mid_tc.mp3", audio_en="mid_en.mp3"),
+            StopRecord("S003", name_tc="終點", name_en="End", audio_tc="end_tc.mp3", audio_en="end_en.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("202", "O", "bus", 1, "S001", record_kind="stop"),
+            SequenceRecord("202", "O", "bus", 2, "S002", record_kind="stop"),
+            SequenceRecord("202", "O", "bus", 3, "S003", record_kind="stop"),
+        ),
+    )
+    
+    # Inbound: S004 -> S005 -> S006 (different stops, not reversed)
+    inbound_view = RouteView(
+        selection=RouteSelection("202", "I", "bus"),
+        stops=(
+            StopRecord("S004", name_tc="回起", name_en="ReturnStart", audio_tc="rs_tc.mp3", audio_en="rs_en.mp3"),
+            StopRecord("S005", name_tc="回中", name_en="ReturnMid", audio_tc="rm_tc.mp3", audio_en="rm_en.mp3"),
+            StopRecord("S006", name_tc="回終", name_en="ReturnEnd", audio_tc="re_tc.mp3", audio_en="re_en.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("202", "I", "bus", 1, "S004", record_kind="stop"),
+            SequenceRecord("202", "I", "bus", 2, "S005", record_kind="stop"),
+            SequenceRecord("202", "I", "bus", 3, "S006", record_kind="stop"),
+        ),
+    )
+    
+    # Distinct feed entries for each direction with correct stop_ids
+    route_fare_list = RouteFareList((
+        RouteFareListEntry("202", "O", "Start", "End", "kmb", 
+                          stop_ids=("S001", "S002", "S003"), 
+                          fares=("5.0", "8.0")),
+        RouteFareListEntry("202", "I", "ReturnStart", "ReturnEnd", "kmb",
+                          stop_ids=("S004", "S005", "S006"),
+                          fares=("6.0", "9.0")),
+    ), "test")
+    
+    result = build_hof_from_route(
+        route_view=outbound_view,
+        opposite_view=inbound_view,
+        fare_dataset=sample_fare_dataset,
+        route_fare_list=route_fare_list,
+    )
+    
+    stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
+    
+    # Outbound fares from O-bound feed entry
+    assert stops_by_name["Start"].Outbound_sectionfare == 5.0
+    assert stops_by_name["Mid"].Outbound_sectionfare == 8.0
+    assert stops_by_name["End"].Outbound_sectionfare == "End"
+    
+    # Inbound fares from I-bound feed entry  
+    assert stops_by_name["ReturnStart"].Inbound_sectionfare == 6.0
+    assert stops_by_name["ReturnMid"].Inbound_sectionfare == 9.0
+    assert stops_by_name["ReturnEnd"].Inbound_sectionfare == "ReturnEnd"
+    
+    # Cross-direction: outbound stops should have unresolved inbound fares
+    assert stops_by_name["Start"].Inbound_sectionfare == "Start"
+    assert stops_by_name["Mid"].Inbound_sectionfare == "Mid"
+    
+    # Cross-direction: inbound stops should have unresolved outbound fares
+    assert stops_by_name["ReturnStart"].Outbound_sectionfare == "ReturnStart"
+    assert stops_by_name["ReturnMid"].Outbound_sectionfare == "ReturnMid"
+
+
+def test_route_fare_list_length_mismatch_preserves_exact_fares(sample_fare_dataset):
+    """Task 3: Test malformed feed with length mismatch does not corrupt existing exact fares."""
+    route_view = RouteView(
+        selection=RouteSelection("101R", "O", "bus"),
+        stops=(
+            StopRecord("S001", name_tc="中環", name_en="Central", audio_tc="c_tc.mp3", audio_en="c_en.mp3"),
+            StopRecord("S002", name_tc="金鐘", name_en="Admiralty", audio_tc="a_tc.mp3", audio_en="a_en.mp3"),
+            StopRecord("S003", name_tc="灣仔", name_en="Wan Chai", audio_tc="w_tc.mp3", audio_en="w_en.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("101R", "O", "bus", 1, "S001", record_kind="stop"),
+            SequenceRecord("101R", "O", "bus", 2, "S002", record_kind="stop"),
+            SequenceRecord("101R", "O", "bus", 3, "S003", record_kind="stop"),
+        ),
+    )
+    
+    # Malformed entry: 3 stops but only 1 fare (should be 2)
+    route_fare_list = RouteFareList((
+        RouteFareListEntry("101R", "O", "Central", "Wan Chai", "kmb",
+                          stop_ids=("S001", "S002", "S003"),
+                          fares=("6.1",)),  # Wrong length!
+    ), "test")
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        fare_dataset=sample_fare_dataset,
+        route_fare_list=route_fare_list,
+    )
+    
+    stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
+    
+    # Malformed supplemental data should be rejected; FareDataset exact fares preserved
+    # Central: no exact fare in FareDataset, malformed supplemental rejected → returns name (from -1.0)
+    assert stops_by_name["Central"].Outbound_sectionfare == "Central"
+    # Admiralty: has exact fare from sample_fare_dataset (route_seq=1, on=2, off=3) = 8.2
+    assert stops_by_name["Admiralty"].Outbound_sectionfare == 8.2
+    # Wan Chai: destination, should return name
+    assert stops_by_name["Wan Chai"].Outbound_sectionfare == "Wan Chai"
+
+
+def test_route_fare_list_maps_by_stop_id_not_positional_order(sample_fare_dataset):
+    """Task 3: Test that feed fares map by stop_id, not by positional index in route sequences."""
+    route_view = RouteView(
+        selection=RouteSelection("303", "O", "bus"),
+        stops=(
+            StopRecord("S101", name_tc="站一", name_en="Stop1", audio_tc="s1_tc.mp3", audio_en="s1_en.mp3"),
+            StopRecord("S102", name_tc="站二", name_en="Stop2", audio_tc="s2_tc.mp3", audio_en="s2_en.mp3"),
+            StopRecord("S103", name_tc="站三", name_en="Stop3", audio_tc="s3_tc.mp3", audio_en="s3_en.mp3"),
+            StopRecord("S104", name_tc="站四", name_en="Stop4", audio_tc="s4_tc.mp3", audio_en="s4_en.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("303", "O", "bus", 1, "S101", record_kind="stop"),
+            SequenceRecord("303", "O", "bus", 2, "S102", record_kind="stop"),
+            SequenceRecord("303", "O", "bus", 3, "S103", record_kind="stop"),
+            SequenceRecord("303", "O", "bus", 4, "S104", record_kind="stop"),
+        ),
+    )
+    
+    # Feed has stops in scrambled order: S103, S101, S102, S104
+    # Fares should map by stop_id, not by position
+    route_fare_list = RouteFareList((
+        RouteFareListEntry("303", "O", "Stop1", "Stop4", "kmb",
+                          stop_ids=("S103", "S101", "S102", "S104"),  # Scrambled order!
+                          fares=("3.5", "5.0", "7.5")),  # Maps: S103→3.5, S101→5.0, S102→7.5
+    ), "test")
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        fare_dataset=sample_fare_dataset,
+        route_fare_list=route_fare_list,
+    )
+    
+    stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
+    
+    # Fares should map by stop_id from feed, regardless of route sequence order
+    assert stops_by_name["Stop1"].Outbound_sectionfare == 5.0  # S101 maps to 2nd fare (5.0)
+    assert stops_by_name["Stop2"].Outbound_sectionfare == 7.5  # S102 maps to 3rd fare (7.5)
+    assert stops_by_name["Stop3"].Outbound_sectionfare == 3.5  # S103 maps to 1st fare (3.5)
+    assert stops_by_name["Stop4"].Outbound_sectionfare == "Stop4"  # Destination, no fare
+
+
 @pytest.fixture
 def sample_route_view() -> RouteView:
     """Create sample RouteView with 3 stops."""
