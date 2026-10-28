@@ -928,14 +928,29 @@ def build_hof_from_route(
     if reviewed_full_fare is not None:
         full_fare_value = reviewed_full_fare
 
-    # Count section boundaries for each direction independently (Issue #6)
+    # Map section counts to Y/Z based on bound, not dir1/dir2 order (Task 5)
+    # sectiontimes_Y corresponds to Y/O/1 (outbound)
+    # sectiontimes_Z corresponds to Z/I/2 (inbound)
+    dir1_bound = dir1_view.selection.bound
     dir1_section_count = len(dir1_view.section_boundaries)
-
-    if dir2_view is not None:
-        dir2_section_count = len(dir2_view.section_boundaries)
+    
+    # Determine which bound corresponds to Y (outbound) and Z (inbound)
+    if dir1_bound in ("Y", "O", "1"):
+        # dir1 is outbound (Y)
+        sectiontimes_y = dir1_section_count
+        if dir2_view is not None:
+            sectiontimes_z = len(dir2_view.section_boundaries)
+        else:
+            # No opposite direction: leave Z unresolved (Task 5)
+            sectiontimes_z = -1
     else:
-        # No opposite direction: use -1 as placeholder (Issue #4)
-        dir2_section_count = -1
+        # dir1 is inbound (Z)
+        sectiontimes_z = dir1_section_count
+        if dir2_view is not None:
+            sectiontimes_y = len(dir2_view.section_boundaries)
+        else:
+            # No opposite direction: leave Y unresolved (Task 5)
+            sectiontimes_y = -1
 
     # DDU direction labels use the resolved terminal labels
     hof.add_ddu(
@@ -944,8 +959,8 @@ def build_hof_from_route(
         Inbound_dir=dir2_dest,
         Outbound_price=full_fare_value if full_fare_value else -1.0,
         Inbound_price=full_fare_value if full_fare_value else -1.0,
-        sectiontimes_Y=dir1_section_count,
-        sectiontimes_Z=dir2_section_count
+        sectiontimes_Y=sectiontimes_y,
+        sectiontimes_Z=sectiontimes_z
     )
 
     if full_fare_value is None:
