@@ -191,23 +191,25 @@ class RouteDataService:
 
         termini: list[TerminusRecord] = []
         terminal = next(
-            (seq for seq in reversed(classified_sequences) if seq.record_kind == "stop"),
+            (
+                seq for seq in reversed(classified_sequences)
+                if seq.record_kind == "stop"
+                and seq.sequence != 0
+                and seq.start is None
+                and not seq.stop_id.endswith(("W", "G"))
+            ),
             None,
         )
         if terminal is not None:
             terminal_stop = self._stop_lookup.get(terminal.stop_id)
-            welcome = next(
-                (seq for seq in classified_sequences if seq.sequence == 0),
-                None,
-            )
-            welcome_stop = self._stop_lookup.get(welcome.stop_id) if welcome else None
+            terminal_name_en = terminal_stop.name_en if terminal_stop else ""
             termini.append(
                 TerminusRecord(
                     code=f"{selection.route}-{selection.bound}",
                     route=selection.route,
                     destination=selection.bound,
-                    welcome_display=welcome_stop.name_en if welcome_stop else "",
-                    thank_you_display=terminal_stop.name_en if terminal_stop else "",
+                    welcome_display=terminal_name_en,
+                    thank_you_display=terminal_name_en,
                 )
             )
         

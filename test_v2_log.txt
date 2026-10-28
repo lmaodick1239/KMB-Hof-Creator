@@ -65,3 +65,24 @@
 [2026-10-28 19:16:19] Loading /tmp/tmpopgc8map/test_v2.hof
 [2026-10-28 19:16:19] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
 [2026-10-28 19:16:19] Loaded from /tmp/tmpopgc8map/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 20:17:52] Loading /tmp/tmp2zwtys3w/test_v2.hof
+[2026-10-28 20:17:52] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 20:17:52] Loaded from /tmp/tmp2zwtys3w/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:16:39] Loading /tmp/tmp25e_3ksf/test_v2.hof
+[2026-10-28 21:16:39] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:16:39] Loaded from /tmp/tmp25e_3ksf/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:19:30] Loading /tmp/tmpta674ao3/test_v2.hof
+[2026-10-28 21:19:30] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:19:30] Loaded from /tmp/tmpta674ao3/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:21:25] Loading /tmp/tmpmvnmbeaq/test_v2.hof
+[2026-10-28 21:21:25] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:21:25] Loaded from /tmp/tmpmvnmbeaq/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:37:28] Loading /tmp/tmpgfc25lz4/test_v2.hof
+[2026-10-28 21:37:28] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:37:28] Loaded from /tmp/tmpgfc25lz4/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:40:46] Loading /tmp/tmpec6rnxq7/test_v2.hof
+[2026-10-28 21:40:46] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:40:46] Loaded from /tmp/tmpec6rnxq7/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-28 21:42:55] Loading /tmp/tmpt7uugi1_/test_v2.hof
+[2026-10-28 21:42:55] Line 23: ChiSeconds failed to read from '$5.0', using fallback 0.
+[2026-10-28 21:42:55] Loaded from /tmp/tmpt7uugi1_/test_v2.hof: 1 termini, 1 stopreporter entries, 0 DDU entries, 0 infosystem entries.

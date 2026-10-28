@@ -62,8 +62,8 @@ def test_route_selection_derives_hof_terminus_from_announcement_records():
 
     assert len(view.termini) == 1
     assert view.termini[0].destination == "Terminal"
-    assert view.termini[0].welcome_display == "WELCOME ONBOARD"
-    assert view.termini[0].thank_you_display == "THANK YOU"
+    assert view.termini[0].welcome_display == "Terminal"
+    assert view.termini[0].thank_you_display == "Terminal"
 
 
 def test_numeric_sequence_ordering():

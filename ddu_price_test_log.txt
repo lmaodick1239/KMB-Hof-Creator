@@ -42,3 +42,17 @@
 [2026-10-28 19:11:47] Loaded from /tmp/tmp18g7tb8n/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
 [2026-10-28 19:16:19] Loading /tmp/tmp0zqyf770/ddu_price_test.hof
 [2026-10-28 19:16:19] Loaded from /tmp/tmp0zqyf770/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 20:17:52] Loading /tmp/tmpbvvba445/ddu_price_test.hof
+[2026-10-28 20:17:52] Loaded from /tmp/tmpbvvba445/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:16:39] Loading /tmp/tmp1rk1o398/ddu_price_test.hof
+[2026-10-28 21:16:39] Loaded from /tmp/tmp1rk1o398/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:19:30] Loading /tmp/tmp02ne9aem/ddu_price_test.hof
+[2026-10-28 21:19:30] Loaded from /tmp/tmp02ne9aem/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:21:25] Loading /tmp/tmpzo4180zu/ddu_price_test.hof
+[2026-10-28 21:21:25] Loaded from /tmp/tmpzo4180zu/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:37:28] Loading /tmp/tmpo47v04nr/ddu_price_test.hof
+[2026-10-28 21:37:28] Loaded from /tmp/tmpo47v04nr/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:40:46] Loading /tmp/tmp15dfkvew/ddu_price_test.hof
+[2026-10-28 21:40:46] Loaded from /tmp/tmp15dfkvew/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:42:55] Loading /tmp/tmphfwbxefe/ddu_price_test.hof
+[2026-10-28 21:42:55] Loaded from /tmp/tmphfwbxefe/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.

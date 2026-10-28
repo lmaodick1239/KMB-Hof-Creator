@@ -42,3 +42,17 @@
 [2026-10-28 19:11:47] Loaded from /tmp/tmpjnahed73/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
 [2026-10-28 19:16:19] Loading /tmp/tmpps5fe0pv/ddu_test.hof
 [2026-10-28 19:16:19] Loaded from /tmp/tmpps5fe0pv/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 20:17:52] Loading /tmp/tmpq57dpjjl/ddu_test.hof
+[2026-10-28 20:17:52] Loaded from /tmp/tmpq57dpjjl/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:16:39] Loading /tmp/tmpdempqy4v/ddu_test.hof
+[2026-10-28 21:16:39] Loaded from /tmp/tmpdempqy4v/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:19:30] Loading /tmp/tmp9szr_nux/ddu_test.hof
+[2026-10-28 21:19:30] Loaded from /tmp/tmp9szr_nux/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:21:25] Loading /tmp/tmpupxmptm1/ddu_test.hof
+[2026-10-28 21:21:25] Loaded from /tmp/tmpupxmptm1/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:37:28] Loading /tmp/tmp_w4tml_p/ddu_test.hof
+[2026-10-28 21:37:28] Loaded from /tmp/tmp_w4tml_p/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:40:46] Loading /tmp/tmpn2pkdilm/ddu_test.hof
+[2026-10-28 21:40:46] Loaded from /tmp/tmpn2pkdilm/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-28 21:42:55] Loading /tmp/tmpz0_g6ypy/ddu_test.hof
+[2026-10-28 21:42:55] Loaded from /tmp/tmpz0_g6ypy/ddu_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.

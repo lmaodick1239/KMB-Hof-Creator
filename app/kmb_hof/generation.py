@@ -54,6 +54,31 @@ class GenerationError(Exception):
     """Base exception for generation operations."""
 
 
+def _hof_asset_stem(runtime_name: str, fallback_id: str) -> str:
+    """Normalize the complete runtime identity for filesystem output."""
+    return safe_normalize_output_name(runtime_name, fallback_id)
+
+
+def _served_hof_stop_names(route_view: RouteView) -> list[tuple[StopRecord, str]]:
+    """Return each served stop with the ordinary and autoskip HOF identities."""
+    stops = {stop.stop_id: stop for stop in route_view.stops}
+    result = []
+    seen = set()
+    for sequence in route_view.sequences:
+        if sequence.record_kind != "stop" or sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G")):
+            continue
+        stop = stops.get(sequence.stop_id)
+        if stop is None:
+            continue
+        runtime_name = stop.name_en or stop.stop_id
+        for name in (f"_{runtime_name}", runtime_name):
+            key = (stop.stop_id, name)
+            if key not in seen:
+                seen.add(key)
+                result.append((stop, name))
+    return result
+
+
 @dataclass(frozen=True)
 class ManifestMetadata:
     """Manifest metadata for a generation run."""
@@ -110,9 +135,8 @@ def _run_audio_family(
     """
     results = []
     
-    for stop in route_view.stops:
-        # Use safe normalization with stop_id fallback
-        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+    for stop, runtime_name in _served_hof_stop_names(route_view):
+        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
@@ -123,14 +147,13 @@ def _run_audio_family(
                 english_file=stop.audio_en,
                 mandarin_file=stop.audio_pth,
                 audio_root=audio_root,
-                output_dir=target_path.parent,
-                english_stem=output_stem,
+                target_path=target_path,
             )
             
             results.append(
                 GenerationItemResult(
                     family="audio",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status=audio_result.status,
                     output_paths=(audio_result.output_path,),
                     warnings=audio_result.warnings,
@@ -169,9 +192,8 @@ def _run_led8_family(
     """
     results = []
     
-    for stop in route_view.stops:
-        # Use safe normalization with stop_id fallback
-        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+    for stop, runtime_name in _served_hof_stop_names(route_view):
+        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
@@ -181,7 +203,7 @@ def _run_led8_family(
                 stop_name=stop.name_tc,
                 chi_text=stop.name_tc,
                 output_stem=output_stem,
-                output_dir=target_path.parent,
+                target_path=target_path,
                 fonts=fonts,
                 templates=templates,
             )
@@ -193,7 +215,7 @@ def _run_led8_family(
             results.append(
                 GenerationItemResult(
                     family="led8",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status=status,
                     output_paths=output_paths,
                     warnings=warnings,
@@ -232,9 +254,8 @@ def _run_led6_family(
     """
     results = []
     
-    for stop in route_view.stops:
-        # Use safe normalization with stop_id fallback
-        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+    for stop, runtime_name in _served_hof_stop_names(route_view):
+        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
@@ -244,7 +265,7 @@ def _run_led6_family(
                 stop_name=stop.name_tc,
                 chi_text=stop.name_tc,
                 output_stem=output_stem,
-                output_dir=target_path.parent,
+                target_path=target_path,
                 fonts=fonts,
                 templates=templates,
             )
@@ -256,7 +277,7 @@ def _run_led6_family(
             results.append(
                 GenerationItemResult(
                     family="led6",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status=status,
                     output_paths=output_paths,
                     warnings=warnings,
@@ -599,7 +620,7 @@ def _run_dpip_long_route_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -679,7 +700,7 @@ def _run_dpip_long_color_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -693,11 +714,10 @@ def _run_dpip_long_color_family(
     
     # Get served stops from sequences (skip non-stop records)
     served_stops = []
-    for seq in route_view.sequences:
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
-        if stop:
+    seen_stop_ids = set()
+    for stop, _ in _served_hof_stop_names(route_view):
+        if stop.stop_id not in seen_stop_ids:
+            seen_stop_ids.add(stop.stop_id)
             served_stops.append(stop)
     
     try:
