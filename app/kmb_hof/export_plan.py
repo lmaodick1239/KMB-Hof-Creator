@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView
+from app.kmb_hof.naming import build_naming_record
 from app.kmb_hof.textures.common import normalize_output_name, safe_normalize_output_name
 
 
@@ -119,9 +120,16 @@ def build_project_export_plan(
                 )
                 continue
             
-            # Use safe normalization with stop_id fallback for non-ASCII-only text
+            # Build naming record using shared naming module
+            naming = build_naming_record(
+                name_en=stop.name_en,
+                name_tc=stop.name_tc,
+                fallback_id=stop.stop_id,
+            )
+            
+            # RuntimeAsset.runtime_name is the asset path stem (filesystem-safe)
             asset = RuntimeAsset(
-                runtime_name=safe_normalize_output_name(stop.name_en, stop.stop_id),
+                runtime_name=naming.asset_stem,
                 display_value=stop.name_en,
                 stop_id=stop.stop_id,
             )
@@ -196,13 +204,18 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     # seq=0 is the welcome announcement; its base stop is the first display stop.
     welcome_stop = get_welcome_stop(route_view)
     if welcome_stop and welcome_stop[1]:
-        # Use safe normalization with first stop ID as fallback
+        # Use naming module with first stop ID as fallback
         first_seq = next(
             (seq for seq in route_view.sequences if seq.record_kind == "stop"),
             None
         )
         fallback = first_seq.stop_id if first_seq else "STOP001"
-        return safe_normalize_output_name(welcome_stop[1], fallback)
+        naming = build_naming_record(
+            name_en=welcome_stop[1],
+            name_tc=welcome_stop[0],
+            fallback_id=fallback,
+        )
+        return naming.asset_stem
 
     # Find the first ordinary sequence entry when no welcome record exists.
     first_stop_seq = next(
@@ -222,8 +235,13 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     if not first_stop or not first_stop.name_en:
         return None
     
-    # Use safe normalization with stop_id as fallback
-    return safe_normalize_output_name(first_stop.name_en, first_stop.stop_id)
+    # Use naming module with stop_id as fallback
+    naming = build_naming_record(
+        name_en=first_stop.name_en,
+        name_tc=first_stop.name_tc,
+        fallback_id=first_stop.stop_id,
+    )
+    return naming.asset_stem
 
 
 def _announcement_base_stop_id(stop_id: str) -> str | None:

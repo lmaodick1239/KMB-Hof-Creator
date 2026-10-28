@@ -259,3 +259,61 @@ class TestNonASCIIEdgeCases:
         long_chinese = "中" * 500
         result = safe_normalize_output_name(long_chinese, "STOP123")
         assert result == "STOP123"
+
+
+class TestScratchpadMarkerLeakage:
+    """Regression tests for scratchpad markers leaking into non-8-word DPIP and LED names."""
+
+    def test_non_8word_dpip_english_removes_markers(self):
+        """Non-8-word DPIP English text should have all markers removed."""
+        from app.kmb_hof.textures.common import normalize_dpip_english
+        
+        # Test marker removal for DPIP display
+        assert normalize_dpip_english("Central|Ferry@Pier") == "Central Ferry Pier"
+        assert normalize_dpip_english("Admiralty>Line~2") == "Admiralty Line 2"
+        assert normalize_dpip_english("Station!(MTR)") == "Station MTR"
+        
+    def test_non_8word_dpip_chinese_removes_markers(self):
+        """Non-8-word DPIP Chinese text should have @ and | markers removed."""
+        from app.kmb_hof.textures.common import normalize_dpip_chinese
+        
+        # Test marker removal for DPIP display
+        assert normalize_dpip_chinese("中環@碼頭") == "中環碼頭"
+        assert normalize_dpip_chinese("金鐘|地鐵站") == "金鐘地鐵站"
+        assert normalize_dpip_chinese("天星碼頭>海港") == "天星碼頭海港"
+        
+    def test_led_asset_stems_filesystem_safe(self):
+        """LED asset filenames should be filesystem-safe without markers."""
+        # LED assets use asset_stem which should remove markers
+        result = safe_normalize_output_name("Central|Ferry@Pier", "S001")
+        assert "@" not in result
+        assert "|" not in result
+        assert result == "Central Ferry Pier"
+        
+    def test_route_level_names_preserve_tilde_prefix(self):
+        """Route-level ~route_code names should preserve the ~ prefix."""
+        from app.kmb_hof.export_plan import get_route_dpip_name
+        
+        stop = StopRecord(
+            stop_id="FUT001",
+            name_tc="富泰",
+            name_en="Fu Tai",
+            name_pth="Fu Tai",
+        )
+        
+        # Need a G-suffixed stop_id for get_route_dpip_name to work
+        route_view = RouteView(
+            selection=RouteSelection("307P", "O", "bus"),
+            stops=(stop,),
+            sequences=(
+                SequenceRecord("307P", "O", "bus", 1, "FUT001"),
+                SequenceRecord("307P", "O", "bus", 99, "FUT001G", start="FUT001"),
+            ),
+            termini=(),
+        )
+        
+        dpip_name = get_route_dpip_name(route_view)
+        # Route-level names should preserve ~ prefix
+        assert dpip_name is not None
+        assert dpip_name.startswith("~307P_")
+        assert "~" in dpip_name
