@@ -136,6 +136,31 @@ def _get_reviewed_price(reviewed_hof_values: dict[str, str], field_name: str) ->
         return None
 
 
+def _validate_feed_stop_order_alignment(
+    feed_stop_ids: tuple[str, ...],
+    route_stop_ids: tuple[str, ...],
+) -> bool:
+    """
+    Validate that feed stop_ids match route's ordered stop sequence.
+    
+    Args:
+        feed_stop_ids: Ordered stop IDs from RouteFareListEntry
+        route_stop_ids: Ordered stop IDs from route sequences (regular stops only)
+    
+    Returns:
+        True if feed stop order matches route stop order exactly, False otherwise
+    
+    The feed must present stops in the same order as they appear in the route.
+    This prevents silent corruption from scrambled or misaligned feed data.
+    """
+    # Must have exact same length
+    if len(feed_stop_ids) != len(route_stop_ids):
+        return False
+    
+    # Must match in exact order
+    return feed_stop_ids == route_stop_ids
+
+
 def _resolve_fares_for_stop_occurrence(
     route_id: str,
     stop_id: str,
@@ -387,7 +412,7 @@ def build_hof_from_route(
     if opposite_view is not None:
         stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops})
 
-    # Build supplemental fares for direction 1 (Issue #8)
+    # Build supplemental fares for direction 1 (Issue #8, Task 3)
     dir1_served_stops = [
         (seq, {s.stop_id: s for s in dir1_view.stops}[seq.stop_id])
         for seq in dir1_view.sequences
@@ -404,8 +429,12 @@ def build_hof_from_route(
             destination=dir1_served_stops[-1][1].name_en,
         )
         if supplemental_entry_dir1 is not None:
-            # Map using stop_ids from the entry, not positional (Issue #8)
-            if supplemental_entry_dir1.stop_ids and len(supplemental_entry_dir1.stop_ids) == len(supplemental_entry_dir1.fares) + 1:
+            # Validate feed stop order matches route sequence order (Task 3)
+            route_stop_ids = tuple(seq.stop_id for seq, _ in dir1_served_stops)
+            if (supplemental_entry_dir1.stop_ids 
+                and len(supplemental_entry_dir1.stop_ids) == len(supplemental_entry_dir1.fares) + 1
+                and _validate_feed_stop_order_alignment(supplemental_entry_dir1.stop_ids, route_stop_ids)):
+                # Map fares by stop_id from ordered, validated feed
                 for i, fare_str in enumerate(supplemental_entry_dir1.fares):
                     stop_id = supplemental_entry_dir1.stop_ids[i]
                     try:
@@ -413,7 +442,7 @@ def build_hof_from_route(
                     except (TypeError, ValueError):
                         continue
 
-    # Build supplemental fares for direction 2 (Issue #8)
+    # Build supplemental fares for direction 2 (Issue #8, Task 3)
     supplemental_fares_dir2: dict[str, float] = {}
     if dir2_view is not None and route_fare_list is not None:
         dir2_served_stops = [
@@ -431,8 +460,12 @@ def build_hof_from_route(
                 destination=dir2_served_stops[-1][1].name_en,
             )
             if supplemental_entry_dir2 is not None:
-                # Map using stop_ids from the entry, not positional (Issue #8)
-                if supplemental_entry_dir2.stop_ids and len(supplemental_entry_dir2.stop_ids) == len(supplemental_entry_dir2.fares) + 1:
+                # Validate feed stop order matches route sequence order (Task 3)
+                route_stop_ids = tuple(seq.stop_id for seq, _ in dir2_served_stops)
+                if (supplemental_entry_dir2.stop_ids 
+                    and len(supplemental_entry_dir2.stop_ids) == len(supplemental_entry_dir2.fares) + 1
+                    and _validate_feed_stop_order_alignment(supplemental_entry_dir2.stop_ids, route_stop_ids)):
+                    # Map fares by stop_id from ordered, validated feed
                     for i, fare_str in enumerate(supplemental_entry_dir2.fares):
                         stop_id = supplemental_entry_dir2.stop_ids[i]
                         try:

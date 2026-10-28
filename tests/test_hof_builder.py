@@ -249,8 +249,8 @@ def test_route_fare_list_length_mismatch_preserves_exact_fares(sample_fare_datas
     assert stops_by_name["Wan Chai"].Outbound_sectionfare == "Wan Chai"
 
 
-def test_route_fare_list_maps_by_stop_id_not_positional_order(sample_fare_dataset):
-    """Task 3: Test that feed fares map by stop_id, not by positional index in route sequences."""
+def test_route_fare_list_scrambled_feed_rejected_preserves_exact_fares(sample_fare_dataset):
+    """Task 3: Test that feed with misaligned stop order is rejected, preserving exact fares."""
     route_view = RouteView(
         selection=RouteSelection("303", "O", "bus"),
         stops=(
@@ -268,11 +268,12 @@ def test_route_fare_list_maps_by_stop_id_not_positional_order(sample_fare_datase
     )
     
     # Feed has stops in scrambled order: S103, S101, S102, S104
-    # Fares should map by stop_id, not by position
+    # This does NOT match route sequence order (S101, S102, S103, S104)
+    # Should be REJECTED to prevent silent corruption
     route_fare_list = RouteFareList((
         RouteFareListEntry("303", "O", "Stop1", "Stop4", "kmb",
-                          stop_ids=("S103", "S101", "S102", "S104"),  # Scrambled order!
-                          fares=("3.5", "5.0", "7.5")),  # Maps: S103→3.5, S101→5.0, S102→7.5
+                          stop_ids=("S103", "S101", "S102", "S104"),  # Wrong order!
+                          fares=("3.5", "5.0", "7.5")),
     ), "test")
     
     result = build_hof_from_route(
@@ -283,11 +284,113 @@ def test_route_fare_list_maps_by_stop_id_not_positional_order(sample_fare_datase
     
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
-    # Fares should map by stop_id from feed, regardless of route sequence order
-    assert stops_by_name["Stop1"].Outbound_sectionfare == 5.0  # S101 maps to 2nd fare (5.0)
-    assert stops_by_name["Stop2"].Outbound_sectionfare == 7.5  # S102 maps to 3rd fare (7.5)
-    assert stops_by_name["Stop3"].Outbound_sectionfare == 3.5  # S103 maps to 1st fare (3.5)
-    assert stops_by_name["Stop4"].Outbound_sectionfare == "Stop4"  # Destination, no fare
+    # Scrambled feed should be rejected; all fares fall back to name (no exact fares in sample_fare_dataset)
+    assert stops_by_name["Stop1"].Outbound_sectionfare == "Stop1"
+    assert stops_by_name["Stop2"].Outbound_sectionfare == "Stop2"
+    assert stops_by_name["Stop3"].Outbound_sectionfare == "Stop3"
+    assert stops_by_name["Stop4"].Outbound_sectionfare == "Stop4"
+
+
+def test_route_fare_list_ambiguous_duplicate_entries_rejected(sample_fare_dataset):
+    """Task 3: Test that ambiguous duplicate matching entries are rejected."""
+    route_view = RouteView(
+        selection=RouteSelection("404", "O", "bus"),
+        stops=(
+            StopRecord("S201", name_tc="甲", name_en="Alpha", audio_tc="a_tc.mp3", audio_en="a_en.mp3"),
+            StopRecord("S202", name_tc="乙", name_en="Beta", audio_tc="b_tc.mp3", audio_en="b_en.mp3"),
+            StopRecord("S203", name_tc="丙", name_en="Gamma", audio_tc="g_tc.mp3", audio_en="g_en.mp3"),
+        ),
+        sequences=(
+            SequenceRecord("404", "O", "bus", 1, "S201", record_kind="stop"),
+            SequenceRecord("404", "O", "bus", 2, "S202", record_kind="stop"),
+            SequenceRecord("404", "O", "bus", 3, "S203", record_kind="stop"),
+        ),
+    )
+    
+    # Two entries with same route/bound/origin/destination but different fares
+    route_fare_list = RouteFareList((
+        RouteFareListEntry("404", "O", "Alpha", "Gamma", "kmb",
+                          stop_ids=("S201", "S202", "S203"),
+                          fares=("4.0", "6.0")),
+        RouteFareListEntry("404", "O", "Alpha", "Gamma", "kmb",
+                          stop_ids=("S201", "S202", "S203"),
+                          fares=("5.0", "7.0")),  # Conflicting!
+    ), "test")
+    
+    result = build_hof_from_route(
+        route_view=route_view,
+        fare_dataset=sample_fare_dataset,
+        route_fare_list=route_fare_list,
+    )
+    
+    stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
+    
+    # Ambiguous entries should be rejected (find_route_fare_list_entry returns None for multiple matches)
+    assert stops_by_name["Alpha"].Outbound_sectionfare == "Alpha"
+    assert stops_by_name["Beta"].Outbound_sectionfare == "Beta"
+    assert stops_by_name["Gamma"].Outbound_sectionfare == "Gamma"
+
+
+def test_route_fare_list_overlapping_stops_distinct_directional_fares(sample_fare_dataset):
+    """Task 3: Test overlapping stop IDs in opposite directions receive distinct directional fares."""
+    # Route with shared stops in both directions
+    shared_stops = (
+        StopRecord("S301", name_tc="共用一", name_en="Shared1", audio_tc="s1_tc.mp3", audio_en="s1_en.mp3"),
+        StopRecord("S302", name_tc="共用二", name_en="Shared2", audio_tc="s2_tc.mp3", audio_en="s2_en.mp3"),
+        StopRecord("S303", name_tc="共用三", name_en="Shared3", audio_tc="s3_tc.mp3", audio_en="s3_en.mp3"),
+    )
+    
+    outbound_view = RouteView(
+        selection=RouteSelection("505", "O", "bus"),
+        stops=shared_stops,
+        sequences=(
+            SequenceRecord("505", "O", "bus", 1, "S301", record_kind="stop"),
+            SequenceRecord("505", "O", "bus", 2, "S302", record_kind="stop"),
+            SequenceRecord("505", "O", "bus", 3, "S303", record_kind="stop"),
+        ),
+    )
+    
+    inbound_view = RouteView(
+        selection=RouteSelection("505", "I", "bus"),
+        stops=shared_stops,
+        sequences=(
+            SequenceRecord("505", "I", "bus", 1, "S303", record_kind="stop"),  # Reversed
+            SequenceRecord("505", "I", "bus", 2, "S302", record_kind="stop"),
+            SequenceRecord("505", "I", "bus", 3, "S301", record_kind="stop"),
+        ),
+    )
+    
+    # Distinct feed entries with different fares for same stop IDs
+    route_fare_list = RouteFareList((
+        RouteFareListEntry("505", "O", "Shared1", "Shared3", "kmb",
+                          stop_ids=("S301", "S302", "S303"),
+                          fares=("10.0", "15.0")),
+        RouteFareListEntry("505", "I", "Shared3", "Shared1", "kmb",
+                          stop_ids=("S303", "S302", "S301"),  # Reversed order
+                          fares=("12.0", "18.0")),
+    ), "test")
+    
+    result = build_hof_from_route(
+        route_view=outbound_view,
+        opposite_view=inbound_view,
+        fare_dataset=sample_fare_dataset,
+        route_fare_list=route_fare_list,
+    )
+    
+    stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
+    
+    # Each stop should receive its direction-specific fare from correctly ordered feed
+    # Shared1 (S301): O-bound 1st fare (10.0), I-bound 3rd position (destination, name)
+    assert stops_by_name["Shared1"].Outbound_sectionfare == 10.0
+    assert stops_by_name["Shared1"].Inbound_sectionfare == "Shared1"
+    
+    # Shared2 (S302): O-bound 2nd fare (15.0), I-bound 2nd fare (18.0)
+    assert stops_by_name["Shared2"].Outbound_sectionfare == 15.0
+    assert stops_by_name["Shared2"].Inbound_sectionfare == 18.0
+    
+    # Shared3 (S303): O-bound 3rd position (destination, name), I-bound 1st fare (12.0)
+    assert stops_by_name["Shared3"].Outbound_sectionfare == "Shared3"
+    assert stops_by_name["Shared3"].Inbound_sectionfare == 12.0
 
 
 @pytest.fixture
@@ -2131,7 +2234,7 @@ def test_exact_fare_missing_record_retains_fallback():
 
 
 def test_supplemental_stop_id_ordering_differs_from_sequence():
-    """Supplemental entry with different stop_ids order maps by identity, not position."""
+    """Task 3: Supplemental entry with misaligned stop order is rejected to prevent corruption."""
     stops = (
         StopRecord(stop_id="S001", name_en="First", name_tc="第一"),
         StopRecord(stop_id="S002", name_en="Second", name_tc="第二"),
@@ -2149,11 +2252,12 @@ def test_supplemental_stop_id_ordering_differs_from_sequence():
     )
     
     # Supplemental entry has stop_ids in different order: S002, S001, S003
+    # This does NOT match route sequence order (S001, S002, S003) → REJECTED
     route_fare_list = RouteFareList((
         RouteFareListEntry(
             route="808", bound="O", origin="First", destination="Third",
             operator="kmb", 
-            stop_ids=("S002", "S001", "S003"),  # Different order
+            stop_ids=("S002", "S001", "S003"),  # Misaligned order!
             fares=("4.5", "6.2")
         ),
     ), "test")
@@ -2162,12 +2266,9 @@ def test_supplemental_stop_id_ordering_differs_from_sequence():
     
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
-    # Fares should map by stop identity, not sequence position
-    # stop_ids[0] = S002 (Second) -> fares[0] = 4.5
-    # stop_ids[1] = S001 (First) -> fares[1] = 6.2
-    assert stops_by_name["Second"].Outbound_sectionfare == 4.5
-    assert stops_by_name["First"].Outbound_sectionfare == 6.2
-    # Last stop (Third) is destination, should use HOF.py fallback (stop name)
+    # Misaligned feed rejected; all fares fall back to stop names (no exact fares available)
+    assert stops_by_name["Second"].Outbound_sectionfare == "Second"
+    assert stops_by_name["First"].Outbound_sectionfare == "First"
     assert stops_by_name["Third"].Outbound_sectionfare == "Third"
 
 
