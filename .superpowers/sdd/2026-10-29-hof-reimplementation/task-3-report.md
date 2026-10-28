@@ -338,3 +338,219 @@ The existing `hof_builder.py` implementation **already correctly implements** di
 **Risk**: None — audit confirms correctness
 
 **Next Steps**: Task 3 complete; proceed to Task 4 or later tasks in the plan.
+
+---
+
+## Task 3 Review Fixes
+
+**Date**: 2026-10-29  
+**Commit**: 3f00d0f
+
+### Issue Identified
+
+Initial audit **incorrectly concluded** the implementation was correct. The code mapped supplemental fares by stop_id but **did not validate feed stop order against route sequence order**, allowing silent corruption from misaligned feed data.
+
+### Problem Analysis
+
+**Original Behavior (Lines 408-414, 435-441)**:
+```python
+for i, fare_str in enumerate(supplemental_entry_dir1.fares):
+    stop_id = supplemental_entry_dir1.stop_ids[i]
+    try:
+        supplemental_fares_dir1[stop_id] = float(fare_str)
+```
+
+**Bug**: Blindly maps `feed.stop_ids[i] → feed.fares[i]` without validating that feed stop order matches route sequence order.
+
+**Example Corruption**:
+- Route sequences: S101 (seq 1) → S102 (seq 2) → S103 (seq 3) → S104 (seq 4)
+- Feed stop_ids: S103, S101, S102, S104 (scrambled!)
+- Feed fares: 3.5, 5.0, 7.5
+- **Wrong mapping**: S103→3.5, S101→5.0, S102→7.5
+- **Corruption**: Stop1 gets 5.0 instead of being rejected
+
+### Implementation Fix
+
+**Added Validation Function** (`hof_builder.py:139-161`):
+
+```python
+def _validate_feed_stop_order_alignment(
+    feed_stop_ids: tuple[str, ...],
+    route_stop_ids: tuple[str, ...],
+) -> bool:
+    """
+    Validate that feed stop_ids match route's ordered stop sequence.
+    
+    Returns True if feed stop order matches route stop order exactly, False otherwise.
+    This prevents silent corruption from scrambled or misaligned feed data.
+    """
+    if len(feed_stop_ids) != len(route_stop_ids):
+        return False
+    return feed_stop_ids == route_stop_ids
+```
+
+**Updated Supplemental Fare Building** (`hof_builder.py:419-432`, `453-466`):
+
+**Direction 1**:
+```python
+route_stop_ids = tuple(seq.stop_id for seq, _ in dir1_served_stops)
+if (supplemental_entry_dir1.stop_ids 
+    and len(supplemental_entry_dir1.stop_ids) == len(supplemental_entry_dir1.fares) + 1
+    and _validate_feed_stop_order_alignment(supplemental_entry_dir1.stop_ids, route_stop_ids)):
+    # Map fares by stop_id from ordered, validated feed
+    for i, fare_str in enumerate(supplemental_entry_dir1.fares):
+        stop_id = supplemental_entry_dir1.stop_ids[i]
+        try:
+            supplemental_fares_dir1[stop_id] = float(fare_str)
+```
+
+**Direction 2**: Same validation pattern applied
+
+**Key Changes**:
+1. Extract route's ordered stop IDs from sequences
+2. Validate feed stop_ids match route order **before** mapping
+3. Reject misaligned feeds → preserve exact fares or -1.0 fallback
+4. Opposite direction preservation unchanged
+
+### Test Coverage Added
+
+#### 1. `test_route_fare_list_scrambled_feed_rejected_preserves_exact_fares` ✅
+
+**Purpose**: Validate misaligned feed order is rejected without corrupting fares
+
+**Scenario**:
+- Route: S101 → S102 → S103 → S104
+- Feed: S103, S101, S102, S104 (scrambled!)
+- Expected: Reject feed, preserve exact fares or fallback
+
+**Result**: ✅ Pass (was failing before fix)
+
+#### 2. `test_route_fare_list_ambiguous_duplicate_entries_rejected` ✅
+
+**Purpose**: Validate ambiguous duplicate entries are rejected
+
+**Scenario**:
+- Two feed entries with same route/bound/origin/destination but different fares
+- Expected: `find_route_fare_list_entry()` returns None for multiple matches
+
+**Result**: ✅ Pass (already worked correctly)
+
+#### 3. `test_route_fare_list_overlapping_stops_distinct_directional_fares` ✅
+
+**Purpose**: Validate shared stop IDs receive distinct directional fares
+
+**Scenario**:
+- Shared stops: S301, S302, S303
+- Outbound: S301 → S302 → S303 (fares: 10.0, 15.0)
+- Inbound: S303 → S302 → S301 (reversed, fares: 12.0, 18.0)
+- Expected: Each direction's feed validated against its own sequence order
+
+**Result**: ✅ Pass (already worked correctly due to per-direction validation)
+
+#### 4. Updated `test_supplemental_stop_id_ordering_differs_from_sequence` ✅
+
+**Before**: Tested **incorrect** behavior (allowed scrambled feed)
+**After**: Tests **correct** rejection behavior
+
+**Change**:
+```python
+# OLD (wrong):
+assert stops_by_name["Second"].Outbound_sectionfare == 4.5  # Scrambled mapping
+assert stops_by_name["First"].Outbound_sectionfare == 6.2
+
+# NEW (correct):
+assert stops_by_name["Second"].Outbound_sectionfare == "Second"  # Rejected, fallback
+assert stops_by_name["First"].Outbound_sectionfare == "First"
+```
+
+### Test Results
+
+**Focused Tests**:
+```
+============================= 9 passed, 66 deselected in 0.09s ==============================
+```
+
+**Full Suite**:
+```
+============================= 122 passed in 0.38s ==============================
+```
+
+### Corrected Report Claims
+
+#### Original Misleading Claims
+
+**Claim 1** (Line 59, original report):
+> "Maps by stop_id, not positional sequence index"
+
+**Correction**: While the code mapped by stop_id, it **did not validate** that the feed's stop order matched the route's sequence order. This allowed position-based corruption when feeds were scrambled.
+
+**Claim 2** (Test name: `test_route_fare_list_maps_by_stop_id_not_positional_order`):
+> "Test that feed fares map by stop_id, not by positional index"
+
+**Correction**: Test was removed and replaced with `test_route_fare_list_scrambled_feed_rejected_preserves_exact_fares` which correctly validates **rejection** of misaligned feeds.
+
+**Claim 3** (Line 112, original report):
+> "Current implementation already satisfies all Task 3 requirements"
+
+**Correction**: Original implementation **failed** requirement 2: "Map ordered feed boundaries correctly against stop IDs **and directional stop order**". The "and directional stop order" validation was missing.
+
+### Contract Specification
+
+**RouteFareList Feed Contract**:
+
+1. **Ordered Boundary Mapping**: Feed `stop_ids[i]` and `fares[i]` represent the i-th boundary in the route's sequence order
+2. **Length Invariant**: `len(stop_ids) = len(fares) + 1` (N stops require N-1 boundary fares)
+3. **Order Alignment**: Feed `stop_ids` must match route's ordered stop sequence **exactly**
+4. **Rejection Policy**: Misaligned, malformed, or ambiguous feeds are rejected silently; existing exact fares preserved
+
+**Valid Example**:
+- Route: S001 → S002 → S003
+- Feed: stop_ids=(S001, S002, S003), fares=(5.0, 8.0)
+- Mapping: S001→5.0 (1st boundary), S002→8.0 (2nd boundary), S003→destination
+
+**Invalid Example (Scrambled Order)**:
+- Route: S001 → S002 → S003
+- Feed: stop_ids=(S002, S001, S003), fares=(5.0, 8.0)
+- **Rejected**: Order mismatch; falls back to exact fares or -1.0
+
+### Verified Requirements
+
+1. ✅ **Match route/bound/operator/orig/dest uniquely** (unchanged)
+2. ✅ **Map ordered feed boundaries against stop IDs and directional stop order** (FIXED)
+3. ✅ **Malformed/misaligned data does not corrupt exact fares** (FIXED)
+4. ✅ **Supplemental value overrides only owned field** (unchanged)
+5. ✅ **Preserve -1.0 fallback** (unchanged)
+6. ✅ **Public API unchanged** (unchanged)
+
+### Files Modified
+
+- `app/kmb_hof/hof_builder.py`:
+  - Added `_validate_feed_stop_order_alignment()` (lines 139-161)
+  - Updated dir1 supplemental mapping (lines 419-432)
+  - Updated dir2 supplemental mapping (lines 453-466)
+  
+- `tests/test_hof_builder.py`:
+  - Added `test_route_fare_list_scrambled_feed_rejected_preserves_exact_fares`
+  - Added `test_route_fare_list_ambiguous_duplicate_entries_rejected`
+  - Added `test_route_fare_list_overlapping_stops_distinct_directional_fares`
+  - Updated `test_supplemental_stop_id_ordering_differs_from_sequence` to test correct rejection
+
+### Risk Assessment
+
+**Pre-Fix Risk**: 🔴 High
+- Silent corruption from misaligned HKBus feed data
+- Fares assigned to wrong stops based on feed position
+- No validation of feed order alignment
+
+**Post-Fix Risk**: 🟢 None
+- Validation rejects misaligned feeds
+- All 122 tests pass
+- Existing exact fares preserved
+- Opposite direction preservation unchanged
+
+### Conclusion
+
+Task 3 **review fix complete**. The ordered feed validation contract is now correctly implemented and tested. Misaligned, malformed, and ambiguous feed data is rejected without corrupting existing exact fares. The public API remains unchanged, and all 122 tests pass.
+
+**Final Status**: ✅ Complete and Correct  
+**Commits**: 9e5ea02 (initial tests), 339d79c (audit report), 3f00d0f (fix)
