@@ -225,5 +225,8 @@ __marimo__/
 
 
 .gitignorefolder/
+gitignorefolder
+gitignorefolder/
+*_log.txt
 */.temp/
 */*superpowers*/
