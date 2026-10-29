@@ -14,6 +14,7 @@ from typing import Literal
 
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
+from . import naming
 from .export_plan import get_route_dpip_name, get_dpip_stop_name, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
@@ -31,14 +32,13 @@ from .textures.common import (
     TemplateAssets,
     check_font_assets,
     check_template_assets,
-    normalize_output_name,
-    safe_normalize_output_name,
 )
 from .textures.dpip_basic import (
     DPIPItemResult,
     generate_dpip_3stop_item,
     generate_dpip_5stop_item,
     generate_dpip_8word_item,
+    seed_dpip_trip_pages,
 )
 from .textures.dpip_long import (
     DPIPLongItemResult,
@@ -52,11 +52,6 @@ from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item
 
 class GenerationError(Exception):
     """Base exception for generation operations."""
-
-
-def _hof_asset_stem(runtime_name: str, fallback_id: str) -> str:
-    """Normalize the complete runtime identity for filesystem output."""
-    return safe_normalize_output_name(runtime_name, fallback_id)
 
 
 def _unique_opposite_view(
@@ -91,13 +86,52 @@ def _served_hof_stop_names(
         stop = stops.get(sequence.stop_id)
         if stop is None:
             continue
-        runtime_name = stop.name_en or stop.stop_id
+        runtime_name = naming.runtime_name(naming.source_name(stop.name_en, stop.stop_id))
         for name in (f"_{runtime_name}", runtime_name):
             key = (stop.stop_id, name)
             if key not in seen:
                 seen.add(key)
                 result.append((stop, name))
     return result
+
+
+def _unique_asset_targets(
+    route_view: RouteView, include_controls: bool = False
+) -> list[tuple[StopRecord, str, str]]:
+    """Return one (stop, runtime name, asset stem) per distinct asset stem."""
+    targets = []
+    seen = set()
+    for stop, runtime_name in _served_hof_stop_names(route_view, include_controls):
+        stem = naming.asset_stem(runtime_name, stop.stop_id)
+        if stem not in seen:
+            seen.add(stem)
+            targets.append((stop, runtime_name, stem))
+    return targets
+
+
+def _seed_trip_result(
+    family: str,
+    trip_dir: Path,
+    templates: TemplateAssets,
+    last_page: int,
+    trailing_blanks: int,
+    end_on_last: bool = False,
+) -> list[GenerationItemResult]:
+    """Write the per-trip seed page and trailing pages once stop pages exist."""
+    if last_page < 1:
+        return []
+    try:
+        paths = seed_dpip_trip_pages(trip_dir, templates, last_page, trailing_blanks, end_on_last)
+        return [GenerationItemResult(family, "seed_end", "complete", tuple(paths), ())]
+    except Exception as exc:
+        return [GenerationItemResult(family, "seed_end", "failed", (), (f"Seed/end pages failed: {exc}",))]
+
+
+def _led_pages(name_tc: str, six_word: bool) -> tuple[str, str]:
+    """Return the page-count lead and @-separated Chinese text for an LED call."""
+    text = name_tc.replace("|", "@").replace(">", "@")
+    text = text.replace("~", "@" if six_word else "")
+    return "!" * min(text.count("@"), 2), text
 
 
 @dataclass(frozen=True)
@@ -156,9 +190,7 @@ def _run_audio_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view, include_controls=True):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
-        
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("Sound", output_stem, staging_dir)
@@ -213,17 +245,18 @@ def _run_led8_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+        if not stop.name_tc.strip():
+            continue
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("mon", output_stem, staging_dir)
             
+            lead, chi_text = _led_pages(stop.name_tc, six_word=False)
             led_results = generate_led8_item(
-                stop_name=stop.name_tc,
-                # eng_text=stop.name_en,
-                chi_text=stop.name_tc.replace("~",""),
+                stop_name=lead,
+                chi_text=chi_text,
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -276,16 +309,18 @@ def _run_led6_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+        if not stop.name_tc.strip():
+            continue
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("6mon", output_stem, staging_dir)
             
+            lead, chi_text = _led_pages(stop.name_tc, six_word=True)
             led_results = generate_led6_item(
-                stop_name=stop.name_tc,
-                chi_text=stop.name_tc.replace("~","@"),
+                stop_name=lead,
+                chi_text=chi_text,
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -340,7 +375,7 @@ def _run_dpip_8word_family(
     welcome = get_welcome_stop(route_view)
     if welcome:
         welcome_tc, welcome_en = welcome
-        welcome_stem = normalize_output_name(f"~{route_view.selection.route}_{welcome_en}")
+        welcome_stem = get_route_dpip_name(route_view) or f"~{route_view.selection.route}"
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
@@ -359,9 +394,13 @@ def _run_dpip_8word_family(
         except Exception as exc:
             results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
     
+    seen_stems = set()
     for stop in route_view.stops:
-        # Use safe normalization with stop_id fallback
-        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
+        runtime_name = naming.runtime_name(naming.source_name(stop.name_en, stop.stop_id))
+        output_stem = naming.asset_stem(runtime_name, stop.stop_id)
+        if output_stem in seen_stems:
+            continue
+        seen_stems.add(output_stem)
         
         try:
             dpip_result = generate_dpip_8word_item(
@@ -512,6 +551,7 @@ def _run_dpip_3stop_family(
         
         page_idx += 1
     
+    results.extend(_seed_trip_result("dpip_3stop", target_dir, templates, page_idx - 1, 2))
     return results
 
 
@@ -618,6 +658,8 @@ def _run_dpip_5stop_family(
         
         page_idx += 1
     
+    target_dir = runtime_asset_path("LONG_5_stop", dpip_stop_name, staging_dir, page_index=1).parent
+    results.extend(_seed_trip_result("dpip_5stop", target_dir, templates, page_idx - 1, 4, end_on_last=True))
     return results
 
 
@@ -817,7 +859,7 @@ def _run_dpip_long_dot_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -909,7 +951,7 @@ def _run_dpip_long_stop_list_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(

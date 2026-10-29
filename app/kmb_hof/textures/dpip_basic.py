@@ -140,14 +140,14 @@ def generate_dpip_8word_item(
             raise DPIPGenerationError(f"Failed to copy rail template: {exc}") from exc
     
     # Split Chinese text by either supported segment separator.
-    chi_text = chi_text.replace("|", "@")
+    chi_text = chi_text.replace("|", "@").replace(">", "@")
     if chi_text == "":
         segments = [""]
     else:
         segments = chi_text.split("@")
     
     results = []
-    font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=135)
+    font_chi = None
     
     for idx, word in enumerate(segments):
         # Build output path with page suffix
@@ -174,6 +174,8 @@ def generate_dpip_8word_item(
         
         # Render text page
         try:
+            if font_chi is None:
+                font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=135)
             base_8word = Image.new(mode="RGB", size=(1080, 181), color="#e1e6ed")
             draw_8word = ImageDraw.Draw(base_8word)
             draw_8word.text((540, 34), text=word, font=font_chi, fill="black", anchor="mt")
@@ -414,3 +416,25 @@ def generate_dpip_5stop_item(
             status="failed",
             warnings=(f"Failed to render 5-stop: {exc}",),
         )
+
+
+def seed_dpip_trip_pages(
+    trip_dir: Path,
+    templates: TemplateAssets,
+    last_page: int,
+    trailing_blanks: int,
+    end_on_last: bool = False,
+) -> list[Path]:
+    """Write the per-trip seed page (00) and the pages after the last stop."""
+    written = [trip_dir / "00.png"]
+    shutil.copyfile(templates.dpip_3stop_blank, written[0])
+    last = trip_dir / f"{last_page:02d}.png"
+    if end_on_last and last.exists():
+        page = Image.open(last).convert("RGB")
+        page.paste(Image.open(templates.dpip_5stop_end).convert("RGB"), (0, 550))
+        page.save(last)
+    for page_index in range(last_page + 1, last_page + 1 + trailing_blanks):
+        blank = trip_dir / f"{page_index:02d}.png"
+        shutil.copyfile(templates.dpip_3stop_blank, blank)
+        written.append(blank)
+    return written

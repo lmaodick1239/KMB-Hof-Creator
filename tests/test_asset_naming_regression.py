@@ -106,7 +106,7 @@ class TestHOFRuntimeNameMatching:
         assert "Central Ferry Pier" in names   # Ordinary variant
 
     def test_hof_name_with_markers_normalized(self):
-        """HOF name converts @ to space in lossless runtime names but preserves @ in EngDisplay."""
+        """HOF name preserves @ in lossless runtime names and in EngDisplay."""
         stop = StopRecord(
             stop_id="S002",
             name_tc="金鐘站",
@@ -123,13 +123,13 @@ class TestHOFRuntimeNameMatching:
         
         hof_result = build_hof_from_route(route_view)
         
-        # Runtime names convert @ to space (nameentostopreporter logic)
+        # Runtime names preserve @ (nameentostopreporter logic)
         names = {s.name for s in hof_result.hof.stopreporter}
-        assert "_Admiralty Line 2" in names  # Autoskip variant
-        assert "Admiralty Line 2" in names   # Ordinary variant
+        assert "_Admiralty@Line 2" in names  # Autoskip variant
+        assert "Admiralty@Line 2" in names   # Ordinary variant
         
         # EngDisplay preserves @ markers from source
-        ordinary_stop = [s for s in hof_result.hof.stopreporter if s.name == "Admiralty Line 2"][0]
+        ordinary_stop = [s for s in hof_result.hof.stopreporter if s.name == "Admiralty@Line 2"][0]
         assert ordinary_stop.EngDisplay == "Admiralty@Line 2"
 
     def test_hof_name_chinese_only_uses_stop_id(self):
@@ -321,3 +321,122 @@ class TestScratchpadMarkerLeakage:
         assert dpip_name is not None
         assert dpip_name.startswith("~307P_")
         assert "~" in dpip_name
+
+
+def _stem_view(stops):
+    return RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=tuple(stops),
+        sequences=tuple(
+            SequenceRecord("31", "O", "bus", i + 1, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops)
+        ),
+        termini=(),
+    )
+
+
+def _trip_view(origin_en):
+    stops = (
+        StopRecord("S001", name_tc="起", name_en=origin_en),
+        StopRecord("S002", name_tc="終", name_en="Tai Po Centre"),
+    )
+    return RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=stops,
+        sequences=(
+            SequenceRecord("101", "O", "1", 0, "S001101W", record_kind="announcement"),
+            SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),
+            SequenceRecord("101", "O", "1", 2, "S002", record_kind="stop"),
+            SequenceRecord("101", "O", "1", 3, "S002101G", record_kind="announcement"),
+        ),
+        termini=(),
+    )
+
+
+class TestRuntimeAssetStems:
+    def _capture_audio(self, monkeypatch):
+        from types import SimpleNamespace
+        from app.kmb_hof import generation
+
+        stems = []
+
+        def fake(**kwargs):
+            stems.append(kwargs["target_path"].stem)
+            return SimpleNamespace(status="complete", output_path=kwargs["target_path"], warnings=())
+
+        monkeypatch.setattr(generation, "assemble_audio", fake)
+        return stems
+
+    def test_autoskip_and_ordinary_audio_stems_are_distinct(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        stems = self._capture_audio(monkeypatch)
+        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate")])
+        generation._run_audio_family(view, tmp_path, tmp_path)
+        assert stems == ["_Pier Gate", "Pier Gate"]
+
+    def test_one_audio_output_per_semantic_identity(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        stems = self._capture_audio(monkeypatch)
+        view = _stem_view([
+            StopRecord("S001", name_tc="一", name_en="Pier"),
+            StopRecord("S002", name_tc="二", name_en="Pier"),
+        ])
+        generation._run_audio_family(view, tmp_path, tmp_path)
+        assert stems == ["_Pier", "Pier"]
+
+    def test_welcome_stem_follows_trip_identity_not_welcome_text(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        stems = []
+
+        def spy(*args, **kwargs):
+            stems.append(kwargs["output_stem"])
+            return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+        monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+        welcomes = []
+        for origin in ("Origin One", "Origin Two"):
+            stems.clear()
+            generation._run_dpip_8word_family(_trip_view(origin), object(), object(), tmp_path)
+            welcomes.append(stems[0])
+        assert welcomes == ["~101_TPC", "~101_TPC"]
+
+    def test_long_families_share_one_trip_key(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        keys = {}
+
+        def spy(name):
+            def _spy(**kwargs):
+                keys[name] = kwargs["output_stem"]
+                return [generation.DPIPLongItemResult(output_path=kwargs["output_dir"] / "x.png", status="complete")] \
+                    if name != "route" else generation.DPIPLongItemResult(output_path=tmp_path / "x.png", status="complete")
+            return _spy
+
+        monkeypatch.setattr(generation, "generate_dpip_long_route", spy("route"))
+        monkeypatch.setattr(generation, "generate_dpip_long_color", spy("color"))
+        monkeypatch.setattr(generation, "generate_dpip_long_dot", spy("dot"))
+        monkeypatch.setattr(generation, "generate_dpip_long_stop_list", spy("stop_list"))
+        view = _trip_view("Origin One")
+        for runner in (
+            generation._run_dpip_long_route_family,
+            generation._run_dpip_long_color_family,
+            generation._run_dpip_long_dot_family,
+            generation._run_dpip_long_stop_list_family,
+        ):
+            runner(view, object(), object(), tmp_path)
+        assert keys == {k: "~101_TPC" for k in ("route", "color", "dot", "stop_list")}
+
+    def test_blank_stop_uses_rail_asset_without_fonts(self, tmp_path):
+        from types import SimpleNamespace
+        from app.kmb_hof import generation
+
+        rail = Path(__file__).parent / "fixtures" / "test_assets" / "templates" / "rail.png"
+        fonts = SimpleNamespace(ms_jhenghei_bold=tmp_path / "missing.ttf")
+        templates = SimpleNamespace(dpip_rail=rail)
+        view = _stem_view([StopRecord("S001", name_tc="", name_en="Pier")])
+        results = generation._run_dpip_8word_family(view, fonts, templates, tmp_path)
+        assert [r.status for r in results] == ["complete"]
+        assert results[0].output_paths[0].read_bytes() == rail.read_bytes()

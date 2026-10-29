@@ -634,3 +634,111 @@ def test_run_generation_one_view_missing_direction_unresolved(
     
     # Z direction section count should be -1 (unresolved placeholder)
     assert ddu.sectiontimes_Z == -1
+
+
+def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from app.kmb_hof import generation
+    from app.kmb_hof.textures.common import check_template_assets
+
+    fixtures = Path(__file__).parent / "fixtures" / "test_assets"
+    templates = check_template_assets(fixtures)
+    monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(generation, "check_template_assets", lambda _: templates)
+
+    def write(path, size=(2598, 1088)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", size, "white").save(path)
+        return path
+
+    def item(path):
+        return generation.DPIPItemResult(output_path=write(path), status="complete")
+
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", lambda **kw: [item(kw["target_path"])])
+    monkeypatch.setattr(
+        generation, "generate_dpip_3stop_item",
+        lambda **kw: item(kw["target_dir"] / f"{kw['page_index']:02d}.png"),
+    )
+    monkeypatch.setattr(generation, "generate_dpip_5stop_item", lambda **kw: item(kw["target_path"]))
+    monkeypatch.setattr(
+        generation, "generate_dpip_long_route",
+        lambda **kw: generation.DPIPLongItemResult(output_path=write(kw["target_path"]), status="complete"),
+    )
+    long_name = "~101_TPC"
+    for name in ("color", "dot", "stop_list"):
+        monkeypatch.setattr(
+            generation, f"generate_dpip_long_{name}",
+            lambda output_dir, output_stem, **kw: [
+                generation.DPIPLongItemResult(output_path=write(output_dir / f"{output_stem}.png"), status="complete")
+            ],
+        )
+    def fake_audio(**kw):
+        kw["target_path"].parent.mkdir(parents=True, exist_ok=True)
+        kw["target_path"].write_bytes(b"wav")
+        return SimpleNamespace(status="complete", output_path=kw["target_path"], warnings=())
+
+    monkeypatch.setattr(generation, "assemble_audio", fake_audio)
+    for name in ("led8", "led6"):
+        monkeypatch.setattr(
+            generation, f"generate_{name}_item",
+            lambda target_path, **kw: [SimpleNamespace(output_path=write(target_path, (8, 8)), status="complete", warnings=())],
+        )
+
+    def view(origin_en):
+        return RouteView(
+            selection=RouteSelection("101", "O", "1"),
+            stops=(
+                StopRecord("S001", name_tc="甲>乙", name_en="Origin|Gate", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
+                StopRecord("S002", name_tc="終", name_en="Tai Po Centre", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
+            ),
+            sequences=(
+                SequenceRecord("101", "O", "1", 0, "S001101W", record_kind="announcement"),
+                SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),
+                SequenceRecord("101", "O", "1", 2, "S002", record_kind="stop"),
+                SequenceRecord("101", "O", "1", 3, "S002101G", record_kind="announcement"),
+            ),
+            termini=(),
+        )
+
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({
+            "audio", "led8", "led6", "dpip_8word", "dpip_3stop", "dpip_5stop",
+            "dpip_long_route", "dpip_long_color", "dpip_long_dot", "dpip_long_stop_list",
+        }),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    fare_dataset = FareDataset(routes=(), source_url="https://example.com", source_sha256="abc", cache_status="fresh")
+    report = run_generation_multi(
+        route_views=(view("Origin One"),),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata={"source_id": "test", "sha256": "def", "cache_status": "fresh"},
+    )
+
+    paths = [p for item_ in report.items for p in item_.output_paths]
+    assert len(paths) == len(set(paths))
+    assert all(p.exists() for p in paths)
+    assert not any(item_.status == "failed" for item_ in report.items), [
+        (i.family, i.warnings) for i in report.items if i.status == "failed"
+    ]
+
+    dpip = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "DPIP_data_Microsoft_JhengHei"
+    names3 = sorted(p.name for p in (dpip / "3_stop_mon" / long_name).iterdir())
+    assert names3 == ["00.png", "01.png", "02.png", "03.png", "04.png"]
+    names5 = sorted(p.name for p in (dpip / "LONG_5_stop" / long_name).iterdir())
+    assert names5 == ["00.png", "01.png", "02.png", "03.png", "04.png", "05.png", "06.png"]
+    for family in ("LONG_route", "LONG_base_color", "LONG_dot", "LONG_stop_list"):
+        assert (dpip / family / f"{long_name}.png").exists()
+    sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert sorted(p.name for p in sound.iterdir()) == [
+        "Origin Gate.wav", "Tai Po Centre.wav", "_Origin Gate.wav", "_Tai Po Centre.wav",
+    ]

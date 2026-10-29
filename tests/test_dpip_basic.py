@@ -335,3 +335,51 @@ def test_generate_dpip_3stop_with_runtime_target_dir_tilde_marker():
         assert target_dir.name == "~31_SL"
         assert result.output_path.parent == target_dir
         assert result.output_path.exists()
+
+
+def test_8word_splits_pages_on_greater_than_marker(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from PIL import ImageFont
+    from app.kmb_hof.textures import dpip_basic
+
+    font = ImageFont.load_default(size=20)
+    monkeypatch.setattr(dpip_basic.ImageFont, "truetype", lambda *a, **k: font)
+    fonts = SimpleNamespace(ms_jhenghei_bold=tmp_path / "f.ttf")
+    templates = SimpleNamespace(dpip_rail=FIXTURES_DIR / "templates" / "rail.png")
+    results = generate_dpip_8word_item(
+        stop_name="Pier", eng_text="Pier", chi_text="ab>cd", output_stem="Pier",
+        target_path=tmp_path / "Pier.png", fonts=fonts, templates=templates,
+    )
+    assert [r.output_path.name for r in results] == ["Pier.png", "Pier_2.png"]
+    assert all(r.output_path.exists() for r in results)
+
+
+def test_8word_blank_text_copies_rail_without_loading_fonts(tmp_path):
+    from types import SimpleNamespace
+
+    rail = FIXTURES_DIR / "templates" / "rail.png"
+    fonts = SimpleNamespace(ms_jhenghei_bold=tmp_path / "missing.ttf")
+    results = generate_dpip_8word_item(
+        stop_name="Pier", eng_text="Pier", chi_text="", output_stem="Pier",
+        target_path=tmp_path / "Pier.png", fonts=fonts, templates=SimpleNamespace(dpip_rail=rail),
+    )
+    assert [r.status for r in results] == ["complete"]
+    assert (tmp_path / "Pier.png").read_bytes() == rail.read_bytes()
+
+
+def test_seed_trip_pages_adds_seed_trailing_blanks_and_end(tmp_path):
+    from PIL import Image
+    from app.kmb_hof.textures.common import check_template_assets
+    from app.kmb_hof.textures.dpip_basic import seed_dpip_trip_pages
+
+    templates = check_template_assets(FIXTURES_DIR)
+    trip_dir = tmp_path / "trip"
+    trip_dir.mkdir()
+    for page in (1, 2):
+        Image.new("RGB", (2598, 1088), "white").save(trip_dir / f"{page:02d}.png")
+    paths = seed_dpip_trip_pages(trip_dir, templates, last_page=2, trailing_blanks=4, end_on_last=True)
+    names = sorted(p.name for p in paths)
+    assert names == ["00.png", "03.png", "04.png", "05.png", "06.png"]
+    assert (trip_dir / "00.png").read_bytes() == templates.dpip_3stop_blank.read_bytes()
+    end = Image.open(templates.dpip_5stop_end).convert("RGB")
+    assert Image.open(trip_dir / "02.png").convert("RGB").getpixel((10, 560)) == end.getpixel((10, 10))

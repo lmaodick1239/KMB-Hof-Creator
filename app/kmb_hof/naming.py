@@ -6,7 +6,7 @@ asset stems.
 
 Key distinctions:
 - source_name: selects name_en or fallback_id, preserving all markers
-- runtime_name: nameentostopreporter semantics (only | and > to @, count logic)
+- runtime_name: nameentostopreporter semantics (only | and > to @, 3-marker padding)
 - hof_display: preserves @ markers for HOF runtime display
 - asset_stem: filesystem-safe output name without markers
 - clean_en/clean_tc: removes markers for DPIP/LED display (broader flattening)
@@ -22,7 +22,7 @@ class NamingRecord:
     
     Attributes:
         source_name: Original source name preserving all markers
-        runtime_name: HOF runtime name with @ markers normalized to spaces
+        runtime_name: HOF runtime name with | and > normalized to @, @ preserved
         display_name: HOF display name preserving @ markers
         clean_en: English display name with all markers removed
         clean_tc: Chinese display name with all markers removed
@@ -135,9 +135,8 @@ def runtime_name(source_name: str) -> str:
     
     Applies nameentostopreporter semantics:
     1. Normalize | and > to @ (only these two markers)
-    2. Ensure exactly 3 @ markers (append @ if count is 2)
-    3. Replace @ with spaces
-    4. Strip edges
+    2. Append @ when exactly 2 markers are present
+    3. Strip edges
     
     This is the HOF runtime identifier, distinct from display and asset names.
     Note: ~ and ! are NOT normalized by nameentostopreporter, only | and >.
@@ -146,32 +145,27 @@ def runtime_name(source_name: str) -> str:
         source_name: Source name from source_name()
         
     Returns:
-        HOF runtime name with @ converted to spaces
+        HOF runtime name with @ markers preserved
         
     Examples:
         >>> runtime_name("Central|Station>North")
-        'Central Station North'
+        'Central@Station@North@'
         >>> runtime_name("Ferry@Pier")
-        'Ferry Pier'
+        'Ferry@Pier'
         >>> runtime_name("Terminal")
         'Terminal'
     """
-    # Normalize only | and > to @ (nameentostopreporter semantics)
     result = source_name.replace("|", "@").replace(">", "@")
-    
-    # Ensure exactly 3 @ markers (append @ if count is 2)
     if result.count("@") == 2:
         result += "@"
-    
-    # Replace @ with spaces and strip
-    result = result.replace("@", " ").strip()
-    return result
+    return result.strip()
 
 
 def asset_stem(runtime_name: str, fallback_id: str) -> str:
     """Convert runtime name to filesystem-safe asset stem.
     
     Removes all non-alphanumeric characters, collapses whitespace, strips edges.
+    A leading autoskip underscore is kept so autoskip and ordinary stems differ.
     Falls back to fallback_id if result is empty, unsafe, or reserved.
     
     Args:
@@ -189,6 +183,9 @@ def asset_stem(runtime_name: str, fallback_id: str) -> str:
         >>> asset_stem("@|~", "S001")
         'S001'
     """
+    if runtime_name.startswith("_"):
+        return "_" + asset_stem(runtime_name[1:], fallback_id)
+    
     if not runtime_name or not runtime_name.strip():
         return fallback_id
     

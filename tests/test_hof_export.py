@@ -104,14 +104,13 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
         display_system="Hanover"
     )
 
-    # Runtime name uses nameentostopreporter: @ → space
-    # "Wan Chai @ Test" → "Wan Chai   Test" (two spaces between words because @ becomes space)
+    # Runtime name uses nameentostopreporter: existing @ is preserved
     wan_chai_stop = [s for s in result.hof.stopreporter if "Wan Chai" in s.name and not s.name.startswith("_")]
     assert len(wan_chai_stop) == 1, f"Expected one stop, found {len(wan_chai_stop)}"
     wan_chai_stop = wan_chai_stop[0]
     
-    # Verify runtime name has @ converted to space
-    assert wan_chai_stop.name == "Wan Chai   Test", f"Expected 'Wan Chai   Test', got '{wan_chai_stop.name}'"
+    # Verify runtime name preserves @
+    assert wan_chai_stop.name == "Wan Chai @ Test", f"Expected 'Wan Chai @ Test', got '{wan_chai_stop.name}'"
     
     # EngDisplay preserves @ markers from source
     assert "@" in wan_chai_stop.EngDisplay, f"Expected @ in EngDisplay, got '{wan_chai_stop.EngDisplay}'"

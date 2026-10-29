@@ -186,56 +186,36 @@ def build_project_export_plan(
 
 
 def get_dpip_stop_name(route_view: RouteView) -> str | None:
-    """Get DPIP_stop_name from first bus-stop-list entry (GetRouteBusstopIdent(route_index, 1)).
-    
-    This matches GPShoilun.osc runtime behavior where DPIP_stop_name is derived from
-    the first actual stop sequence (skipping section/annotation records) and used as
-    the directory key for 3_stop_mon and LONG_5_stop.
-    
+    """Get the per-trip DPIP_stop_name used as the 3_stop_mon/LONG_* key.
+
+    The key is the trip identity (``~<route>_<terminal-code>``), independent of
+    the welcome text. Routes without a thank-you terminal fall back to the first
+    ordinary stop's asset stem.
+
     Args:
         route_view: RouteView containing sequences and stops
-        
-    Returns:
-        Normalized runtime name of the first stop in sequence, or None if unavailable
-    """
-    if not route_view.sequences:
-        return None
-    
-    # seq=0 is the welcome announcement; its base stop is the first display stop.
-    welcome_stop = get_welcome_stop(route_view)
-    if welcome_stop and welcome_stop[1]:
-        # Use naming module with first stop ID as fallback
-        first_seq = next(
-            (seq for seq in route_view.sequences if seq.record_kind == "stop"),
-            None
-        )
-        fallback = first_seq.stop_id if first_seq else "STOP001"
-        naming = build_naming_record(
-            name_en=welcome_stop[1],
-            name_tc=welcome_stop[0],
-            fallback_id=fallback,
-        )
-        return naming.asset_stem
 
-    # Find the first ordinary sequence entry when no welcome record exists.
+    Returns:
+        Trip identity key, or None if unavailable
+    """
+    route_name = get_route_dpip_name(route_view)
+    if route_name:
+        return route_name
+
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),
         None
     )
-    
     if not first_stop_seq:
         return None
-    
-    # Find corresponding stop record
+
     first_stop = next(
         (s for s in route_view.stops if s.stop_id == first_stop_seq.stop_id),
         None
     )
-    
     if not first_stop or not first_stop.name_en:
         return None
-    
-    # Use naming module with stop_id as fallback
+
     naming = build_naming_record(
         name_en=first_stop.name_en,
         name_tc=first_stop.name_tc,
@@ -312,7 +292,7 @@ def get_route_dpip_name(route_view: RouteView) -> str | None:
     """Build the route-specific DPIP name, e.g. ``~307P_FUT``."""
     terminal = next(
         (seq for seq in reversed(route_view.sequences)
-         if seq.record_kind == "stop" and seq.stop_id.endswith("G")),
+         if seq.record_kind in ("stop", "announcement") and seq.stop_id.endswith("G")),
         None,
     )
     if not terminal:
