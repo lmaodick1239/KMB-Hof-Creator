@@ -43,15 +43,22 @@ def _hof_display(text: str) -> str:
     return naming.hof_display(text)
 
 
+def _bound_class(bound: str) -> Literal["outbound", "inbound", "unknown"]:
+    if bound in ("Y", "O", "1"):
+        return "outbound"
+    if bound in ("Z", "I", "2"):
+        return "inbound"
+    return "unknown"
+
+
 def _terminus_owned_by(terminus_rec: TerminusRecord, view: RouteView) -> bool:
-    """True when the terminus code's bound suffix is the view's bound or an alias of it."""
-    terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
+    """True when the terminus code ends in the view's bound or an alias of it."""
     view_bound = view.selection.bound
-    return bool(terminus_bound) and (
-        terminus_bound == view_bound
-        or (terminus_bound in ("Y", "O", "1") and view_bound in ("Y", "O", "1"))
-        or (terminus_bound in ("Z", "I", "2") and view_bound in ("Z", "I", "2"))
-    )
+    if terminus_rec.code.endswith(f"-{view_bound}"):
+        return True
+    terminus_bound = terminus_rec.code.rpartition("-")[2]
+    known = _bound_class(view_bound)
+    return known != "unknown" and _bound_class(terminus_bound) == known
 
 
 def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
@@ -272,12 +279,7 @@ def _resolve_fares_for_stop_occurrence(
             dir1_route_seq = 1
         else:
             # Single view: derive from actual bound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                dir1_route_seq = 1
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
-                dir1_route_seq = 2
-            else:
-                dir1_route_seq = 1  # Unknown: default to 1
+            dir1_route_seq = 2 if _bound_class(dir1_view.selection.bound) == "inbound" else 1
 
         outbound_price = _find_fare_price(
             route_id=route_id,
@@ -298,12 +300,9 @@ def _resolve_fares_for_stop_occurrence(
             outbound_fare = supplemental_fares_dir1[stop_id]
         else:
             # Single view: check the bound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                outbound_fare = supplemental_fares_dir1[stop_id]
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
+            if _bound_class(dir1_view.selection.bound) == "inbound":
                 inbound_fare = supplemental_fares_dir1[stop_id]
             else:
-                # Unknown bound: apply to outbound by default
                 outbound_fare = supplemental_fares_dir1[stop_id]
 
     # Resolve inbound fare (Issue #7: different semantics for single vs paired views)
@@ -330,12 +329,7 @@ def _resolve_fares_for_stop_occurrence(
         if dir1_seq is not None:
             current_seq = dir1_seq
             # Use the same route_seq as we derived for outbound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                dir1_route_seq = 1
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
-                dir1_route_seq = 2
-            else:
-                dir1_route_seq = 1
+            dir1_route_seq = 2 if _bound_class(dir1_view.selection.bound) == "inbound" else 1
 
             inbound_price = _find_fare_price(
                 route_id=route_id,
@@ -414,18 +408,8 @@ def build_hof_from_route(
                 f"opposite view {opposite_sel.route}-{opposite_sel.bound} ({opposite_sel.route_type}): "
                 "route and type must match and bounds must differ"
             )
-        # Classify bounds
-        def classify_bound(bound: str) -> tuple[Literal["outbound", "inbound", "unknown"], str]:
-            """Return (category, normalized_key) for bound sorting."""
-            if bound in ("Y", "O", "1"):
-                return ("outbound", bound)
-            elif bound in ("Z", "I", "2"):
-                return ("inbound", bound)
-            else:
-                return ("unknown", bound)
-
-        route_class, route_key = classify_bound(route_view.selection.bound)
-        opposite_class, opposite_key = classify_bound(opposite_view.selection.bound)
+        route_class, route_key = _bound_class(route_view.selection.bound), route_view.selection.bound
+        opposite_class, opposite_key = _bound_class(opposite_view.selection.bound), opposite_view.selection.bound
 
         # Assign to directions based on classification
         if route_class == "outbound" and opposite_class == "inbound":
@@ -986,35 +970,21 @@ def build_hof_from_route(
     if reviewed_full_fare is not None:
         full_fare_value = reviewed_full_fare
 
-    # Map section counts to Y/Z based on bound, not dir1/dir2 order (Task 5)
-    # sectiontimes_Y corresponds to Y/O/1 (outbound)
-    # sectiontimes_Z corresponds to Z/I/2 (inbound)
-    dir1_bound = dir1_view.selection.bound
-    dir1_section_count = len(dir1_view.section_boundaries)
-    
-    # Determine which bound corresponds to Y (outbound) and Z (inbound)
-    if dir1_bound not in ("Z", "I", "2"):
-        # dir1 is outbound (Y); unrecognized bounds are the first direction
-        sectiontimes_y = dir1_section_count
-        if dir2_view is not None:
-            sectiontimes_z = len(dir2_view.section_boundaries)
-        else:
-            # No opposite direction: leave Z unresolved (Task 5)
-            sectiontimes_z = -1
+    dir1_count = len(dir1_view.section_boundaries)
+    if dir2_view is not None:
+        outbound_dir, inbound_dir = dir1_dest, dir2_dest
+        sectiontimes_y, sectiontimes_z = dir1_count, len(dir2_view.section_boundaries)
+    elif _bound_class(dir1_view.selection.bound) == "inbound":
+        outbound_dir, inbound_dir = "(unresolved)", dir1_dest
+        sectiontimes_y, sectiontimes_z = -1, dir1_count
     else:
-        # dir1 is inbound (Z)
-        sectiontimes_z = dir1_section_count
-        if dir2_view is not None:
-            sectiontimes_y = len(dir2_view.section_boundaries)
-        else:
-            # No opposite direction: leave Y unresolved (Task 5)
-            sectiontimes_y = -1
+        outbound_dir, inbound_dir = dir1_dest, "(unresolved)"
+        sectiontimes_y, sectiontimes_z = dir1_count, -1
 
-    # DDU direction labels use the resolved terminal labels
     hof.add_ddu(
         RTNO=route_id,
-        Outbound_dir=dir1_dest,
-        Inbound_dir=dir2_dest,
+        Outbound_dir=outbound_dir,
+        Inbound_dir=inbound_dir,
         Outbound_price=full_fare_value if full_fare_value else -1.0,
         Inbound_price=full_fare_value if full_fare_value else -1.0,
         sectiontimes_Y=sectiontimes_y,

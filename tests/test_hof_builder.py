@@ -2173,6 +2173,9 @@ def test_paired_chinese_bounds_each_list_owns_only_its_synthetic_entries():
     assert list2 == [
         "~101_101-觀塘裕民坊", "_Omega", "Omega", "_Psi", "Psi", "#101_101-觀塘裕民坊",
     ]
+    ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
+    assert info.busstop_list1_class.bustops_withid == [ids_by_name[n] for n in list1]
+    assert info.busstop_list2_class.bustops_withid == [ids_by_name[n] for n in list2]
 
 
 def test_paired_chinese_bounds_section_counts_follow_own_direction():
@@ -2189,6 +2192,11 @@ def test_one_chinese_bound_view_owns_its_terminus_and_leaves_other_unresolved():
     assert info.busstop_list1_class._busstops[0] == "~101_101-堅尼地城"
     assert info.busstop_list1_class._busstops[-1] == "#101_101-堅尼地城"
     assert info.busstop_list2_class._busstops == []
+    ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
+    assert info.busstop_list1_class.bustops_withid == [
+        ids_by_name[n] for n in info.busstop_list1_class._busstops
+    ]
+    assert info.busstop_list2_class.bustops_withid == []
     ddu = result.hof.ddu[0]
     assert (ddu.Inbound_dir, ddu.sectiontimes_Y, ddu.sectiontimes_Z) == ("(unresolved)", 2, -1)
 
@@ -2208,6 +2216,42 @@ def test_terminal_label_falls_back_to_own_bound_terminus_only():
         TerminusRecord(code="101-堅尼地城", route="101", destination="Own End"),
     )
     assert build_hof_from_route(view, termini=termini).hof.ddu[0].Outbound_dir == "Own End"
+
+
+def _two_stop_view(bound, first, second, sections):
+    stops = (StopRecord(stop_id=f"{bound}1", name_en=first), StopRecord(stop_id=f"{bound}2", name_en=second))
+    return RouteView(
+        selection=RouteSelection("101", bound, "bus"),
+        stops=stops,
+        sequences=tuple(
+            SequenceRecord("101", bound, "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops, 1)
+        ),
+        section_boundaries=tuple(
+            SectionBoundary(sect_id=f"S{i}", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="101")
+            for i in range(sections)
+        ),
+    )
+
+
+def test_single_inbound_view_keeps_label_and_count_on_inbound_axis():
+    ddu = build_hof_from_route(_two_stop_view("Z", "Zed One", "Zed Two", 3)).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.sectiontimes_Y) == ("(unresolved)", -1)
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Z) == ("Zed Two", 3)
+
+
+def test_inbound_plus_unknown_bound_pair_keeps_labels_with_own_counts():
+    inbound = _two_stop_view("Z", "Zed One", "Zed Two", 3)
+    unknown = _two_stop_view("堅尼地城", "Kennedy One", "Kennedy Two", 1)
+    ddu = build_hof_from_route(inbound, opposite_view=unknown).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.sectiontimes_Y) == ("Zed Two", 3)
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Z) == ("Kennedy Two", 1)
+
+
+def test_terminus_with_hyphenated_bound_is_owned_by_its_view():
+    view = _two_stop_view("A-B", "One", "", 0)
+    termini = (TerminusRecord(code="101-A-B", route="101", destination="Hyphen End"),)
+    assert build_hof_from_route(view, termini=termini).hof.ddu[0].Outbound_dir == "Hyphen End"
 
 
 # Task 5: Section-fare semantics tests
