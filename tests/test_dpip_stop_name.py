@@ -171,8 +171,7 @@ def test_get_dpip_stop_name_with_separator_in_name():
     
     dpip_stop_name = get_dpip_stop_name(route_view)
     
-    # Should normalize @ separator to space
-    assert dpip_stop_name == "Admiralty Station Line 2"
+    assert dpip_stop_name == "Admiralty Station@Line 2"
 
 
 def test_get_dpip_stop_name_empty_sequences():
@@ -539,3 +538,29 @@ def test_route_code_falls_back_when_name_is_only_terminus_wording():
         sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G", start="S123456789"),),
     )
     assert get_route_dpip_name(route_view) == "~X1_STOP"
+
+
+def _announcement_view(first_en="Origin"):
+    stops = (
+        StopRecord(stop_id="S001", name_tc="起", name_en=first_en),
+        StopRecord(stop_id="S002", name_tc="終", name_en="Tai Po Centre"),
+    )
+    return RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=stops,
+        sequences=(
+            SequenceRecord("101", "O", "1", 0, "S001101W", record_kind="announcement"),
+            SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),
+            SequenceRecord("101", "O", "1", 2, "S002", record_kind="stop"),
+            SequenceRecord("101", "O", "1", 3, "S002101G", record_kind="announcement"),
+        ),
+    )
+
+
+def test_route_dpip_name_uses_announcement_terminal():
+    assert get_route_dpip_name(_announcement_view()) == "~101_TPC"
+
+
+def test_dpip_stop_name_is_trip_identity_not_welcome_text():
+    assert get_dpip_stop_name(_announcement_view("Origin One")) == "101_TPC"
+    assert get_dpip_stop_name(_announcement_view("Origin Two")) == "101_TPC"

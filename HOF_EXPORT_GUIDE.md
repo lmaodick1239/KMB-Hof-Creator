@@ -124,7 +124,7 @@ stringcount_busstop
 ```
 
 **Key Implementation Notes:**
-- `RuntimeName` and `EngDisplay` both use workbook `name_en` verbatim
+- `RuntimeName` and `EngDisplay` both use workbook `name_en`; `|` and `>` become `@` and existing `@` is kept (runtime names are no longer flattened to spaces)
 - Welcome records use `~<route>_<terminus-code>` (e.g., "~31_SL")
 - Thank-you records use `#<route>_<terminus-code>` (e.g., "#31_SL")
 - ERIC encoding is applied to route/destination fields only, not stop names
@@ -166,6 +166,15 @@ GenerationItemResult(
 - `thank_you_display` for each terminus record
 
 Section fares require a separately approved FARE source; JSON_BUS GeoJSON provides full fare only.
+
+## Identity, Fares, and Publication
+
+- **Asset stems**: `Sound/` and DPIP stems are derived from the runtime name, keeping `@ ~ ! #` and stripping only path-unsafe characters, so every stem resolves to a HOF record. The welcome stem and DPIP trip key share one name with the HOF welcome record.
+- **Collisions**: two views that share a trip key, or two names that share a stem, are reported (`dpip_trip_key` failure or stem conflict) and the colliding view's trip-keyed families are skipped.
+- **Paired routes**: an opposite view is used only when exactly one view of the same route and type has the opposite bound. A single direction is never reversed to make the other; the missing side stays unresolved.
+- **Fares**: lists, labels, section counts and fares are direction-local. A direction without fare data stays `-1.0` (section fares and DDU price); it is never replaced by the other direction's fare or by zero. Supplemental fares are keyed by stop identity and sequence.
+- **Reviewed `full_fare`**: with several routes, supply it as `full_fare@<route>_<type>_<bounds>` (for example `full_fare@101_1_I_O`, bounds sorted).
+- **Publication**: each file is replaced atomically. An item's status and the manifest `output_items` reflect only files published in this run; a partly published set is marked `partial` with a stale-file warning. When a selection is set, manifest rows carry `route`, `bound` and `route_type`.
 
 ## Technical Details
 

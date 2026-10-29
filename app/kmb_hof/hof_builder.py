@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
-from .models import FareDataset, RouteFareList, RouteView, TerminusRecord, generate_busstop_uuid
-from .fare_data import find_route_fare, find_route_fare_list_entry
+from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_owned_by
 from .textures.common import safe_normalize_output_name
-from .audio import _resolve_audio_filename, _load_audio_segment
+from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
 
 @dataclass(frozen=True)
@@ -38,14 +38,54 @@ class HOFBuilderError(Exception):
     """Base exception for HOF builder operations."""
 
 
-def _is_announcement_sequence(sequence) -> bool:
-    """Return whether a sequence row is a route welcome/thank-you record."""
-    return sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G"))
-
-
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
     return naming.hof_display(text)
+
+
+def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
+    """Route, type, and actual bounds of the views being built."""
+    selection = dir1_view.selection
+    bounds = "_".join(v.selection.bound for v in (dir1_view, dir2_view) if v is not None)
+    return f"{selection.route}_{selection.route_type}_{bounds}"
+
+
+def _stop_salt(
+    scope: str,
+    stop_id: str,
+    kind: Literal["autoskip", "ordinary"],
+    dir1_seq: int | None,
+    dir2_seq: int | None,
+) -> str:
+    """Salt shared by stopreporter creation and infosystem ID lookup."""
+    seqs = "_".join("-" if seq is None else str(seq) for seq in (dir1_seq, dir2_seq))
+    return f"{scope}_{stop_id}_{kind}_seq{seqs}"
+
+
+def _validate_infosystem_references(
+    hof: HOF_Hanover,
+    lists: tuple[tuple[str, list[str], list[str]], ...],
+) -> None:
+    """Reject duplicate stopreporter IDs and infosystem entries that do not resolve."""
+    names_by_id: dict[str, str] = {}
+    for record in hof.stopreporter:
+        if record.busstopID in names_by_id:
+            raise HOFBuilderError(
+                f"Duplicate stopreporter ID {record.busstopID} for {record.name!r} "
+                f"(already used by {names_by_id[record.busstopID]!r})"
+            )
+        names_by_id[record.busstopID] = record.name
+    for label, names, ids in lists:
+        if len(names) != len(ids):
+            raise HOFBuilderError(
+                f"Infosystem {label} has {len(names)} names but {len(ids)} IDs"
+            )
+        for name, busstop_id in zip(names, ids):
+            if names_by_id.get(busstop_id) != name:
+                raise HOFBuilderError(
+                    f"Infosystem {label} entry {name!r} with ID {busstop_id} "
+                    "does not resolve to a matching stopreporter"
+                )
 
 
 def _get_audio_duration_seconds(audio_path: Path) -> int:
@@ -107,16 +147,16 @@ def _find_fare_price(
     return None
 
 
-def _get_full_fare(route_id: str, fare_dataset: FareDataset | None) -> float | None:
+def _get_full_fare(route_id: str, fare_dataset: FareDataset | None, bound: str) -> float | None:
     """
     Get full fare for route from FareDataset.
 
     Returns None if no match found or fare_dataset not provided.
     """
-    if fare_dataset is None:
+    if fare_dataset is None or _bound_class(bound) == "unknown":
         return None
 
-    route_fare = find_route_fare(fare_dataset, route_id)
+    route_fare = find_route_fare(fare_dataset, route_id, bound)
     if route_fare is not None:
         try:
             return float(route_fare.full_fare) if route_fare.full_fare else None
@@ -137,29 +177,61 @@ def _get_reviewed_price(reviewed_hof_values: dict[str, str], field_name: str) ->
         return None
 
 
-def _validate_feed_stop_order_alignment(
-    feed_stop_ids: tuple[str, ...],
-    route_stop_ids: tuple[str, ...],
-) -> bool:
-    """
-    Validate that feed stop_ids match route's ordered stop sequence.
-    
-    Args:
-        feed_stop_ids: Ordered stop IDs from RouteFareListEntry
-        route_stop_ids: Ordered stop IDs from route sequences (regular stops only)
-    
-    Returns:
-        True if feed stop order matches route stop order exactly, False otherwise
-    
-    The feed must present stops in the same order as they appear in the route.
-    This prevents silent corruption from scrambled or misaligned feed data.
-    """
-    # Must have exact same length
-    if len(feed_stop_ids) != len(route_stop_ids):
-        return False
-    
-    # Must match in exact order
-    return feed_stop_ids == route_stop_ids
+def _supplemental_fares(
+    view: RouteView,
+    route_fare_list: RouteFareList | None,
+) -> tuple[dict[tuple[str, int], float], str]:
+    """Feed fares keyed by (stop_id, sequence), and the bound used for government lookups."""
+    bound = view.selection.bound
+    if route_fare_list is None:
+        return {}, bound
+    stops = {stop.stop_id: stop for stop in view.stops}
+    served = [seq for seq in view.sequences if seq.record_kind == "stop" and seq.stop_id in stops]
+    if not served:
+        return {}, bound
+    entry = find_route_fare_list_entry(
+        route_fare_list,
+        view.selection.route,
+        bound,
+        origin=stops[served[0].stop_id].name_en,
+        destination=stops[served[-1].stop_id].name_en,
+        stop_ids=tuple(seq.stop_id for seq in served),
+    )
+    if entry is None or len(entry.stop_ids) != len(entry.fares) + 1:
+        return {}, bound
+    fares: dict[tuple[str, int], float] = {}
+    for seq, fare in zip(served, entry.fares):
+        try:
+            fares[(seq.stop_id, seq.sequence)] = float(fare)
+        except (TypeError, ValueError):
+            continue
+    return fares, bound if _bound_class(bound) != "unknown" else entry.bound
+
+
+def _last_served_sequence(view: RouteView) -> int:
+    return max((seq.sequence for seq in view.sequences if seq.record_kind == "stop"), default=1)
+
+
+def _own_direction_fare(
+    route_id: str,
+    stop_id: str,
+    sequence: int | None,
+    view: RouteView,
+    fare_bound: str,
+    supplemental: dict[tuple[str, int], float],
+    fare_dataset: FareDataset | None,
+) -> float:
+    if sequence is None:
+        return -1.0
+    if (stop_id, sequence) in supplemental:
+        return supplemental[(stop_id, sequence)]
+    route_seq = {"outbound": 1, "inbound": 2}.get(_bound_class(fare_bound))
+    if route_seq is None:
+        return -1.0
+    price = _find_fare_price(
+        route_id, route_seq, sequence, _last_served_sequence(view), fare_dataset, fare_bound
+    )
+    return -1.0 if price is None else price
 
 
 def _resolve_fares_for_stop_occurrence(
@@ -170,134 +242,48 @@ def _resolve_fares_for_stop_occurrence(
     dir1_view: RouteView,
     dir2_view: RouteView | None,
     fare_dataset: FareDataset | None,
-    supplemental_fares_dir1: dict[str, float],
-    supplemental_fares_dir2: dict[str, float],
+    supplemental_fares_dir1: dict[tuple[str, int], float],
+    supplemental_fares_dir2: dict[tuple[str, int], float],
+    dir1_fare_bound: str,
+    dir2_fare_bound: str,
 ) -> tuple[float, float]:
-    """
-    Resolve section fares for a specific stop occurrence in both directions.
-
-    Args:
-        route_id: Route identifier
-        stop_id: Stop identifier
-        dir1_seq: Sequence position in direction 1, or None if not in dir1
-        dir2_seq: Sequence position in direction 2, or None if not in dir2
-        dir1_view: Direction 1 (normalized outbound) view
-        dir2_view: Direction 2 (normalized inbound) view, or None
-        fare_dataset: Fare dataset for lookups
-        supplemental_fares_dir1: Supplemental fares for direction 1
-        supplemental_fares_dir2: Supplemental fares for direction 2
-
-    Returns:
-        (outbound_fare, inbound_fare) tuple, using -1.0 for unknown
-    """
-    outbound_fare = -1.0
-    inbound_fare = -1.0
-
-    # Find first and last sequences for each direction (Issue #7: filter announcements)
-    dir1_served = [
-        seq.sequence for seq in dir1_view.sequences
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
-    ]
-    dir1_first_seq = min(dir1_served) if dir1_served else 1
-    dir1_last_seq = max(dir1_served) if dir1_served else 1
-
-    dir2_first_seq = 1
-    dir2_last_seq = 1
+    """Return (outbound_fare, inbound_fare) for one stop occurrence, -1.0 when unknown."""
+    dir1_fare = _own_direction_fare(
+        route_id, stop_id, dir1_seq, dir1_view, dir1_fare_bound, supplemental_fares_dir1, fare_dataset
+    )
     if dir2_view is not None:
-        dir2_served = [
-            seq.sequence for seq in dir2_view.sequences
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
-        ]
-        dir2_first_seq = min(dir2_served) if dir2_served else 1
-        dir2_last_seq = max(dir2_served) if dir2_served else 1
-
-    # Resolve outbound fare (direction 1, route_seq=1)
-    # In single-view mode, derive route_seq from the actual bound (Issue #7)
-    if dir1_seq is not None:
-        current_seq = dir1_seq
-        # Derive correct route_seq from the view's bound
-        if dir2_view is not None:
-            # Paired view: dir1 is normalized to outbound (route_seq=1)
-            dir1_route_seq = 1
-        else:
-            # Single view: derive from actual bound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                dir1_route_seq = 1
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
-                dir1_route_seq = 2
-            else:
-                dir1_route_seq = 1  # Unknown: default to 1
-
-        outbound_price = _find_fare_price(
-            route_id=route_id,
-            route_seq=dir1_route_seq,
-            on_seq=current_seq,
-            off_seq=dir1_last_seq,
-            fare_dataset=fare_dataset,
-            bound=dir1_view.selection.bound  # Issue #7
+        dir2_fare = _own_direction_fare(
+            route_id, stop_id, dir2_seq, dir2_view, dir2_fare_bound, supplemental_fares_dir2, fare_dataset
         )
-        if outbound_price is not None:
-            outbound_fare = outbound_price
+        return dir1_fare, dir2_fare
 
-    # Apply supplemental fare override for direction 1 (Issue #8)
-    # In single-view mode, respect the bound to determine which fare field to override
-    if stop_id in supplemental_fares_dir1:
-        if dir2_view is not None:
-            # Paired view: dir1 always maps to outbound
-            outbound_fare = supplemental_fares_dir1[stop_id]
-        else:
-            # Single view: check the bound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                outbound_fare = supplemental_fares_dir1[stop_id]
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
-                inbound_fare = supplemental_fares_dir1[stop_id]
-            else:
-                # Unknown bound: apply to outbound by default
-                outbound_fare = supplemental_fares_dir1[stop_id]
+    return (-1.0, dir1_fare) if _bound_class(dir1_fare_bound) == "inbound" else (dir1_fare, -1.0)
 
-    # Resolve inbound fare (Issue #7: different semantics for single vs paired views)
-    if dir2_view is not None:
-        # Paired view: use direction 2's own route_seq and endpoints
-        if dir2_seq is not None:
-            current_seq = dir2_seq
-            inbound_price = _find_fare_price(
-                route_id=route_id,
-                route_seq=2,  # Z/I/2 direction uses route_seq=2
-                on_seq=current_seq,
-                off_seq=dir2_last_seq,
-                fare_dataset=fare_dataset,
-                bound=dir2_view.selection.bound  # Issue #7
-            )
-            if inbound_price is not None:
-                inbound_fare = inbound_price
 
-        # Apply supplemental fare override for direction 2 (Issue #8)
-        if stop_id in supplemental_fares_dir2:
-            inbound_fare = supplemental_fares_dir2[stop_id]
+def _audio_seconds(
+    filename: str,
+    audio_root: Path | None,
+    field_name: str,
+    stop: StopRecord,
+    unresolved: list[UnresolvedField],
+) -> int:
+    if not audio_root or not filename:
+        return 0
+    try:
+        _, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+    except AudioValidationError as exc:
+        reason = str(exc)
     else:
-        # Single view: legacy behavior - inbound = first stop to current stop (Issue #7)
-        if dir1_seq is not None:
-            current_seq = dir1_seq
-            # Use the same route_seq as we derived for outbound
-            if dir1_view.selection.bound in ("Y", "O", "1"):
-                dir1_route_seq = 1
-            elif dir1_view.selection.bound in ("Z", "I", "2"):
-                dir1_route_seq = 2
-            else:
-                dir1_route_seq = 1
-
-            inbound_price = _find_fare_price(
-                route_id=route_id,
-                route_seq=dir1_route_seq,  # Use derived route_seq
-                on_seq=dir1_first_seq,
-                off_seq=current_seq,
-                fare_dataset=fare_dataset,
-                bound=dir1_view.selection.bound
-            )
-            if inbound_price is not None:
-                inbound_fare = inbound_price
-
-    return outbound_fare, inbound_fare
+        if int(duration):
+            return int(duration)
+        reason = f"Audio file not found: {filename}"
+    unresolved.append(UnresolvedField(
+        field_name=field_name,
+        context=f"stop {stop.stop_id} ({stop.name_en})",
+        reason=reason,
+        suggested_value="0"
+    ))
+    return 0
 
 
 def build_hof_from_route(
@@ -353,18 +339,18 @@ def build_hof_from_route(
     dir2_view: RouteView | None = None
 
     if opposite_view is not None:
-        # Classify bounds
-        def classify_bound(bound: str) -> tuple[Literal["outbound", "inbound", "unknown"], str]:
-            """Return (category, normalized_key) for bound sorting."""
-            if bound in ("Y", "O", "1"):
-                return ("outbound", bound)
-            elif bound in ("Z", "I", "2"):
-                return ("inbound", bound)
-            else:
-                return ("unknown", bound)
-
-        route_class, route_key = classify_bound(route_view.selection.bound)
-        opposite_class, opposite_key = classify_bound(opposite_view.selection.bound)
+        route_sel, opposite_sel = route_view.selection, opposite_view.selection
+        if (
+            (route_sel.route, route_sel.route_type) != (opposite_sel.route, opposite_sel.route_type)
+            or route_sel.bound == opposite_sel.bound
+        ):
+            raise HOFBuilderError(
+                f"Cannot pair {route_sel.route}-{route_sel.bound} ({route_sel.route_type}) with "
+                f"opposite view {opposite_sel.route}-{opposite_sel.bound} ({opposite_sel.route_type}): "
+                "route and type must match and bounds must differ"
+            )
+        route_class, route_key = _bound_class(route_view.selection.bound), route_view.selection.bound
+        opposite_class, opposite_key = _bound_class(opposite_view.selection.bound), opposite_view.selection.bound
 
         # Assign to directions based on classification
         if route_class == "outbound" and opposite_class == "inbound":
@@ -402,588 +388,509 @@ def build_hof_from_route(
         dir1_view = route_view
         dir2_view = None
 
+    salt_scope = _salt_scope(dir1_view, dir2_view)
+
     # Create or reuse HOF object
     if hof is None:
         route_str = f"{route_view.selection.route}-{route_view.selection.bound}"
         hof_name = name if name is not None else route_str
         hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
+    termini_mark = len(hof.termini)
+    stopreporter_mark = len(hof.stopreporter)
+    ddu_mark = len(hof.ddu)
+    infosystem_mark = len(hof.infosystem)
 
-    # Build stop_id to StopRecord lookup for both views
-    stop_lookup = {stop.stop_id: stop for stop in route_view.stops}
-    if opposite_view is not None:
-        stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops})
+    try:
+        # Build stop_id to StopRecord lookup for both views
+        stop_lookup = {stop.stop_id: stop for stop in route_view.stops + route_view.control_stops}
+        if opposite_view is not None:
+            stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops + opposite_view.control_stops})
 
-    # Build supplemental fares for direction 1 (Issue #8, Task 3)
-    dir1_served_stops = [
-        (seq, {s.stop_id: s for s in dir1_view.stops}[seq.stop_id])
-        for seq in dir1_view.sequences
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
-        and seq.stop_id in {s.stop_id for s in dir1_view.stops}
-    ]
-    supplemental_fares_dir1: dict[str, float] = {}
-    if route_fare_list is not None and dir1_served_stops:
-        supplemental_entry_dir1 = find_route_fare_list_entry(
-            route_fare_list,
-            dir1_view.selection.route,
-            dir1_view.selection.bound,
-            origin=dir1_served_stops[0][1].name_en,
-            destination=dir1_served_stops[-1][1].name_en,
-        )
-        if supplemental_entry_dir1 is not None:
-            # Validate feed stop order matches route sequence order (Task 3)
-            route_stop_ids = tuple(seq.stop_id for seq, _ in dir1_served_stops)
-            if (supplemental_entry_dir1.stop_ids 
-                and len(supplemental_entry_dir1.stop_ids) == len(supplemental_entry_dir1.fares) + 1
-                and _validate_feed_stop_order_alignment(supplemental_entry_dir1.stop_ids, route_stop_ids)):
-                # Map fares by stop_id from ordered, validated feed
-                for i, fare_str in enumerate(supplemental_entry_dir1.fares):
-                    stop_id = supplemental_entry_dir1.stop_ids[i]
-                    try:
-                        supplemental_fares_dir1[stop_id] = float(fare_str)
-                    except (TypeError, ValueError):
-                        continue
-
-    # Build supplemental fares for direction 2 (Issue #8, Task 3)
-    supplemental_fares_dir2: dict[str, float] = {}
-    if dir2_view is not None and route_fare_list is not None:
-        dir2_served_stops = [
-            (seq, {s.stop_id: s for s in dir2_view.stops}[seq.stop_id])
-            for seq in dir2_view.sequences
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
-            and seq.stop_id in {s.stop_id for s in dir2_view.stops}
-        ]
-        if dir2_served_stops:
-            supplemental_entry_dir2 = find_route_fare_list_entry(
-                route_fare_list,
-                dir2_view.selection.route,
-                dir2_view.selection.bound,
-                origin=dir2_served_stops[0][1].name_en,
-                destination=dir2_served_stops[-1][1].name_en,
-            )
-            if supplemental_entry_dir2 is not None:
-                # Validate feed stop order matches route sequence order (Task 3)
-                route_stop_ids = tuple(seq.stop_id for seq, _ in dir2_served_stops)
-                if (supplemental_entry_dir2.stop_ids 
-                    and len(supplemental_entry_dir2.stop_ids) == len(supplemental_entry_dir2.fares) + 1
-                    and _validate_feed_stop_order_alignment(supplemental_entry_dir2.stop_ids, route_stop_ids)):
-                    # Map fares by stop_id from ordered, validated feed
-                    for i, fare_str in enumerate(supplemental_entry_dir2.fares):
-                        stop_id = supplemental_entry_dir2.stop_ids[i]
-                        try:
-                            supplemental_fares_dir2[stop_id] = float(fare_str)
-                        except (TypeError, ValueError):
-                            continue
-
-    # Add terminus records
-    for terminus_rec in termini:
-        # Extract direction from code (e.g., "101R-Y" or "101R-Z")
-        direction = None
-        if display_system == "Gorba":
-            # For Gorba, try to extract direction from code
-            if "-" in terminus_rec.code:
-                parts = terminus_rec.code.split("-", 1)
-                if len(parts) == 2 and parts[1] in ("Y", "Z", "1", "2"):
-                    direction = 1 if parts[1] in ("Y", "1") else 2
-
-        # Add terminus through public API
-        if display_system == "Gorba":
-            hof.add_terminus(
-                allexit=False,
-                eric=terminus_rec.route,
-                destination=terminus_rec.destination,
-                busfull=terminus_rec.busfull,
-                flip=list(terminus_rec.flip_pages),
-                RTID=terminus_rec.code,
-                direction=direction
-            )
-        else:
-            hof.add_terminus(
-                allexit=False,
-                eric=terminus_rec.route,
-                destination=terminus_rec.destination,
-                busfull=terminus_rec.busfull,
-                flip=list(terminus_rec.flip_pages),
-                RTID=terminus_rec.code
-            )
-
-        # Track unresolved flip pages if empty
-        if not terminus_rec.flip_pages:
-            unresolved.append(UnresolvedField(
-                field_name="flip_pages",
-                context=f"terminus {terminus_rec.code}",
-                reason="No flip page images configured",
-                suggested_value=""
-            ))
-
-    # Collect all sequence occurrences from both directions for stopreporter creation
-    # Track each occurrence separately to handle repeated stop_ids correctly
-    # Structure: list of (stop_id, dir1_seq|None, dir2_seq|None) tuples
-    stop_occurrences: list[tuple[str, int | None, int | None]] = []
-
-    # Collect occurrences from direction 1
-    dir1_stop_seqs: dict[str, list[int]] = {}
-    for seq in dir1_view.sequences:
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq):
-            if seq.stop_id not in dir1_stop_seqs:
-                dir1_stop_seqs[seq.stop_id] = []
-            dir1_stop_seqs[seq.stop_id].append(seq.sequence)
-
-    # Collect occurrences from direction 2
-    dir2_stop_seqs: dict[str, list[int]] = {}
-    if dir2_view is not None:
-        for seq in dir2_view.sequences:
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq):
-                if seq.stop_id not in dir2_stop_seqs:
-                    dir2_stop_seqs[seq.stop_id] = []
-                dir2_stop_seqs[seq.stop_id].append(seq.sequence)
-
-    # Build occurrence list: each physical stop occurrence gets its own entry
-    all_stop_ids = set(dir1_stop_seqs.keys()) | set(dir2_stop_seqs.keys())
-
-    for stop_id in sorted(all_stop_ids):
-        dir1_seqs = dir1_stop_seqs.get(stop_id, [])
-        dir2_seqs = dir2_stop_seqs.get(stop_id, [])
-
-        # For stops in both directions, create occurrences for each combination
-        # If a stop appears multiple times in one direction, each occurrence is independent
-        max_occurrences = max(len(dir1_seqs), len(dir2_seqs))
-
-        for i in range(max_occurrences):
-            dir1_seq = dir1_seqs[i] if i < len(dir1_seqs) else None
-            dir2_seq = dir2_seqs[i] if i < len(dir2_seqs) else None
-            stop_occurrences.append((stop_id, dir1_seq, dir2_seq))
-
-    # Check if any stops require PHTH (Issue #2)
-    phth_required = False
-    for stop_id, _, _ in stop_occurrences:
-        stop = stop_lookup.get(stop_id)
-        if stop and stop.audio_pth:
-            phth_required = True
-            break
-
-    # Add shared PHTH stopreporter record if required (Issue #2)
-    if phth_required:
-        phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
-        phth_display = "Please Hold The Handrail"
-        phth_uuid = generate_busstop_uuid(
-            name=phth_name,
-            eng_display=phth_display,
-            salt="phth_shared_kmb"
+        supplemental_fares_dir1, dir1_fare_bound = _supplemental_fares(dir1_view, route_fare_list)
+        supplemental_fares_dir2, dir2_fare_bound = (
+            _supplemental_fares(dir2_view, route_fare_list) if dir2_view is not None else ({}, "")
         )
 
-        # Only add if not already present (for HOF reuse)
-        existing_phth = any(r.name == phth_name for r in hof.stopreporter)
-        if not existing_phth:
-            hof.add_stopreporter(
+        # Add terminus records
+        for terminus_rec in termini:
+            # Extract direction from code (e.g., "101R-Y" or "101R-Z")
+            direction = None
+            if display_system == "Gorba":
+                # For Gorba, try to extract direction from code
+                if "-" in terminus_rec.code:
+                    parts = terminus_rec.code.split("-", 1)
+                    if len(parts) == 2 and parts[1] in ("Y", "Z", "1", "2"):
+                        direction = 1 if parts[1] in ("Y", "1") else 2
+
+            # Add terminus through public API
+            if display_system == "Gorba":
+                hof.add_terminus(
+                    allexit=False,
+                    eric=terminus_rec.route,
+                    destination=terminus_rec.destination,
+                    busfull=terminus_rec.busfull,
+                    flip=list(terminus_rec.flip_pages),
+                    RTID=terminus_rec.code,
+                    direction=direction
+                )
+            else:
+                hof.add_terminus(
+                    allexit=False,
+                    eric=terminus_rec.route,
+                    destination=terminus_rec.destination,
+                    busfull=terminus_rec.busfull,
+                    flip=list(terminus_rec.flip_pages),
+                    RTID=terminus_rec.code
+                )
+
+            # Track unresolved flip pages if empty
+            if not terminus_rec.flip_pages:
+                unresolved.append(UnresolvedField(
+                    field_name="flip_pages",
+                    context=f"terminus {terminus_rec.code}",
+                    reason="No flip page images configured",
+                    suggested_value=""
+                ))
+
+        # Collect all sequence occurrences from both directions for stopreporter creation
+        # Track each occurrence separately to handle repeated stop_ids correctly
+        # Structure: list of (stop_id, dir1_seq|None, dir2_seq|None) tuples
+        stop_occurrences: list[tuple[str, int | None, int | None]] = []
+        occurrence_pairs: dict[tuple[int, str, int], tuple[int | None, int | None]] = {}
+
+        # Collect occurrences from direction 1
+        dir1_stop_seqs: dict[str, list[int]] = {}
+        for seq in dir1_view.sequences:
+            if seq.record_kind in ("stop", "annotation"):
+                if seq.stop_id not in dir1_stop_seqs:
+                    dir1_stop_seqs[seq.stop_id] = []
+                dir1_stop_seqs[seq.stop_id].append(seq.sequence)
+
+        # Collect occurrences from direction 2
+        dir2_stop_seqs: dict[str, list[int]] = {}
+        if dir2_view is not None:
+            for seq in dir2_view.sequences:
+                if seq.record_kind in ("stop", "annotation"):
+                    if seq.stop_id not in dir2_stop_seqs:
+                        dir2_stop_seqs[seq.stop_id] = []
+                    dir2_stop_seqs[seq.stop_id].append(seq.sequence)
+
+        served_stop_ids = {
+            seq.stop_id
+            for view in (dir1_view, dir2_view) if view is not None
+            for seq in view.sequences if seq.record_kind == "stop"
+        }
+
+        def stop_display(stop: StopRecord) -> str:
+            return naming.hof_display(
+                stop.name_en or stop.name_tc or (stop.stop_id if stop.stop_id in served_stop_ids else "")
+            )
+
+        # Build occurrence list: each physical stop occurrence gets its own entry
+        all_stop_ids = set(dir1_stop_seqs.keys()) | set(dir2_stop_seqs.keys())
+
+        for stop_id in sorted(all_stop_ids):
+            dir1_seqs = dir1_stop_seqs.get(stop_id, [])
+            dir2_seqs = dir2_stop_seqs.get(stop_id, [])
+
+            # For stops in both directions, create occurrences for each combination
+            # If a stop appears multiple times in one direction, each occurrence is independent
+            max_occurrences = max(len(dir1_seqs), len(dir2_seqs))
+
+            for i in range(max_occurrences):
+                dir1_seq = dir1_seqs[i] if i < len(dir1_seqs) else None
+                dir2_seq = dir2_seqs[i] if i < len(dir2_seqs) else None
+                stop_occurrences.append((stop_id, dir1_seq, dir2_seq))
+                if dir1_seq is not None:
+                    occurrence_pairs[(1, stop_id, dir1_seq)] = (dir1_seq, dir2_seq)
+                if dir2_seq is not None:
+                    occurrence_pairs[(2, stop_id, dir2_seq)] = (dir1_seq, dir2_seq)
+
+        # Check if any stops require PHTH (Issue #2)
+        phth_required = False
+        for stop_id, _, _ in stop_occurrences:
+            stop = stop_lookup.get(stop_id)
+            if stop and stop.audio_pth:
+                phth_required = True
+                break
+
+        # Add shared PHTH stopreporter record if required (Issue #2)
+        if phth_required:
+            phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
+            phth_display = "PLEASE HOLD THE@HANDRAIL"
+            phth_uuid = generate_busstop_uuid(
                 name=phth_name,
-                EngDisplay=phth_display,
+                eng_display=phth_display,
+                salt="phth_shared_kmb"
+            )
+
+            # Only add if not already present (for HOF reuse)
+            existing_phth = any(r.name == phth_name for r in hof.stopreporter)
+            if not existing_phth:
+                hof.add_stopreporter(
+                    name=phth_name,
+                    EngDisplay=phth_display,
+                    ChiSeconds=3,
+                    EngSeconds=4,
+                    ManSeconds=0,
+                    Outbound_sectionfare=-1.0,
+                    Inbound_sectionfare=-1.0,
+                    comment="PHTH",
+                    provided_id=phth_uuid
+                )
+
+        # Add stopreporter records for each sequence occurrence
+        # Create both autoskip (_name) and ordinary (name) variants for each occurrence
+        for stop_id, dir1_seq, dir2_seq in stop_occurrences:
+            stop = stop_lookup.get(stop_id)
+            if stop is None:
+                warnings.append(f"Stop {stop_id} not found in dataset")
+                continue
+
+            chi_seconds = _audio_seconds(stop.audio_tc, audio_root, "ChiSeconds", stop, unresolved)
+            eng_seconds = _audio_seconds(stop.audio_en, audio_root, "EngSeconds", stop, unresolved)
+            man_seconds = _audio_seconds(stop.audio_pth, audio_root, "ManSeconds", stop, unresolved)
+
+            # Resolve fares for this specific occurrence using the helper
+            outbound_fare, inbound_fare = _resolve_fares_for_stop_occurrence(
+                route_id=route_view.selection.route,
+                stop_id=stop_id,
+                dir1_seq=dir1_seq,
+                dir2_seq=dir2_seq,
+                dir1_view=dir1_view,
+                dir2_view=dir2_view,
+                fare_dataset=fare_dataset,
+                supplemental_fares_dir1=supplemental_fares_dir1,
+                supplemental_fares_dir2=supplemental_fares_dir2,
+                dir1_fare_bound=dir1_fare_bound,
+                dir2_fare_bound=dir2_fare_bound,
+            )
+
+            # Use naming module for lossless HOF runtime identity (Task 4)
+            source_name = naming.source_name(stop.name_en, stop.stop_id)
+            runtime_name = naming.runtime_name(source_name)
+            eng_display = stop_display(stop)
+
+            # Create autoskip variant first: _<name>
+            autoskip_name = f"_{runtime_name}"
+            autoskip_uuid = generate_busstop_uuid(
+                name=autoskip_name,
+                eng_display=eng_display,
+                salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
+            )
+
+            hof.add_stopreporter(
+                name=autoskip_name,
+                EngDisplay=eng_display,
+                ChiSeconds=chi_seconds,
+                EngSeconds=eng_seconds,
+                ManSeconds=man_seconds,
+                Outbound_sectionfare=outbound_fare,
+                Inbound_sectionfare=inbound_fare,
+                comment="",
+                provided_id=autoskip_uuid
+            )
+
+            # Create ordinary variant: <name>
+            ordinary_uuid = generate_busstop_uuid(
+                name=runtime_name,
+                eng_display=eng_display,
+                salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
+            )
+
+            hof.add_stopreporter(
+                name=runtime_name,
+                EngDisplay=eng_display,
+                ChiSeconds=chi_seconds,
+                EngSeconds=eng_seconds,
+                ManSeconds=man_seconds,
+                Outbound_sectionfare=outbound_fare,
+                Inbound_sectionfare=inbound_fare,
+                comment="",
+                provided_id=ordinary_uuid
+            )
+
+        # Add synthetic welcome/thank-you stopreporter records for each terminus
+        for terminus_rec in termini:
+            route_code = terminus_rec.route
+            terminus_code = terminus_rec.code
+
+            # Welcome record: ~<route>_<terminus-code>
+            welcome_name = naming.welcome_name(route_code, terminus_code)
+            welcome_display = _hof_display(terminus_rec.welcome_display)
+
+            if not welcome_display:
+                # Track unresolved if workbook display is missing
+                unresolved.append(UnresolvedField(
+                    field_name="welcome_display",
+                    context=f"terminus {terminus_code}",
+                    reason="No welcome display text from workbook",
+                    suggested_value=""
+                ))
+                welcome_display = welcome_name  # Fallback to synthetic name
+
+            welcome_uuid = generate_busstop_uuid(
+                name=welcome_name,
+                eng_display=welcome_display,
+                salt=f"welcome_{salt_scope}_{terminus_code}"
+            )
+
+            hof.add_stopreporter(
+                name=welcome_name,
+                EngDisplay=welcome_display,
                 ChiSeconds=0,
                 EngSeconds=0,
                 ManSeconds=0,
                 Outbound_sectionfare=-1.0,
                 Inbound_sectionfare=-1.0,
-                comment="PHTH",
-                provided_id=phth_uuid
+                comment="Welcome",
+                provided_id=welcome_uuid
             )
 
-    # Add stopreporter records for each sequence occurrence
-    # Create both autoskip (_name) and ordinary (name) variants for each occurrence
-    for stop_id, dir1_seq, dir2_seq in stop_occurrences:
-        stop = stop_lookup.get(stop_id)
-        if stop is None:
-            warnings.append(f"Stop {stop_id} not found in dataset")
-            continue
+            # Thank-you record: #<route>_<terminus-code>
+            thankyou_name = f"#{route_code}_{terminus_code}"
+            thankyou_display = _hof_display(terminus_rec.thank_you_display)
 
-        # Derive audio durations if audio_root provided
-        chi_seconds = 0
-        eng_seconds = 0
-        man_seconds = 0
-
-        if audio_root and stop.audio_tc:
-            tc_path = _resolve_audio_filename(stop.audio_tc, audio_root)
-            _, duration = _load_audio_segment(tc_path)
-            chi_seconds = int(duration)
-            if chi_seconds == 0 and stop.audio_tc:
+            if not thankyou_display:
+                # Track unresolved if workbook display is missing
                 unresolved.append(UnresolvedField(
-                    field_name="ChiSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_tc}",
-                    suggested_value="0"
+                    field_name="thank_you_display",
+                    context=f"terminus {terminus_code}",
+                    reason="No thank-you display text from workbook",
+                    suggested_value=""
                 ))
+                thankyou_display = thankyou_name  # Fallback to synthetic name
 
-        if audio_root and stop.audio_en:
-            en_path = _resolve_audio_filename(stop.audio_en, audio_root)
-            _, duration = _load_audio_segment(en_path)
-            eng_seconds = int(duration)
-            if eng_seconds == 0 and stop.audio_en:
-                unresolved.append(UnresolvedField(
-                    field_name="EngSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_en}",
-                    suggested_value="0"
-                ))
+            thankyou_uuid = generate_busstop_uuid(
+                name=thankyou_name,
+                eng_display=thankyou_display,
+                salt=f"thankyou_{salt_scope}_{terminus_code}"
+            )
 
-        if audio_root and stop.audio_pth:
-            pth_path = _resolve_audio_filename(stop.audio_pth, audio_root)
-            _, pth_duration = _load_audio_segment(pth_path)
-            man_seconds = int(pth_duration)
-            if man_seconds == 0 and stop.audio_pth:
-                unresolved.append(UnresolvedField(
-                    field_name="ManSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_pth}",
-                    suggested_value="0"
-                ))
+            hof.add_stopreporter(
+                name=thankyou_name,
+                EngDisplay=thankyou_display,
+                ChiSeconds=0,
+                EngSeconds=0,
+                ManSeconds=0,
+                Outbound_sectionfare=-1.0,
+                Inbound_sectionfare=-1.0,
+                comment="Thank You",
+                provided_id=thankyou_uuid
+            )
 
-        # Resolve fares for this specific occurrence using the helper
-        outbound_fare, inbound_fare = _resolve_fares_for_stop_occurrence(
-            route_id=route_view.selection.route,
-            stop_id=stop_id,
-            dir1_seq=dir1_seq,
-            dir2_seq=dir2_seq,
-            dir1_view=dir1_view,
-            dir2_view=dir2_view,
-            fare_dataset=fare_dataset,
-            supplemental_fares_dir1=supplemental_fares_dir1,
-            supplemental_fares_dir2=supplemental_fares_dir2,
-        )
+        # Build infosystem records - needs to be before DDU to extract destinations
+        # Build stop name lists for infosystem using normalized directions
 
-        # Use naming module for lossless HOF runtime identity (Task 4)
-        source_name = naming.source_name(stop.name_en, stop.stop_id)
-        runtime_name = naming.runtime_name(source_name)
-        eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
+        # Create lookup of stopreporter names to busstopIDs (Issue #3)
+        # For repeated names, also track by (name, stop_id) for occurrence matching
+        name_to_busstopid = {stop.name: stop.busstopID for stop in hof.stopreporter}
+        name_stopid_to_busstopid = {(stop.name, getattr(stop, '_source_stop_id', None)): stop.busstopID for stop in hof.stopreporter}
 
-        # Create occurrence-specific deterministic IDs using sequence positions
-        # This ensures each occurrence of a repeated stop gets unique IDs
-        occurrence_suffix = f"_seq{dir1_seq or 0}_{dir2_seq or 0}"
+        def build_stop_names_for_view(view: RouteView, include_phth: bool, is_dir2: bool = False) -> tuple[list[str], list[str]]:
+            """Build stop names and IDs for a single view with autoskip/PHTH/ordinary expansion (Issue #2, #3)."""
+            stop_names = []
+            stop_ids = []
+            view_stop_lookup = {stop.stop_id: stop for stop in view.stops + view.control_stops}
 
-        # Create autoskip variant first: _<name>
-        autoskip_name = f"_{runtime_name}"
-        autoskip_uuid = generate_busstop_uuid(
-            name=autoskip_name,
-            eng_display=eng_display,
-            salt=f"{stop.stop_id}_autoskip{occurrence_suffix}"
-        )
+            for seq in view.sequences:
+                if seq.record_kind not in ("stop", "annotation"):
+                    continue
+                stop = view_stop_lookup.get(seq.stop_id)
+                if stop:
+                    # Use naming module for lossless runtime identity (Task 4)
+                    source_name = naming.source_name(stop.name_en, stop.stop_id)
+                    runtime_name = naming.runtime_name(source_name)
+                    eng_display = stop_display(stop)
 
-        hof.add_stopreporter(
-            name=autoskip_name,
-            EngDisplay=eng_display,
-            ChiSeconds=chi_seconds,
-            EngSeconds=eng_seconds,
-            ManSeconds=man_seconds,
-            Outbound_sectionfare=outbound_fare,
-            Inbound_sectionfare=inbound_fare,
-            comment="",
-            provided_id=autoskip_uuid
-        )
+                    dir1_seq, dir2_seq = occurrence_pairs[(2 if is_dir2 else 1, seq.stop_id, seq.sequence)]
 
-        # Create ordinary variant: <name>
-        ordinary_uuid = generate_busstop_uuid(
-            name=runtime_name,
-            eng_display=eng_display,
-            salt=f"{stop.stop_id}_ordinary{occurrence_suffix}"
-        )
+                    # Autoskip entry: _<name> - use occurrence-specific UUID
+                    autoskip_name = f"_{runtime_name}"
+                    stop_names.append(autoskip_name)
+                    # Generate the UUID the same way as stopreporter creation
+                    autoskip_uuid = generate_busstop_uuid(
+                        name=autoskip_name,
+                        eng_display=eng_display,
+                        salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
+                    )
+                    stop_ids.append(autoskip_uuid)
 
-        hof.add_stopreporter(
-            name=runtime_name,
-            EngDisplay=eng_display,
-            ChiSeconds=chi_seconds,
-            EngSeconds=eng_seconds,
-            ManSeconds=man_seconds,
-            Outbound_sectionfare=outbound_fare,
-            Inbound_sectionfare=inbound_fare,
-            comment="",
-            provided_id=ordinary_uuid
-        )
+                    # PHTH entry if required (Issue #2)
+                    if include_phth and stop.audio_pth:
+                        phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
+                        stop_names.append(phth_name)
+                        stop_ids.append(name_to_busstopid[phth_name])
 
-    # Add synthetic welcome/thank-you stopreporter records for each terminus
-    for terminus_rec in termini:
-        route_code = terminus_rec.route
-        terminus_code = terminus_rec.code
+                    # Ordinary entry: <name> - use occurrence-specific UUID
+                    stop_names.append(runtime_name)
+                    ordinary_uuid = generate_busstop_uuid(
+                        name=runtime_name,
+                        eng_display=eng_display,
+                        salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
+                    )
+                    stop_ids.append(ordinary_uuid)
 
-        # Welcome record: ~<route>_<terminus-code>
-        welcome_name = f"~{route_code}_{terminus_code}"
-        welcome_display = _hof_display(terminus_rec.welcome_display)
+            return stop_names, stop_ids
 
-        if not welcome_display:
-            # Track unresolved if workbook display is missing
-            unresolved.append(UnresolvedField(
-                field_name="welcome_display",
-                context=f"terminus {terminus_code}",
-                reason="No welcome display text from workbook",
-                suggested_value=""
-            ))
-            welcome_display = welcome_name  # Fallback to synthetic name
+        # Build direction 1 (outbound) list
+        stop_names_dir1, stop_ids_dir1 = build_stop_names_for_view(dir1_view, phth_required, is_dir2=False)
 
-        welcome_uuid = generate_busstop_uuid(
-            name=welcome_name,
-            eng_display=welcome_display,
-            salt=f"welcome_{terminus_code}"
-        )
-
-        hof.add_stopreporter(
-            name=welcome_name,
-            EngDisplay=welcome_display,
-            ChiSeconds=0,
-            EngSeconds=0,
-            ManSeconds=0,
-            Outbound_sectionfare=-1.0,
-            Inbound_sectionfare=-1.0,
-            comment="Welcome",
-            provided_id=welcome_uuid
-        )
-
-        # Thank-you record: #<route>_<terminus-code>
-        thankyou_name = f"#{route_code}_{terminus_code}"
-        thankyou_display = _hof_display(terminus_rec.thank_you_display)
-
-        if not thankyou_display:
-            # Track unresolved if workbook display is missing
-            unresolved.append(UnresolvedField(
-                field_name="thank_you_display",
-                context=f"terminus {terminus_code}",
-                reason="No thank-you display text from workbook",
-                suggested_value=""
-            ))
-            thankyou_display = thankyou_name  # Fallback to synthetic name
-
-        thankyou_uuid = generate_busstop_uuid(
-            name=thankyou_name,
-            eng_display=thankyou_display,
-            salt=f"thankyou_{terminus_code}"
-        )
-
-        hof.add_stopreporter(
-            name=thankyou_name,
-            EngDisplay=thankyou_display,
-            ChiSeconds=0,
-            EngSeconds=0,
-            ManSeconds=0,
-            Outbound_sectionfare=-1.0,
-            Inbound_sectionfare=-1.0,
-            comment="Thank You",
-            provided_id=thankyou_uuid
-        )
-
-    # Build infosystem records - needs to be before DDU to extract destinations
-    # Build stop name lists for infosystem using normalized directions
-
-    # Create lookup of stopreporter names to busstopIDs (Issue #3)
-    # For repeated names, also track by (name, stop_id) for occurrence matching
-    name_to_busstopid = {stop.name: stop.busstopID for stop in hof.stopreporter}
-    name_stopid_to_busstopid = {(stop.name, getattr(stop, '_source_stop_id', None)): stop.busstopID for stop in hof.stopreporter}
-
-    def build_stop_names_for_view(view: RouteView, include_phth: bool, is_dir2: bool = False) -> tuple[list[str], list[str]]:
-        """Build stop names and IDs for a single view with autoskip/PHTH/ordinary expansion (Issue #2, #3)."""
-        stop_names = []
-        stop_ids = []
-        view_stop_lookup = {stop.stop_id: stop for stop in view.stops}
-
-        for seq in view.sequences:
-            if seq.record_kind != "stop" or _is_announcement_sequence(seq):
-                continue
-            stop = view_stop_lookup.get(seq.stop_id)
-            if stop:
-                # Use naming module for lossless runtime identity (Task 4)
-                source_name = naming.source_name(stop.name_en, stop.stop_id)
-                runtime_name = naming.runtime_name(source_name)
-                eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
-
-                # Create occurrence-specific deterministic IDs using sequence positions
-                # For paired views: dir1 uses (seq, 0), dir2 uses (0, seq)
-                if is_dir2:
-                    occurrence_suffix = f"_seq0_{seq.sequence}"
-                else:
-                    occurrence_suffix = f"_seq{seq.sequence}_0"
-
-                # Autoskip entry: _<name> - use occurrence-specific UUID
-                autoskip_name = f"_{runtime_name}"
-                stop_names.append(autoskip_name)
-                # Generate the UUID the same way as stopreporter creation
-                autoskip_uuid = generate_busstop_uuid(
-                    name=autoskip_name,
-                    eng_display=eng_display,
-                    salt=f"{stop.stop_id}_autoskip{occurrence_suffix}"
-                )
-                stop_ids.append(autoskip_uuid)
-
-                # PHTH entry if required (Issue #2)
-                if include_phth and stop.audio_pth:
-                    phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
-                    stop_names.append(phth_name)
-                    stop_ids.append(name_to_busstopid[phth_name])
-
-                # Ordinary entry: <name> - use occurrence-specific UUID
-                stop_names.append(runtime_name)
-                ordinary_uuid = generate_busstop_uuid(
-                    name=runtime_name,
-                    eng_display=eng_display,
-                    salt=f"{stop.stop_id}_ordinary{occurrence_suffix}"
-                )
-                stop_ids.append(ordinary_uuid)
-
-        return stop_names, stop_ids
-
-    # Build direction 1 (outbound) list
-    stop_names_dir1, stop_ids_dir1 = build_stop_names_for_view(dir1_view, phth_required, is_dir2=False)
-
-    # Add terminus records for direction 1 (Issue #9)
-    for terminus_rec in termini:
-        # Match terminus to direction 1 bound using exact bound suffix matching with Y/O/1 equivalence
-        terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-        dir1_bound = dir1_view.selection.bound
-
-        # Y/O/1 are equivalent, Z/I/2 are equivalent
-        if ((terminus_bound in ("Y", "O", "1") and dir1_bound in ("Y", "O", "1")) or
-            (terminus_bound in ("Z", "I", "2") and dir1_bound in ("Z", "I", "2"))):
-            welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
-            thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
-            stop_names_dir1.insert(0, welcome_name)
-            stop_ids_dir1.insert(0, name_to_busstopid[welcome_name])
-            stop_names_dir1.append(thankyou_name)
-            stop_ids_dir1.append(name_to_busstopid[thankyou_name])
-
-    # Build direction 2 list
-    if dir2_view is not None:
-        stop_names_dir2, stop_ids_dir2 = build_stop_names_for_view(dir2_view, phth_required, is_dir2=True)
-
-        # Add terminus records for direction 2 (Issue #9)
+        # Add terminus records for direction 1 (Issue #9)
         for terminus_rec in termini:
-            terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-            dir2_bound = dir2_view.selection.bound
-
-            # Y/O/1 are equivalent, Z/I/2 are equivalent
-            if ((terminus_bound in ("Y", "O", "1") and dir2_bound in ("Y", "O", "1")) or
-                (terminus_bound in ("Z", "I", "2") and dir2_bound in ("Z", "I", "2"))):
-                welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
+            if terminus_owned_by(terminus_rec, dir1_view):
+                welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
                 thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
-                stop_names_dir2.insert(0, welcome_name)
-                stop_ids_dir2.insert(0, name_to_busstopid[welcome_name])
-                stop_names_dir2.append(thankyou_name)
-                stop_ids_dir2.append(name_to_busstopid[thankyou_name])
-    else:
-        # Single direction: empty list and report unresolved (Issue #4)
-        stop_names_dir2 = []
-        stop_ids_dir2 = []
-        unresolved.append(UnresolvedField(
-            field_name="opposite_direction",
-            context=f"route {route_view.selection.route}",
-            reason="No opposite direction view provided",
-            suggested_value=""
-        ))
+                stop_names_dir1.insert(0, welcome_name)
+                stop_ids_dir1.insert(0, name_to_busstopid[welcome_name])
+                stop_names_dir1.append(thankyou_name)
+                stop_ids_dir1.append(name_to_busstopid[thankyou_name])
 
-    # Get terminus destinations based on normalized directions (Issue #5)
-    # Use terminal served stop name_en as canonical; fallback to terminus.destination
-    def get_direction_label(view: RouteView) -> str:
-        """Get direction label from terminal stop or terminus destination."""
-        # Find last served stop
-        served_seqs = [seq for seq in view.sequences if seq.record_kind == "stop" and not _is_announcement_sequence(seq)]
-        if served_seqs:
-            terminal_seq = served_seqs[-1]
-            terminal_stop = stop_lookup.get(terminal_seq.stop_id)
-            if terminal_stop and terminal_stop.name_en:
-                return terminal_stop.name_en
+        # Build direction 2 list
+        if dir2_view is not None:
+            stop_names_dir2, stop_ids_dir2 = build_stop_names_for_view(dir2_view, phth_required, is_dir2=True)
 
-        # Fallback to terminus destination
-        for terminus_rec in termini:
-            terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-            view_bound = view.selection.bound
-            # Match using bound equivalence
-            if ((terminus_bound in ("Y", "O", "1") and view_bound in ("Y", "O", "1")) or
-                (terminus_bound in ("Z", "I", "2") and view_bound in ("Z", "I", "2"))):
-                if terminus_rec.destination:
+            # Add terminus records for direction 2 (Issue #9)
+            for terminus_rec in termini:
+                if terminus_owned_by(terminus_rec, dir2_view):
+                    welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
+                    thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
+                    stop_names_dir2.insert(0, welcome_name)
+                    stop_ids_dir2.insert(0, name_to_busstopid[welcome_name])
+                    stop_names_dir2.append(thankyou_name)
+                    stop_ids_dir2.append(name_to_busstopid[thankyou_name])
+        else:
+            # Single direction: empty list and report unresolved (Issue #4)
+            stop_names_dir2 = []
+            stop_ids_dir2 = []
+            unresolved.append(UnresolvedField(
+                field_name="opposite_direction",
+                context=f"route {route_view.selection.route}",
+                reason="No opposite direction view provided",
+                suggested_value=""
+            ))
+
+        _validate_infosystem_references(
+            hof,
+            (
+                ("direction 1", stop_names_dir1, stop_ids_dir1),
+                ("direction 2", stop_names_dir2, stop_ids_dir2),
+            ),
+        )
+
+        # Get terminus destinations based on normalized directions (Issue #5)
+        # Use terminal served stop name_en as canonical; fallback to terminus.destination
+        def get_direction_label(view: RouteView) -> str:
+            """Get direction label from terminal stop or terminus destination."""
+            # Find last served stop
+            served_seqs = [seq for seq in view.sequences if seq.record_kind == "stop"]
+            if served_seqs:
+                terminal_seq = served_seqs[-1]
+                terminal_stop = stop_lookup.get(terminal_seq.stop_id)
+                if terminal_stop and terminal_stop.name_en:
+                    return terminal_stop.name_en
+
+            # Fallback to terminus destination
+            for terminus_rec in termini:
+                if terminus_owned_by(terminus_rec, view) and terminus_rec.destination:
                     return terminus_rec.destination
 
-        # Neither available: return unresolved placeholder
-        return "(unresolved)"
+            # Neither available: return unresolved placeholder
+            return "(unresolved)"
 
-    dir1_dest = get_direction_label(dir1_view)
-    if dir1_dest == "(unresolved)":
-        unresolved.append(UnresolvedField(
-            field_name="direction1_label",
-            context=f"route {route_view.selection.route} direction 1",
-            reason="No terminal stop name_en or terminus destination available",
-            suggested_value=""
-        ))
-
-    if dir2_view is not None:
-        dir2_dest = get_direction_label(dir2_view)
-        if dir2_dest == "(unresolved)":
+        dir1_dest = get_direction_label(dir1_view)
+        if dir1_dest == "(unresolved)":
             unresolved.append(UnresolvedField(
-                field_name="direction2_label",
-                context=f"route {route_view.selection.route} direction 2",
+                field_name="direction1_label",
+                context=f"route {route_view.selection.route} direction 1",
                 reason="No terminal stop name_en or terminus destination available",
                 suggested_value=""
             ))
-    else:
-        # No opposite direction: use unresolved placeholder (Issue #4)
-        dir2_dest = "(unresolved)"
 
-    # Add DDU record for route
-    route_id = route_view.selection.route
-
-    # Try to get full fare as fallback for DDU prices
-    full_fare_value = _get_full_fare(route_id, fare_dataset)
-    reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
-    if reviewed_full_fare is not None:
-        full_fare_value = reviewed_full_fare
-
-    # Map section counts to Y/Z based on bound, not dir1/dir2 order (Task 5)
-    # sectiontimes_Y corresponds to Y/O/1 (outbound)
-    # sectiontimes_Z corresponds to Z/I/2 (inbound)
-    dir1_bound = dir1_view.selection.bound
-    dir1_section_count = len(dir1_view.section_boundaries)
-    
-    # Determine which bound corresponds to Y (outbound) and Z (inbound)
-    if dir1_bound in ("Y", "O", "1"):
-        # dir1 is outbound (Y)
-        sectiontimes_y = dir1_section_count
         if dir2_view is not None:
-            sectiontimes_z = len(dir2_view.section_boundaries)
+            dir2_dest = get_direction_label(dir2_view)
+            if dir2_dest == "(unresolved)":
+                unresolved.append(UnresolvedField(
+                    field_name="direction2_label",
+                    context=f"route {route_view.selection.route} direction 2",
+                    reason="No terminal stop name_en or terminus destination available",
+                    suggested_value=""
+                ))
         else:
-            # No opposite direction: leave Z unresolved (Task 5)
-            sectiontimes_z = -1
-    else:
-        # dir1 is inbound (Z)
-        sectiontimes_z = dir1_section_count
+            # No opposite direction: use unresolved placeholder (Issue #4)
+            dir2_dest = "(unresolved)"
+
+        # Add DDU record for route
+        route_id = route_view.selection.route
+        slot = "inbound" if _bound_class(dir1_fare_bound) == "inbound" else "outbound"
+
+        # Try to get full fare as fallback for DDU prices
         if dir2_view is not None:
-            sectiontimes_y = len(dir2_view.section_boundaries)
+            own_prices = {
+                "outbound": _get_full_fare(route_id, fare_dataset, dir1_fare_bound),
+                "inbound": _get_full_fare(route_id, fare_dataset, dir2_fare_bound),
+            }
         else:
-            # No opposite direction: leave Y unresolved (Task 5)
-            sectiontimes_y = -1
+            own_prices = {"outbound": None, "inbound": None, slot: _get_full_fare(route_id, fare_dataset, dir1_fare_bound)}
+        owned_slots = tuple(own_prices) if dir2_view is not None else (slot,)
+        reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
+        if reviewed_full_fare is not None:
+            own_prices = {
+                name: reviewed_full_fare if name in owned_slots and price is None else price
+                for name, price in own_prices.items()
+            }
+        outbound_full_fare, inbound_full_fare = own_prices["outbound"], own_prices["inbound"]
 
-    # DDU direction labels use the resolved terminal labels
-    hof.add_ddu(
-        RTNO=route_id,
-        Outbound_dir=dir1_dest,
-        Inbound_dir=dir2_dest,
-        Outbound_price=full_fare_value if full_fare_value else -1.0,
-        Inbound_price=full_fare_value if full_fare_value else -1.0,
-        sectiontimes_Y=sectiontimes_y,
-        sectiontimes_Z=sectiontimes_z
-    )
+        dir1_count = len(dir1_view.section_boundaries)
+        if dir2_view is not None:
+            outbound_dir, inbound_dir = dir1_dest, dir2_dest
+            sectiontimes_y, sectiontimes_z = dir1_count, len(dir2_view.section_boundaries)
+        elif slot == "inbound":
+            outbound_dir, inbound_dir = "(unresolved)", dir1_dest
+            sectiontimes_y, sectiontimes_z = -1, dir1_count
+        else:
+            outbound_dir, inbound_dir = dir1_dest, "(unresolved)"
+            sectiontimes_y, sectiontimes_z = dir1_count, -1
 
-    if full_fare_value is None:
-        unresolved.append(UnresolvedField(
-            field_name="full_fare",
-            context=f"route {route_id}",
-            reason="No fare data available for route",
-            suggested_value="0.0"
-        ))
+        hof.add_ddu(
+            RTNO=route_id,
+            Outbound_dir=outbound_dir,
+            Inbound_dir=inbound_dir,
+            Outbound_price=outbound_full_fare if outbound_full_fare else -1.0,
+            Inbound_price=inbound_full_fare if inbound_full_fare else -1.0,
+            sectiontimes_Y=sectiontimes_y,
+            sectiontimes_Z=sectiontimes_z
+        )
 
-    # Add infosystem record
+        if any(own_prices[slot] is None for slot in owned_slots):
+            unresolved.append(UnresolvedField(
+                field_name="full_fare",
+                context=f"route {route_id}",
+                reason="No fare data available for route",
+                suggested_value="0.0"
+            ))
 
-    hof.add_infosystem(
-        hasid=True,
-        single_or_dual_dir=True,
-        route=route_id,
-        dir1=dir1_dest,
-        dir2=dir2_dest,
-        bustoplist1=stop_names_dir1,
-        bustoplist2=stop_names_dir2,
-        busstoplist1_ids=stop_ids_dir1,
-        busstoplist2_ids=stop_ids_dir2
-    )
+        if dir2_view is None and slot == "inbound":
+            stop_names_dir1, stop_names_dir2 = stop_names_dir2, stop_names_dir1
+            stop_ids_dir1, stop_ids_dir2 = stop_ids_dir2, stop_ids_dir1
+
+        hof.add_infosystem(
+            hasid=True,
+            single_or_dual_dir=True,
+            route=route_id,
+            dir1=outbound_dir,
+            dir2=inbound_dir,
+            bustoplist1=stop_names_dir1,
+            bustoplist2=stop_names_dir2,
+            busstoplist1_ids=stop_ids_dir1,
+            busstoplist2_ids=stop_ids_dir2
+        )
+    except BaseException:
+        del hof.termini[termini_mark:]
+        del hof.stopreporter[stopreporter_mark:]
+        del hof.ddu[ddu_mark:]
+        del hof.infosystem[infosystem_mark:]
+        raise
 
     return UnresolvedHOFResult(
         hof=hof,

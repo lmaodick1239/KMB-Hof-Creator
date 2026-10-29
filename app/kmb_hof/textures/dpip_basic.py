@@ -140,14 +140,14 @@ def generate_dpip_8word_item(
             raise DPIPGenerationError(f"Failed to copy rail template: {exc}") from exc
     
     # Split Chinese text by either supported segment separator.
-    chi_text = chi_text.replace("|", "@")
+    chi_text = chi_text.replace("|", "@").replace(">", "@")
     if chi_text == "":
         segments = [""]
     else:
         segments = chi_text.split("@")
     
     results = []
-    font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=135)
+    font_chi = None
     
     for idx, word in enumerate(segments):
         # Build output path with page suffix
@@ -160,7 +160,7 @@ def generate_dpip_8word_item(
             output_path = base_path.parent / f"{stem}_{idx + 1}{ext}"
         
         # Use rail template for empty pages
-        if word == "":
+        if not word.strip():
             try:
                 shutil.copyfile(templates.dpip_rail, output_path)
                 results.append(DPIPItemResult(output_path=output_path, status="complete"))
@@ -174,6 +174,8 @@ def generate_dpip_8word_item(
         
         # Render text page
         try:
+            if font_chi is None:
+                font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=135)
             base_8word = Image.new(mode="RGB", size=(1080, 181), color="#e1e6ed")
             draw_8word = ImageDraw.Draw(base_8word)
             draw_8word.text((540, 34), text=word, font=font_chi, fill="black", anchor="mt")
@@ -414,3 +416,30 @@ def generate_dpip_5stop_item(
             status="failed",
             warnings=(f"Failed to render 5-stop: {exc}",),
         )
+
+
+FIRST_STOP_PAGE = 2
+END_OVERLAY_ORIGIN = (0, 550)
+
+
+def seed_dpip_trip_pages(
+    trip_dir: Path,
+    templates: TemplateAssets,
+    leading_blanks: int,
+    last_page: int,
+    trailing_blanks: int,
+    end_on_last: bool = False,
+) -> list[Path]:
+    """Write blank seed pages 00.. and blank pages after the last stop (reference copy_3stop/copy_5stop)."""
+    written = []
+    for page_index in [*range(leading_blanks), *range(last_page + 1, last_page + 1 + trailing_blanks)]:
+        blank = trip_dir / f"{page_index:02d}.png"
+        shutil.copyfile(templates.dpip_3stop_blank, blank)
+        written.append(blank)
+    if end_on_last:
+        last = trip_dir / f"{last_page:02d}.png"
+        with Image.open(last) as opened, Image.open(templates.dpip_5stop_end) as end:
+            page = opened.convert("RGB")
+            page.paste(end.convert("RGB"), END_OVERLAY_ORIGIN)
+        page.save(last)
+    return written

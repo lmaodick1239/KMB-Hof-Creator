@@ -330,8 +330,8 @@ def test_hof_display_text_normalized_with_at_markers():
     result = build_hof_from_route(route_view=route_view, termini=termini)
     
     # Find stopreporter for S001
-    # Runtime name uses nameentostopreporter: | and > → @, then @ → space
-    first_ordinary = [s for s in result.hof.stopreporter if s.name == "First Station North"][0]
+    # Runtime name uses nameentostopreporter: | and > → @, two markers padded to three
+    first_ordinary = [s for s in result.hof.stopreporter if s.name == "First@Station@North@"][0]
     
     # Display should have @ markers (| and > converted to @, but @ preserved)
     assert first_ordinary.EngDisplay == "First@Station@North", f"Expected 'First@Station@North', got '{first_ordinary.EngDisplay}'"

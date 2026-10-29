@@ -8,13 +8,14 @@ import hashlib
 import json
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
-from .export_plan import get_route_dpip_name, get_dpip_stop_name, get_welcome_stop, runtime_asset_path
+from . import naming
+from .export_plan import get_dpip_stop_name, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
@@ -31,14 +32,14 @@ from .textures.common import (
     TemplateAssets,
     check_font_assets,
     check_template_assets,
-    normalize_output_name,
-    safe_normalize_output_name,
 )
 from .textures.dpip_basic import (
     DPIPItemResult,
     generate_dpip_3stop_item,
     generate_dpip_5stop_item,
     generate_dpip_8word_item,
+    FIRST_STOP_PAGE,
+    seed_dpip_trip_pages,
 )
 from .textures.dpip_long import (
     DPIPLongItemResult,
@@ -54,29 +55,141 @@ class GenerationError(Exception):
     """Base exception for generation operations."""
 
 
-def _hof_asset_stem(runtime_name: str, fallback_id: str) -> str:
-    """Normalize the complete runtime identity for filesystem output."""
-    return safe_normalize_output_name(runtime_name, fallback_id)
+def _unique_opposite_view(
+    route_view: RouteView, route_views: tuple[RouteView, ...]
+) -> RouteView | None:
+    """Return the only same-route, same-type view whose bound differs, else None."""
+    selection = route_view.selection
+    group = [
+        view
+        for view in route_views
+        if (view.selection.route, view.selection.route_type) == (selection.route, selection.route_type)
+    ]
+    if len(group) != 2 or group[0].selection.bound == group[1].selection.bound:
+        return None
+    return group[1] if group[0] is route_view else group[0]
 
 
-def _served_hof_stop_names(route_view: RouteView) -> list[tuple[StopRecord, str]]:
+def _served_hof_stop_names(
+    route_view: RouteView, include_controls: bool = False
+) -> list[tuple[StopRecord, str]]:
     """Return each served stop with the ordinary and autoskip HOF identities."""
     stops = {stop.stop_id: stop for stop in route_view.stops}
+    kinds = ("stop",)
+    if include_controls:
+        stops.update({stop.stop_id: stop for stop in route_view.control_stops})
+        kinds = ("stop", "annotation")
     result = []
     seen = set()
     for sequence in route_view.sequences:
-        if sequence.record_kind != "stop" or sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G")):
+        if sequence.record_kind not in kinds:
             continue
         stop = stops.get(sequence.stop_id)
         if stop is None:
             continue
-        runtime_name = stop.name_en or stop.stop_id
+        runtime_name = naming.runtime_name(naming.source_name(stop.name_en, stop.stop_id))
         for name in (f"_{runtime_name}", runtime_name):
             key = (stop.stop_id, name)
             if key not in seen:
                 seen.add(key)
                 result.append((stop, name))
     return result
+
+
+def _scan_asset_stems(route_view: RouteView, include_controls: bool = False):
+    targets = []
+    conflicts = []
+    owners: dict[str, tuple[StopRecord, str]] = {}
+    for stop, runtime_name in _served_hof_stop_names(route_view, include_controls):
+        stem = naming.asset_stem(runtime_name, stop.stop_id)
+        owner = owners.get(stem)
+        if owner is None:
+            owners[stem] = (stop, runtime_name)
+            targets.append((stop, runtime_name, stem))
+        elif owner[1] != runtime_name:
+            conflicts.append((stop, runtime_name, stem, owner))
+    return targets, conflicts
+
+
+def _unique_asset_targets(
+    route_view: RouteView, include_controls: bool = False
+) -> list[tuple[StopRecord, str, str]]:
+    """Return one (stop, runtime name, asset stem) per distinct runtime name and stem."""
+    return _scan_asset_stems(route_view, include_controls)[0]
+
+
+def _stem_conflicts(route_view: RouteView) -> list[GenerationItemResult]:
+    """One failed item per distinct runtime identity whose asset stem is owned by another."""
+    selection = route_view.selection
+    prefix = f"{selection.route}_{selection.bound}_{selection.route_type}"
+    results = []
+    seen = set()
+    for stop, runtime_name, stem, (owner_stop, owner_name) in _scan_asset_stems(route_view, True)[1]:
+        identity = runtime_name.removeprefix("_")
+        if identity in seen:
+            continue
+        seen.add(identity)
+        results.append(GenerationItemResult(
+            family="asset_stem",
+            item_key=f"{prefix}:{stop.stop_id}:{identity}",
+            status="failed",
+            output_paths=(),
+            warnings=(
+                f"Asset stem '{stem}' for '{runtime_name}' (stop {stop.stop_id}) "
+                f"collides with '{owner_name}' (stop {owner_stop.stop_id})",
+            ),
+            selection=selection,
+        ))
+    return results
+
+
+def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, GenerationItemResult]:
+    """Map id(view) to a failed item for views whose trip texture key an earlier view already uses."""
+    seen: set[str] = set()
+    conflicts = {}
+    for view in route_views:
+        key = get_dpip_stop_name(view)
+        if key is None:
+            continue
+        if key in seen:
+            selection = view.selection
+            conflicts[id(view)] = GenerationItemResult(
+                family="dpip_trip_key",
+                item_key=f"{selection.route}_{selection.bound}_{selection.route_type}",
+                status="failed",
+                output_paths=(),
+                warnings=(f"Trip key '{key}' is already used by another route view; its trip textures were skipped",),
+                selection=selection,
+            )
+        else:
+            seen.add(key)
+    return conflicts
+
+
+def _seed_trip_result(
+    family: str,
+    trip_dir: Path,
+    templates: TemplateAssets,
+    leading_blanks: int,
+    last_page: int,
+    trailing_blanks: int,
+    end_on_last: bool = False,
+) -> list[GenerationItemResult]:
+    """Write seed and trailing pages when the last stop page was generated."""
+    if last_page < FIRST_STOP_PAGE:
+        return []
+    try:
+        paths = seed_dpip_trip_pages(trip_dir, templates, leading_blanks, last_page, trailing_blanks, end_on_last)
+        return [GenerationItemResult(family, "seed_end", "complete", tuple(paths), ())]
+    except Exception as exc:
+        return [GenerationItemResult(family, "seed_end", "failed", (), (f"Seed/end pages failed: {exc}",))]
+
+
+def _led_pages(name_tc: str, six_word: bool) -> tuple[str, str]:
+    """Return the page-count lead and @-separated Chinese text for an LED call."""
+    text = name_tc.replace("|", "@").replace(">", "@")
+    text = text.replace("~", "@" if six_word else "")
+    return "!" * min(text.count("@"), 2), text
 
 
 @dataclass(frozen=True)
@@ -135,9 +248,7 @@ def _run_audio_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
-        
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("Sound", output_stem, staging_dir)
@@ -192,17 +303,18 @@ def _run_led8_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+        if not stop.name_tc.strip():
+            continue
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("mon", output_stem, staging_dir)
             
+            lead, chi_text = _led_pages(stop.name_tc, six_word=False)
             led_results = generate_led8_item(
-                stop_name=stop.name_tc,
-                # eng_text=stop.name_en,
-                chi_text=stop.name_tc.replace("~",""),
+                stop_name=lead,
+                chi_text=chi_text,
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -255,16 +367,18 @@ def _run_led6_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
-        output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+        if not stop.name_tc.strip():
+            continue
         
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("6mon", output_stem, staging_dir)
             
+            lead, chi_text = _led_pages(stop.name_tc, six_word=True)
             led_results = generate_led6_item(
-                stop_name=stop.name_tc,
-                chi_text=stop.name_tc.replace("~","@"),
+                stop_name=lead,
+                chi_text=chi_text,
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -303,6 +417,7 @@ def _run_dpip_8word_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    include_welcome: bool = True,
 ) -> list[GenerationItemResult]:
     """Run DPIP 8-word generation family.
     
@@ -317,13 +432,13 @@ def _run_dpip_8word_family(
     """
     results = []
     welcome = get_welcome_stop(route_view)
-    if welcome:
+    if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
-        welcome_stem = normalize_output_name(f"~{route_view.selection.route}_{welcome_en}")
+        welcome_stem = get_trip_key(route_view) or f"~{route_view.selection.route}"
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
-                # eng_text=welcome_en,
+                eng_text=welcome_en,
                 chi_text=welcome_tc.replace("~",""),
                 output_stem=welcome_stem,
                 target_path=runtime_asset_path("8_words_chi", welcome_stem, staging_dir),
@@ -338,14 +453,12 @@ def _run_dpip_8word_family(
         except Exception as exc:
             results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
     
-    for stop in route_view.stops:
-        # Use safe normalization with stop_id fallback
-        output_stem = safe_normalize_output_name(stop.name_en or stop.stop_id, stop.stop_id)
-        
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
         try:
             dpip_result = generate_dpip_8word_item(
-                stop_name=stop.name_en or stop.stop_id,
-                chi_text=stop.name_tc,
+                stop_name=runtime_name,
+                eng_text=stop.name_en,
+                chi_text=stop.name_tc.replace("~",""),
                 output_stem=output_stem,
                 target_path=runtime_asset_path(
                     "8_words_chi", output_stem, staging_dir
@@ -366,7 +479,7 @@ def _run_dpip_8word_family(
             results.append(
                 GenerationItemResult(
                     family="dpip_8word",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status=status,
                     output_paths=output_paths,
                     warnings=warnings,
@@ -376,7 +489,7 @@ def _run_dpip_8word_family(
             results.append(
                 GenerationItemResult(
                     family="dpip_8word",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status="failed",
                     output_paths=(),
                     warnings=(f"DPIP 8-word generation failed: {exc}",),
@@ -432,7 +545,8 @@ def _run_dpip_3stop_family(
     
     # Generate assets for each stop in sequence order (skip non-stop records)
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
-    page_idx = 1
+    page_idx = FIRST_STOP_PAGE
+    last_page = 0
     for seq in route_view.sequences:
         # Skip section and annotation records
         if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
@@ -454,6 +568,7 @@ def _run_dpip_3stop_family(
                     warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            last_page = 0
             page_idx += 1
             continue
         
@@ -468,6 +583,7 @@ def _run_dpip_3stop_family(
                 templates=templates,
             )
             
+            last_page = page_idx if dpip_result.status != "failed" else 0
             results.append(
                 GenerationItemResult(
                     family="dpip_3stop",
@@ -478,6 +594,7 @@ def _run_dpip_3stop_family(
                 )
             )
         except Exception as exc:
+            last_page = 0
             results.append(
                 GenerationItemResult(
                     family="dpip_3stop",
@@ -490,6 +607,7 @@ def _run_dpip_3stop_family(
         
         page_idx += 1
     
+    results.extend(_seed_trip_result("dpip_3stop", target_dir, templates, 2, last_page, 2))
     return results
 
 
@@ -534,7 +652,8 @@ def _run_dpip_5stop_family(
     
     # Generate assets for each stop in sequence order (skip non-stop records)
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
-    page_idx = 1
+    page_idx = FIRST_STOP_PAGE
+    last_page = 0
     for seq in route_view.sequences:
         # Skip section and annotation records
         if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
@@ -556,6 +675,7 @@ def _run_dpip_5stop_family(
                     warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            last_page = 0
             page_idx += 1
             continue
         
@@ -574,6 +694,7 @@ def _run_dpip_5stop_family(
                 templates=templates,
             )
             
+            last_page = page_idx if dpip_result.status != "failed" else 0
             results.append(
                 GenerationItemResult(
                     family="dpip_5stop",
@@ -584,6 +705,7 @@ def _run_dpip_5stop_family(
                 )
             )
         except Exception as exc:
+            last_page = 0
             results.append(
                 GenerationItemResult(
                     family="dpip_5stop",
@@ -596,6 +718,8 @@ def _run_dpip_5stop_family(
         
         page_idx += 1
     
+    target_dir = runtime_asset_path("LONG_5_stop", dpip_stop_name, staging_dir, page_index=1).parent
+    results.extend(_seed_trip_result("dpip_5stop", target_dir, templates, 1, last_page, 4, end_on_last=True))
     return results
 
 
@@ -795,7 +919,7 @@ def _run_dpip_long_dot_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -887,7 +1011,7 @@ def _run_dpip_long_stop_list_family(
     route_text = route_view.selection.route
     
     # Get DPIP_stop_name from first sequence entry
-    dpip_stop_name = get_route_dpip_name(route_view)
+    dpip_stop_name = get_dpip_stop_name(route_view)
     if not dpip_stop_name:
         return [
             GenerationItemResult(
@@ -1126,6 +1250,8 @@ def run_generation(
         
         # Run families
         all_results = list(preflight_results)
+        if options.families & {"audio", "led8", "led6", "dpip_8word"}:
+            all_results.extend(_stem_conflicts(route_view))
         
         # Audio family
         if "audio" in options.families:
@@ -1405,17 +1531,26 @@ def run_generation_multi(
         hof_warnings = []
         hof_unresolved = []
         
-        # Build pairing lookup: (route, route_type, bound) -> RouteView
-        view_lookup = {}
-        for rv in route_views:
-            key = (rv.selection.route, rv.selection.route_type, rv.selection.bound)
-            view_lookup[key] = rv
+        hof_processed_views: set[int] = set()
 
-        # Track which routes have been processed for HOF (to avoid duplicate pairing)
-        hof_processed_views = set()
+        trip_families = {
+            "dpip_8word", "dpip_3stop", "dpip_5stop", "dpip_long_route",
+            "dpip_long_color", "dpip_long_dot", "dpip_long_stop_list",
+        }
+        trip_blocked = _trip_key_conflicts(route_views) if options.families & trip_families else {}
+        all_results.extend(trip_blocked.values())
+
+        def tag(start: int, selection) -> None:
+            for index in range(start, len(all_results)):
+                if all_results[index].selection is None:
+                    all_results[index] = replace(all_results[index], selection=selection)
 
         for route_view in route_views:
+            view_start = len(all_results)
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
+            trip_ok = id(route_view) not in trip_blocked
+            if options.families & {"audio", "led8", "led6", "dpip_8word"}:
+                all_results.extend(_stem_conflicts(route_view))
             
             # Audio family
             if "audio" in options.families:
@@ -1468,7 +1603,7 @@ def run_generation_multi(
                 # DPIP families
                 if "dpip_8word" in options.families:
                     try:
-                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir)
+                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir, include_welcome=trip_ok)
                         all_results.extend(dpip_8word_results)
                     except Exception as exc:
                         all_results.append(
@@ -1481,7 +1616,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_3stop" in options.families:
+                if "dpip_3stop" in options.families and trip_ok:
                     try:
                         dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_3stop_results)
@@ -1496,7 +1631,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_5stop" in options.families:
+                if "dpip_5stop" in options.families and trip_ok:
                     try:
                         dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_5stop_results)
@@ -1511,7 +1646,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_long_route" in options.families:
+                if "dpip_long_route" in options.families and trip_ok:
                     try:
                         dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_route_results)
@@ -1526,7 +1661,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_long_stop_list" in options.families:
+                if "dpip_long_stop_list" in options.families and trip_ok:
                     try:
                         dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_stop_list_results)
@@ -1542,7 +1677,7 @@ def run_generation_multi(
                         )
             
             # DPIP long families
-            if "dpip_long_color" in options.families:
+            if "dpip_long_color" in options.families and trip_ok:
                 try:
                     dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_color_results)
@@ -1557,7 +1692,7 @@ def run_generation_multi(
                         )
                     )
             
-            if "dpip_long_dot" in options.families:
+            if "dpip_long_dot" in options.families and trip_ok:
                 try:
                     dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_dot_results)
@@ -1574,34 +1709,21 @@ def run_generation_multi(
             
             # HOF family - accumulate into project-level HOF
             # For paired routes, process only once (on the first route of the pair)
-            if "hof" in options.families:
-                # Check if this view was already processed as part of a pair
-                view_key = (route_view.selection.route, route_view.selection.route_type, route_view.selection.bound)
-                if view_key in hof_processed_views:
-                    # Skip HOF processing - already handled as opposite_view
-                    continue
-
+            if "hof" in options.families and id(route_view) not in hof_processed_views:
                 try:
-                    # Find opposite direction view for pairing
-                    opposite_view = None
-                    opposite_key = None
-                    candidates = []
-                    for key, view in view_lookup.items():
-                        if (key[0] == route_view.selection.route and
-                            key[1] == route_view.selection.route_type and
-                            key[2] != route_view.selection.bound):
-                            candidates.append((key, view))
-
-                    # Only pair if exactly one opposite bound exists
-                    if len(candidates) == 1:
-                        opposite_key, opposite_view = candidates[0]
-                        # Mark opposite as processed so we don't process it again
-                        hof_processed_views.add(opposite_key)
+                    opposite_view = _unique_opposite_view(route_view, route_views)
+                    if opposite_view is not None:
+                        hof_processed_views.add(id(opposite_view))
 
                     # Collect all termini from both directions for paired routes
                     all_termini = route_view.termini
                     if opposite_view is not None:
                         all_termini = route_view.termini + opposite_view.termini
+
+                    scope = _reviewed_scope(route_view, opposite_view)
+                    reviewed = {k: v for k, v in options.reviewed_hof_values.items() if k != "full_fare"}
+                    if f"full_fare@{scope}" in reviewed:
+                        reviewed["full_fare"] = reviewed[f"full_fare@{scope}"]
 
                     hof_result = build_hof_from_route(
                         route_view=route_view,
@@ -1612,19 +1734,21 @@ def run_generation_multi(
                         audio_root=options.audio_root,
                         hof=accumulated_hof,  # Pass accumulated HOF
                         name="Project HOF" if accumulated_hof is None else None,
-                        reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {},
+                        reviewed_hof_values=reviewed,
                         opposite_view=opposite_view,
                     )
 
-                    # Mark this view as processed
-                    hof_processed_views.add(view_key)
+                    hof_processed_views.add(id(route_view))
 
                     # Store accumulated HOF for next route
                     accumulated_hof = hof_result.hof
 
                     # Collect warnings and unresolved fields
                     hof_warnings.extend(hof_result.warnings)
-                    hof_unresolved.extend(hof_result.unresolved)
+                    hof_unresolved.extend(
+                        replace(u, field_name=f"full_fare@{scope}") if u.field_name == "full_fare" else u
+                        for u in hof_result.unresolved
+                    )
 
                 except Exception as exc:
                     all_results.append(
@@ -1636,6 +1760,8 @@ def run_generation_multi(
                             warnings=(f"HOF accumulation failed for {route_prefix}: {exc}",),
                         )
                     )
+
+            tag(view_start, route_view.selection)
         
         # Export accumulated project-level HOF
         if "hof" in options.families and accumulated_hof is not None:
@@ -1685,7 +1811,7 @@ def run_generation_multi(
         # Publish valid items and get updated paths
         published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
-        # Write manifest (use first route for now, will be updated to include all)
+        # Write manifest
         manifest_path = options.project_root / "manifest.json"
         _write_manifest_multi(
             manifest_path=manifest_path,
@@ -1726,75 +1852,52 @@ def _publish_valid_items(
     Returns:
         List of GenerationItemResult with published paths
     """
+    import os
     import shutil
     
     published_items = []
     
     for item in items:
-        if item.status in ("complete", "partial") and item.output_paths:
-            published_paths = []
-            for output_path in item.output_paths:
-                if output_path.exists():
-                    # Determine target folder
-                    relative_path = output_path.relative_to(staging_dir)
-                    target_path = project_root / relative_path
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    
-                    # Copy to target
-                    shutil.copy2(output_path, target_path)
-                    published_paths.append(target_path)
-                else:
-                    # Keep original path if file doesn't exist
-                    published_paths.append(output_path)
-            
-            # Create new item with published paths
-            published_items.append(
-                GenerationItemResult(
-                    family=item.family,
-                    item_key=item.item_key,
-                    status=item.status,
-                    output_paths=tuple(published_paths),
-                    warnings=item.warnings,
-                )
-            )
-        else:
-            # Keep items with no outputs or failed status as-is
+        if item.status not in ("complete", "partial") or not item.output_paths:
             published_items.append(item)
+            continue
+        published_paths = []
+        warnings = list(item.warnings)
+        for output_path in item.output_paths:
+            target_path = project_root / output_path.relative_to(staging_dir)
+            temp_target = target_path.with_name(f"{target_path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(output_path, temp_target)
+                os.replace(temp_target, target_path)
+                published_paths.append(target_path)
+            except OSError as exc:
+                temp_target.unlink(missing_ok=True)
+                warnings.append(f"Not published: {target_path.name}: {exc}")
+        if not published_paths:
+            status = "failed"
+        elif len(published_paths) < len(item.output_paths):
+            status = "partial"
+            warnings.append("Published file set is inconsistent: unpublished files may be stale from a previous run")
+        else:
+            status = item.status
+        published_items.append(
+            replace(item, status=status, output_paths=tuple(published_paths), warnings=tuple(warnings))
+        )
     
     return published_items
 
 
-def _write_manifest(
-    manifest_path: Path,
-    run_id: str,
-    route_view: RouteView,
-    fare_dataset: FareDataset,
-    options: GenerationOptions,
-    workbook_metadata: dict,
-    items: tuple[GenerationItemResult, ...],
-) -> None:
-    """Write manifest atomically.
-    
-    Args:
-        manifest_path: Manifest path
-        run_id: Run ID
-        route_view: Route view
-        fare_dataset: Fare dataset
-        options: Generation options
-        workbook_metadata: Workbook metadata
-        items: Generation items
-    """
-    # Compute input asset hashes
-    input_hashes = {}
-    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
-        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
-            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
-        )
-    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
-        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
-            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
-        )
-    
+def _reviewed_scope(route_view: RouteView, opposite_view: RouteView | None) -> str:
+    """Route, type, and sorted bounds that key reviewed values to one HOF build."""
+    selection = route_view.selection
+    views = (route_view,) if opposite_view is None else (route_view, opposite_view)
+    bounds = "_".join(sorted(v.selection.bound for v in views))
+    return f"{selection.route}_{selection.route_type}_{bounds}"
+
+
+def _fare_summary(route_view: RouteView, fare_dataset: FareDataset) -> tuple[str, list[dict], list[dict]]:
+    """Full fare plus resolved and unresolved section fares for one route view."""
     # Get full fare
     route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
     full_fare = ""
@@ -1807,11 +1910,6 @@ def _write_manifest(
     # Get resolved section fares
     resolved_fares = []
     unresolved_fares = []
-    
-    # Find matching route fare record
-    route_fare_record = find_route_fare(
-        fare_dataset, route_view.selection.route, route_view.selection.bound
-    )
     
     # Build served stop sequence map (sequence -> position)
     served_stop_sequences = []
@@ -1932,6 +2030,41 @@ def _write_manifest(
                         "reason": reason,
                     }
                 )
+    return full_fare, resolved_fares, unresolved_fares
+
+
+def _write_manifest(
+    manifest_path: Path,
+    run_id: str,
+    route_view: RouteView,
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+    items: tuple[GenerationItemResult, ...],
+) -> None:
+    """Write manifest atomically.
+    
+    Args:
+        manifest_path: Manifest path
+        run_id: Run ID
+        route_view: Route view
+        fare_dataset: Fare dataset
+        options: Generation options
+        workbook_metadata: Workbook metadata
+        items: Generation items
+    """
+    # Compute input asset hashes
+    input_hashes = {}
+    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
+        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        )
+    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
+        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
+        )
+    
+    full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset)
     
     # Convert items to dict
     output_items = []
@@ -2020,142 +2153,7 @@ def _write_manifest_multi(
     # Process each route view to collect fares
     routes_info = []
     for route_view in route_views:
-        route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
-        full_fare = ""
-        route_fare_record = find_route_fare(
-            fare_dataset, route_view.selection.route, route_view.selection.bound
-        )
-        if route_fare_record is not None:
-            full_fare = route_fare_record.full_fare
-        
-        # Get resolved section fares for this route
-        resolved_fares = []
-        unresolved_fares = []
-        
-        # Find matching route fare record
-        route_fare_record = find_route_fare(
-            fare_dataset, route_view.selection.route, route_view.selection.bound
-        )
-        
-        # Build served stop sequence map (sequence -> position)
-        served_stop_sequences = []
-        for seq in route_view.sequences:
-            if seq.record_kind == "stop":
-                served_stop_sequences.append(seq.sequence)
-        
-        # Process section markers
-        for seq in route_view.sequences:
-            if seq.record_kind == "section":
-                section_seq = seq.sequence
-                
-                # Find on_seq (last served stop before section)
-                on_seq = None
-                for served_seq in reversed(served_stop_sequences):
-                    if served_seq < section_seq:
-                        on_seq = served_seq
-                        break
-                
-                # Find off_seq (first served stop after section)
-                off_seq = None
-                for served_seq in served_stop_sequences:
-                    if served_seq > section_seq:
-                        off_seq = served_seq
-                        break
-                
-                # If we have both on_seq and off_seq, look up fare
-                if on_seq is not None and off_seq is not None:
-                    if route_fare_record is None:
-                        unresolved_fares.append(
-                            {
-                                "route_id": route_id,
-                                "section_seq": section_seq,
-                                "on_seq": on_seq,
-                                "off_seq": off_seq,
-                                "reason": f"Route {route_id} not found in FareDataset",
-                            }
-                        )
-                    else:
-                        # Search section_fares for exact match
-                        matched_fares = []
-                        for fare in route_fare_record.section_fares:
-                            if (
-                                fare_route_matches(
-                                    fare,
-                                    route_view.selection.route,
-                                    route_fare_record.route_seq,
-                                    route_fare_record.route_id,
-                                )
-                                and fare.route_seq == route_fare_record.route_seq
-                                and fare.on_seq == on_seq
-                                and fare.off_seq == off_seq
-                            ):
-                                matched_fares.append(fare)
-                        
-                        if not matched_fares:
-                            unresolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "reason": "No matching fare record found",
-                                }
-                            )
-                        elif len(matched_fares) == 1:
-                            resolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "day_code": matched_fares[0].day_code,
-                                    "price": matched_fares[0].price,
-                                    "last_update_date": matched_fares[0].last_update_date,
-                                }
-                            )
-                        else:
-                            # Multiple conflicting matches
-                            unresolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "reason": f"Conflicting fares: {len(matched_fares)} records with different day_code/price",
-                                    "conflicting_fares": [
-                                        {
-                                            "day_code": fare.day_code,
-                                            "price": fare.price,
-                                            "last_update_date": fare.last_update_date,
-                                        }
-                                        for fare in matched_fares
-                                    ],
-                                }
-                            )
-                else:
-                    # Missing on_seq or off_seq
-                    # Determine specific reason for clarity
-                    if on_seq is None and off_seq is None:
-                        reason = "Section marker before first stop (no on_seq or off_seq available)"
-                    elif off_seq is None:
-                        reason = "Section marker at terminus (no subsequent stop for off_seq)"
-                    elif on_seq is None:
-                        reason = "Section marker before first stop (no preceding stop for on_seq)"
-                    else:
-                        reason = f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}"
-                    
-                    unresolved_fares.append(
-                        {
-                            "route_id": route_id,
-                            "section_seq": section_seq,
-                            "on_seq": on_seq,
-                            "off_seq": off_seq,
-                            "reason": reason,
-                        }
-                    )
+        full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset)
         
         routes_info.append(
             {
@@ -2176,16 +2174,19 @@ def _write_manifest_multi(
             if output_path.exists():
                 output_hashes[str(output_path.relative_to(options.project_root))] = _compute_file_hash(output_path)
         
-        output_items.append(
-            {
-                "family": item.family,
-                "item_key": item.item_key,
-                "status": item.status,
-                "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
-                "output_hashes": output_hashes,
-                "warnings": list(item.warnings),
-            }
-        )
+        row = {
+            "family": item.family,
+            "item_key": item.item_key,
+            "status": item.status,
+            "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
+            "output_hashes": output_hashes,
+            "warnings": list(item.warnings),
+        }
+        if item.selection is not None:
+            row.update(
+                route=item.selection.route, bound=item.selection.bound, route_type=item.selection.route_type
+            )
+        output_items.append(row)
     
     # Build manifest
     manifest = {

@@ -179,53 +179,40 @@ def test_runtime_name_basic():
     assert runtime_name("Central Station") == "Central Station"
 
 
-def test_runtime_name_pipe_to_at_to_space():
-    """Test | normalized to @ then to space."""
-    assert runtime_name("Central|Station") == "Central Station"
+def test_runtime_name_pipe_to_at():
+    """Test | normalized to @ and preserved."""
+    assert runtime_name("Central|Station") == "Central@Station"
 
 
-def test_runtime_name_greater_to_space():
-    """Test > normalized to @ then to space."""
-    assert runtime_name("Central>Station") == "Central Station"
+def test_runtime_name_greater_to_at():
+    """Test > normalized to @ and preserved."""
+    assert runtime_name("Central>Station") == "Central@Station"
 
 
-def test_runtime_name_tilde_to_space():
+def test_runtime_name_tilde_preserved():
     """Test ~ NOT normalized by nameentostopreporter (only | and >)."""
-    # ~ is not handled by nameentostopreporter
     assert runtime_name("Central~Station") == "Central~Station"
 
 
-def test_runtime_name_exclamation_to_space():
+def test_runtime_name_exclamation_preserved():
     """Test ! NOT normalized by nameentostopreporter (only | and >)."""
-    # ! is not handled by nameentostopreporter
     assert runtime_name("Central!Station") == "Central!Station"
 
 
-def test_runtime_name_at_to_space():
-    """Test @ converted to space."""
-    assert runtime_name("Central@Station") == "Central Station"
+def test_runtime_name_at_preserved():
+    """Test existing @ is preserved."""
+    assert runtime_name("Central@Station") == "Central@Station"
 
 
 def test_runtime_name_two_at_append_third():
-    """Test exactly 2 @ markers get third appended before conversion."""
-    # 2 @ markers: append third
-    result = runtime_name("Ferry@Pier")
-    # "Ferry@Pier" -> "Ferry@Pier@" -> "Ferry Pier  " -> strip -> "Ferry Pier"
-    assert result == "Ferry Pier"
+    """Test exactly 2 @ markers get a third appended."""
+    assert runtime_name("Ferry@Pier@North") == "Ferry@Pier@North@"
+    assert runtime_name("LOWER|NGAU TAU KOK EST>PARK") == "LOWER@NGAU TAU KOK EST@PARK@"
 
 
-def test_runtime_name_three_at_preserved():
-    """Test 3 @ markers converted to spaces."""
-    result = runtime_name("Central@Station@North")
-    # "Central@Station@North" -> "Central Station North"
-    assert result == "Central Station North"
-
-
-def test_runtime_name_one_at():
-    """Test 1 @ marker converted to space."""
-    result = runtime_name("Central@Station")
-    # "Central@Station" -> "Central Station"
-    assert result == "Central Station"
+def test_runtime_name_three_at_not_padded():
+    """Test 3 @ markers are left unchanged."""
+    assert runtime_name("Central@Station@North@East") == "Central@Station@North@East"
 
 
 def test_runtime_name_zero_at():
@@ -234,32 +221,21 @@ def test_runtime_name_zero_at():
 
 
 def test_runtime_name_strip():
-    """Test result stripped."""
-    result = runtime_name("  Central|Station  ")
-    assert result == "Central Station"
+    """Test surrounding whitespace stripped."""
+    assert runtime_name("  Central|Station  ") == "Central@Station"
+
+
+def test_runtime_name_preserves_autoskip_prefix():
+    assert runtime_name("_Central|Station") == "_Central@Station"
 
 
 def test_runtime_name_nameentostopreporter_semantics():
     """Test exact nameentostopreporter semantics from scratchpad.py."""
-    # From scratchpad: only | and > normalized to @
-    # outstr.count("@") == 2 -> append @
-    # Then replace @ with space and strip
-    
-    # 2 @ case: "A@B" -> "A@B@" -> "A B  " -> "A B"
-    assert runtime_name("A@B") == "A B"
-    
-    # 3 @ case: "A@B@C" -> "A@B@C" -> "A B C"
-    assert runtime_name("A@B@C") == "A B C"
-    
-    # 1 @ case: "A@B@C@D" -> "A@B@C@D" -> "A B C D"
-    assert runtime_name("A@B@C@D") == "A B C D"
-    
-    # 0 @ case
+    assert runtime_name("A@B@C") == "A@B@C@"
+    assert runtime_name("A@B@C@D") == "A@B@C@D"
     assert runtime_name("Single") == "Single"
-    
-    # Only | and > normalized, not ~ or !
-    assert runtime_name("A|B") == "A B"
-    assert runtime_name("A>B") == "A B"
+    assert runtime_name("A|B") == "A@B"
+    assert runtime_name("A>B") == "A@B"
     assert runtime_name("A~B") == "A~B"
     assert runtime_name("A!B") == "A!B"
 
@@ -274,8 +250,8 @@ def test_asset_stem_basic():
 
 
 def test_asset_stem_removes_special():
-    """Test special characters removed."""
-    assert asset_stem("Central-Station/North", "S001") == "Central Station North"
+    """Test path-unsafe characters replaced, legal punctuation kept."""
+    assert asset_stem("Central-Station/North", "S001") == "Central-Station North"
 
 
 def test_asset_stem_collapse_whitespace():
@@ -299,7 +275,7 @@ def test_asset_stem_whitespace_fallback():
 
 
 def test_asset_stem_becomes_empty_fallback():
-    """Test runtime_name that normalizes to empty uses fallback."""
+    """Test runtime_name with nothing alphanumeric uses fallback."""
     assert asset_stem("@|~-/", "S001") == "S001"
 
 
@@ -327,7 +303,8 @@ def test_asset_stem_filesystem_safe():
     """Test result is filesystem-safe."""
     # Runtime name with special chars -> safe stem
     result = asset_stem("Central!@#$%Station", "S001")
-    assert result == "Central Station"
+    assert result == "Central!@#$%Station"
+    assert asset_stem('A|B/C\\D:E*F?G"H<I>J', "S001") == "A B C D E F G H I J"
 
 
 # ============================================================================
@@ -336,10 +313,8 @@ def test_asset_stem_filesystem_safe():
 
 def test_runtime_name_preserves_marker_semantics():
     """Test runtime_name preserves marker semantics (@ count logic)."""
-    # 2 @ case: appends third @ before replacing with space, then strips
-    runtime = runtime_name("Ferry@Pier")
-    # "Ferry@Pier" -> "Ferry@Pier@" -> "Ferry Pier  " -> "Ferry Pier"
-    assert runtime == "Ferry Pier"
+    runtime = runtime_name("Ferry@Pier@North")
+    assert runtime == "Ferry@Pier@North@"
 
 
 def test_asset_stem_is_filesystem_safe_distinct_from_runtime():
@@ -347,19 +322,14 @@ def test_asset_stem_is_filesystem_safe_distinct_from_runtime():
     runtime = runtime_name("Central|Station>North")
     stem = asset_stem(runtime, "S001")
     
-    # Runtime may have special marker semantics
-    assert runtime == "Central Station North"
-    # Asset stem is purely filesystem-safe
-    assert stem == "Central Station North"
+    assert runtime == "Central@Station@North@"
+    assert stem == "Central@Station@North@"
     
-    # But with 2 @ markers:
     runtime2 = runtime_name("Ferry@Pier")
     stem2 = asset_stem(runtime2, "S001")
     
-    # Runtime strips after @ replacement
-    assert runtime2 == "Ferry Pier"
-    # Asset stem is clean
-    assert stem2 == "Ferry Pier"
+    assert runtime2 == "Ferry@Pier"
+    assert stem2 == "Ferry@Pier"
 
 
 # ============================================================================
@@ -383,11 +353,11 @@ def test_build_naming_record_with_markers():
     rec = build_naming_record("Central|Station>North", "中環@車站", "S001")
     
     assert rec.source_name == "Central|Station>North"
-    assert rec.runtime_name == "Central Station North"
+    assert rec.runtime_name == "Central@Station@North@"
     assert rec.display_name == "Central@Station@North"
     assert rec.clean_en == "Central Station North"
     assert rec.clean_tc == "中環車站"
-    assert rec.asset_stem == "Central Station North"
+    assert rec.asset_stem == "Central@Station@North@"
 
 
 def test_build_naming_record_empty_english():
@@ -408,16 +378,15 @@ def test_build_naming_record_two_at_markers():
     
     # Source preserves original
     assert rec.source_name == "Ferry@Pier"
-    # Runtime strips after appending @
-    assert rec.runtime_name == "Ferry Pier"
+    assert rec.runtime_name == "Ferry@Pier"
     # Display preserves @
     assert rec.display_name == "Ferry@Pier"
     # Clean removes @
     assert rec.clean_en == "Ferry Pier"
     # Clean TC removes @
     assert rec.clean_tc == "天星碼頭"
-    # Asset stem is clean
-    assert rec.asset_stem == "Ferry Pier"
+    # Asset stem matches the runtime name
+    assert rec.asset_stem == "Ferry@Pier"
 
 
 def test_build_naming_record_frozen():
@@ -452,7 +421,7 @@ def test_build_naming_record_source_name_retains_hof_markers():
     # Source must retain exact input
     assert rec.source_name == "Ferry|Pier>Central~East!West@North"
     # Runtime only normalizes | and >
-    assert rec.runtime_name == "Ferry Pier Central~East!West North"
+    assert rec.runtime_name == "Ferry@Pier@Central~East!West@North"
     # Display normalizes all to @
     assert rec.display_name == "Ferry@Pier@Central@East@West@North"
     # Clean removes all
@@ -470,7 +439,7 @@ def test_naming_record_exposes_downstream_values():
     # HOF runtime identifier (only | and > normalized)
     assert isinstance(rec.runtime_name, str)
     # ~ and ! are NOT normalized by runtime_name
-    assert rec.runtime_name == "Central Station~North!(MTR)"
+    assert rec.runtime_name == "Central@Station~North!(MTR)"
     
     # HOF display with @ markers (all markers normalized to @)
     assert isinstance(rec.display_name, str)
@@ -484,9 +453,9 @@ def test_naming_record_exposes_downstream_values():
     assert isinstance(rec.clean_tc, str)
     assert rec.clean_tc == "中環車站北角"
     
-    # Filesystem-safe asset name
+    # Filesystem-safe asset name keeps legal markers
     assert isinstance(rec.asset_stem, str)
-    assert rec.asset_stem == "Central Station North MTR"
+    assert rec.asset_stem == "Central@Station~North!(MTR)"
 
 
 # ============================================================================
@@ -495,7 +464,7 @@ def test_naming_record_exposes_downstream_values():
 
 def test_runtime_name_multiple_sequential_markers():
     """Test runtime_name handles sequential markers."""
-    assert runtime_name("Central||Station") == "Central  Station"
+    assert runtime_name("Central||Station") == "Central@@Station@"
 
 
 def test_asset_stem_preserves_alphanumeric():
@@ -518,3 +487,24 @@ def test_source_name_preserves_exact_input():
     """Test source_name doesn't normalize markers."""
     src = source_name("A|B>C~D!E@F", "S001")
     assert src == "A|B>C~D!E@F"
+
+
+def test_asset_stem_preserves_autoskip_prefix_distinct_from_ordinary():
+    assert asset_stem("_Central@Station", "S001") == "_Central@Station"
+    assert asset_stem("Central@Station", "S001") == "Central@Station"
+
+
+def test_asset_stem_autoskip_fallback_keeps_prefix():
+    assert asset_stem("_中環", "S001") == "_S001"
+    assert asset_stem("_", "S001") == "_S001"
+
+
+def test_asset_stem_matches_runtime_name_for_marker_bearing_identities():
+    for name in ("Origin@Gate", "NGAU TAU KOK@STATION", "Pier@Gate@Park@", "~101_101-O", "_CHI KIANG ST.@PLAYGROUND", "KWUN TONG GOV'T@PRIMARY"):
+        assert asset_stem(name, "S001") == name
+
+
+def test_welcome_name_is_route_and_terminus_code():
+    from app.kmb_hof.naming import welcome_name
+
+    assert welcome_name("101", "101-O") == "~101_101-O"

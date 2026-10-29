@@ -324,3 +324,44 @@ def test_generate_led8_with_runtime_target_path_tilde_marker():
         assert results[0].output_path == target_path
         assert target_path.exists()
         assert target_path.name == "~31_SL.bmp"
+
+
+def _led_view(name_tc):
+    from app.kmb_hof.models import RouteSelection, RouteView, SequenceRecord, StopRecord
+
+    return RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(StopRecord("S001", name_tc=name_tc, name_en="Pier"),),
+        sequences=(SequenceRecord("31", "O", "bus", 1, "S001", record_kind="stop"),),
+    )
+
+
+@pytest.mark.parametrize(
+    "runner,name_tc,expected",
+    [
+        ("_run_led8_family", "甲>乙~丙", ("!", "甲@乙丙")),
+        ("_run_led6_family", "甲>乙~丙", ("!!", "甲@乙@丙")),
+        ("_run_led8_family", "甲~乙", ("", "甲乙")),
+        ("_run_led6_family", "甲~乙", ("!", "甲@乙")),
+        ("_run_led8_family", "甲", ("", "甲")),
+    ],
+)
+def test_led_call_boundary_encodes_page_count(runner, name_tc, expected, tmp_path, monkeypatch):
+    from app.kmb_hof import generation
+
+    calls = []
+    name = "generate_led8_item" if "led8" in runner else "generate_led6_item"
+    monkeypatch.setattr(generation, name, lambda **kw: calls.append(kw) or [])
+    getattr(generation, runner)(_led_view(name_tc), object(), object(), tmp_path)
+    assert [(c["stop_name"], c["chi_text"]) for c in calls] == [expected] * 2
+
+
+@pytest.mark.parametrize("runner", ["_run_led8_family", "_run_led6_family"])
+def test_led_blank_stop_emits_no_texture(runner, tmp_path, monkeypatch):
+    from app.kmb_hof import generation
+
+    calls = []
+    name = "generate_led8_item" if "led8" in runner else "generate_led6_item"
+    monkeypatch.setattr(generation, name, lambda **kw: calls.append(kw) or [])
+    assert getattr(generation, runner)(_led_view(""), object(), object(), tmp_path) == []
+    assert calls == []

@@ -4,16 +4,33 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
-from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord
+from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord, RouteView, TerminusRecord
 
 
 DEFAULT_JSON_BUS_URL = "https://static.data.gov.hk/td/routes-fares-geojson/JSON_BUS.json"
 DEFAULT_ROUTE_FARE_LIST_URL = "https://github.com/hkbus/hk-bus-crawling/raw/refs/heads/gh-pages/routeFareList.json"
 FETCH_TIMEOUT_SECONDS = 30
+
+
+def bound_class(bound: str) -> Literal["outbound", "inbound", "unknown"]:
+    if bound in ("Y", "O", "1"):
+        return "outbound"
+    if bound in ("Z", "I", "2"):
+        return "inbound"
+    return "unknown"
+
+
+def terminus_owned_by(terminus: TerminusRecord, view: RouteView) -> bool:
+    """True when the terminus code ends in the view's bound or an alias of it."""
+    view_bound = view.selection.bound
+    if terminus.code.endswith(f"-{view_bound}"):
+        return True
+    known = bound_class(view_bound)
+    return known != "unknown" and bound_class(terminus.code.rpartition("-")[2]) == known
 
 
 @dataclass(frozen=True)
@@ -94,11 +111,16 @@ def find_route_fare_list_entry(
     origin: str = "",
     destination: str = "",
     operator: str = "kmb",
+    stop_ids: tuple[str, ...] = (),
 ) -> RouteFareListEntry | None:
+    direction = bound_class(bound)
     matches = [entry for entry in dataset.entries if (
-        entry.route == route and entry.bound == bound and entry.operator == operator
+        entry.route == route and entry.operator == operator
+        and (entry.bound == bound or (direction != "unknown" and bound_class(entry.bound) == direction)
+             or (direction == "unknown" and stop_ids))
         and (not origin or entry.origin == origin)
         and (not destination or entry.destination == destination)
+        and (not stop_ids or entry.stop_ids == stop_ids)
     )]
     return matches[0] if len(matches) == 1 else None
 
@@ -375,8 +397,8 @@ def find_route_fare(
 
     # When bound provided, try route_seq matching
     if bound:
-        # Map bound to expected route_seq: Y/O typically 1, Z/I typically 2
-        expected_seq = 1 if bound in ("Y", "O") else 2 if bound in ("Z", "I") else None
+        # Map bound to expected route_seq: outbound 1, inbound 2
+        expected_seq = {"outbound": 1, "inbound": 2}.get(bound_class(bound))
         if expected_seq is not None:
             # Find all matches with route_id and expected route_seq
             seq_matches = [route for route in route_id_matches if route.route_seq == expected_seq]
@@ -390,7 +412,7 @@ def find_route_fare(
 
             # No match with expected route_seq
             # Legacy fallback: only if entire dataset has exactly one record
-            if len(fare_dataset.routes) == 1 and len(route_id_matches) == 1:
+            if len(fare_dataset.routes) == 1 and len(route_id_matches) == 1 and route_id_matches[0].route_seq == 0:
                 return route_id_matches[0]
 
             # Multi-record dataset but requested route_seq not found - return None

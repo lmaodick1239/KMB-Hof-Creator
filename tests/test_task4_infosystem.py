@@ -290,12 +290,12 @@ def test_hof_display_preserves_at_markers():
     
     result = build_hof_from_route(route_view=route_view, termini=termini)
     
-    # Find stopreporter for S001 - should use runtime_name which normalizes | and > to @, then to space
+    # Find stopreporter for S001 - should use runtime_name which normalizes | and > to @
     # But EngDisplay should preserve @
     first_ordinary = [s for s in result.hof.stopreporter if "First" in s.name and not s.name.startswith("_")][0]
     
-    # Runtime name should normalize | > to space: "First Station North"
-    assert first_ordinary.name == "First Station North", f"Expected runtime name 'First Station North', got '{first_ordinary.name}'"
+    # Runtime name normalizes | > to @ and pads two markers to three
+    assert first_ordinary.name == "First@Station@North@", f"Expected runtime name 'First@Station@North@', got '{first_ordinary.name}'"
     
     # Display should convert | and > to @: "First@Station@North"  
     assert first_ordinary.EngDisplay == "First@Station@North", f"Expected display 'First@Station@North', got '{first_ordinary.EngDisplay}'"

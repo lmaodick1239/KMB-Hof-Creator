@@ -64,12 +64,11 @@ def test_route_fare_list_maps_selected_direction_stops_and_preserves_ddu(sample_
     # Central (first stop) has no inbound fare - returns name
     assert stops_by_name["_Central"].Inbound_sectionfare == "_Central"
     assert stops_by_name["Central"].Inbound_sectionfare == "Central"
-    # Admiralty has exact inbound fare from FareDataset (5.4), preserved despite supplemental O-bound override
-    assert stops_by_name["_Admiralty"].Inbound_sectionfare == 5.4
-    assert stops_by_name["Admiralty"].Inbound_sectionfare == 5.4
+    assert stops_by_name["_Admiralty"].Inbound_sectionfare == "_Admiralty"
+    assert stops_by_name["Admiralty"].Inbound_sectionfare == "Admiralty"
     
     assert result.hof.ddu[0].Outbound_price == 12.0
-    assert result.hof.ddu[0].Inbound_price == 12.0
+    assert result.hof.ddu[0].Inbound_price == -1.0
 
 
 def test_route_fare_list_I_bound_only_populates_inbound_fares(sample_route_view):
@@ -578,10 +577,10 @@ def test_terminal_announcement_stops_are_not_duplicated_with_synthetic_records()
         selection=RouteSelection("101", "Terminal", "正常"),
         stops=stops,
         sequences=(
-            SequenceRecord("101", "Terminal", "正常", 0, "ORIGIN101W", start="ORIGIN"),
+            SequenceRecord("101", "Terminal", "正常", 0, "ORIGIN101W", start="ORIGIN", record_kind="announcement"),
             SequenceRecord("101", "Terminal", "正常", 1, "ORIGIN"),
             SequenceRecord("101", "Terminal", "正常", 2, "TERMINAL"),
-            SequenceRecord("101", "Terminal", "正常", 3, "TERMINAL101G", start="TERMINAL"),
+            SequenceRecord("101", "Terminal", "正常", 3, "TERMINAL101G", start="TERMINAL", record_kind="announcement"),
         ),
         termini=(TerminusRecord(
             code="101-Terminal",
@@ -748,8 +747,9 @@ def test_unresolved_audio_when_no_audio_root(sample_route_view, sample_termini):
     )
     
     # Without audio_root, audio durations default to 0
-    assert result.hof.stopreporter[0].ChiSeconds == 0
-    assert result.hof.stopreporter[0].EngSeconds == 0
+    first_stop = next(r for r in result.hof.stopreporter if "PleaseHoldTheHandrail" not in r.name)
+    assert first_stop.ChiSeconds == 0
+    assert first_stop.EngSeconds == 0
 
 
 def test_unresolved_audio_when_files_missing(sample_route_view, sample_termini):
@@ -796,7 +796,7 @@ def test_ddu_prices_from_fare_dataset(sample_route_view, sample_termini, sample_
     
     # Full fare should be used for DDU prices
     assert result.hof.ddu[0].Outbound_price == 12.0
-    assert result.hof.ddu[0].Inbound_price == 12.0
+    assert result.hof.ddu[0].Inbound_price == -1.0
 
 
 def test_no_unresolved_full_fare_when_fare_dataset_provided(sample_route_view, sample_termini, sample_fare_dataset):
@@ -821,7 +821,7 @@ def test_reviewed_full_fare_resolves_ddu_without_fare_dataset(sample_route_view,
     )
 
     assert result.hof.ddu[0].Outbound_price == 9.5
-    assert result.hof.ddu[0].Inbound_price == 9.5
+    assert result.hof.ddu[0].Inbound_price == -1.0
     assert not any(field.field_name == "full_fare" for field in result.unresolved)
 
 
@@ -1181,13 +1181,13 @@ def test_stopreporter_section_fares_from_exact_fare_records():
     
     # Stop 2 (seq 2): outbound 2→3=$8.2, inbound 1→2=$5.4
     assert result.hof.stopreporter[2].Outbound_sectionfare == 8.2   # _Stop 2 (autoskip)
-    assert result.hof.stopreporter[2].Inbound_sectionfare == 5.4
+    assert result.hof.stopreporter[2].Inbound_sectionfare == "_Stop 2"
     assert result.hof.stopreporter[3].Outbound_sectionfare == 8.2   # Stop 2 (ordinary)
-    assert result.hof.stopreporter[3].Inbound_sectionfare == 5.4
+    assert result.hof.stopreporter[3].Inbound_sectionfare == "Stop 2"
     
-    # Stop 3 (seq 3): outbound N/A (destination), inbound 1→3=$12.0
-    assert result.hof.stopreporter[4].Inbound_sectionfare == 12.0   # _Stop 3 (autoskip)
-    assert result.hof.stopreporter[5].Inbound_sectionfare == 12.0   # Stop 3 (ordinary)
+    # Stop 3 (seq 3): no outbound fare (destination); a Y view never fills the inbound slot
+    assert result.hof.stopreporter[4].Inbound_sectionfare == "_Stop 3"
+    assert result.hof.stopreporter[5].Inbound_sectionfare == "Stop 3"
 
 
 def test_stopreporter_unresolved_section_fares_when_no_match():
@@ -1332,14 +1332,14 @@ def test_stopreporter_section_fares_partial_matches():
     # Stop 2 (seq=2): outbound 2→3 (no match), inbound 1→2=$5.4
     assert stops_by_name["_Stop 2"].Outbound_sectionfare == "_Stop 2"
     assert stops_by_name["Stop 2"].Outbound_sectionfare == "Stop 2"
-    assert stops_by_name["_Stop 2"].Inbound_sectionfare == 5.4
-    assert stops_by_name["Stop 2"].Inbound_sectionfare == 5.4
+    assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
+    assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
     
     # Stop 3 (seq=3): outbound 3→3 (no match), inbound 1→3=$12.0
     assert stops_by_name["_Stop 3"].Outbound_sectionfare == "_Stop 3"
     assert stops_by_name["Stop 3"].Outbound_sectionfare == "Stop 3"
-    assert stops_by_name["_Stop 3"].Inbound_sectionfare == 12.0
-    assert stops_by_name["Stop 3"].Inbound_sectionfare == 12.0
+    assert stops_by_name["_Stop 3"].Inbound_sectionfare == "_Stop 3"
+    assert stops_by_name["Stop 3"].Inbound_sectionfare == "Stop 3"
 
 
 def test_stopreporter_section_fares_with_non_contiguous_sequences():
@@ -1391,10 +1391,10 @@ def test_stopreporter_section_fares_with_non_contiguous_sequences():
     assert stops_by_name["Stop 1"].Outbound_sectionfare == 15.0
     assert stops_by_name["_Stop 5"].Outbound_sectionfare == 10.0  # 5→10
     assert stops_by_name["Stop 5"].Outbound_sectionfare == 10.0
-    assert stops_by_name["_Stop 5"].Inbound_sectionfare == 7.0    # 1→5
-    assert stops_by_name["Stop 5"].Inbound_sectionfare == 7.0
-    assert stops_by_name["_Stop 10"].Inbound_sectionfare == 15.0   # 1→10
-    assert stops_by_name["Stop 10"].Inbound_sectionfare == 15.0
+    assert stops_by_name["_Stop 5"].Inbound_sectionfare == "_Stop 5"
+    assert stops_by_name["Stop 5"].Inbound_sectionfare == "Stop 5"
+    assert stops_by_name["_Stop 10"].Inbound_sectionfare == "_Stop 10"
+    assert stops_by_name["Stop 10"].Inbound_sectionfare == "Stop 10"
 
 
 def test_stopreporter_section_fares_ignore_section_markers():
@@ -1442,12 +1442,12 @@ def test_stopreporter_section_fares_ignore_section_markers():
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     assert stops_by_name["_Stop 1"].Outbound_sectionfare == 6.0
     assert stops_by_name["Stop 1"].Outbound_sectionfare == 6.0
-    assert stops_by_name["_Stop 2"].Inbound_sectionfare == 6.0
-    assert stops_by_name["Stop 2"].Inbound_sectionfare == 6.0
+    assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
+    assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
 
 
 def test_runtime_identity_preserves_hof_special_characters():
-    """Runtime stop names follow nameentostopreporter semantics: normalize | and > to @, then @ to space; preserve ~ and # for both variants."""
+    """Runtime stop names follow nameentostopreporter semantics: normalize | and > to @, pad two-@ names to three, preserve @, ~ and # for both variants."""
     stops = (
         StopRecord(stop_id="S001", name_en="Station@Platform~A#1"),
         StopRecord(stop_id="S002", name_en="Normal Stop"),
@@ -1466,10 +1466,10 @@ def test_runtime_identity_preserves_hof_special_characters():
     
     result = build_hof_from_route(route_view, termini=())
     
-    # Task 4: Runtime name follows nameentostopreporter: @ → space, ~ and # preserved
+    # Runtime name follows nameentostopreporter: @, ~ and # preserved
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
-    assert "_Station Platform~A#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
-    assert "Station Platform~A#1" in stops_by_name
+    assert "_Station@Platform~A#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
+    assert "Station@Platform~A#1" in stops_by_name
     assert "_Normal Stop" in stops_by_name
     assert "Normal Stop" in stops_by_name
 
@@ -1492,17 +1492,17 @@ def test_display_normalization_changes_pipe_and_arrow_only():
     
     result = build_hof_from_route(route_view, termini=())
     
-    # Task 4: Runtime name follows nameentostopreporter: | and > → @ → space, ~ and # preserved
+    # Runtime name follows nameentostopreporter: | and > → @, existing @, ~ and # preserved
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
-    # Runtime name: | > @ all become spaces, ~ # preserved
-    assert "_Line A Line B Next Stop~Test#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
-    assert "Line A Line B Next Stop~Test#1" in stops_by_name
+    # Runtime name: | > become @, existing @ ~ # preserved
+    assert "_Line A@Line B@Next@Stop~Test#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
+    assert "Line A@Line B@Next@Stop~Test#1" in stops_by_name
     
     # Display: | > → @, existing @ preserved, ~ # preserved (via hof_display which also normalizes ~, !)
     # Actually checking the naming module: hof_display converts | > ~ ! to @
-    assert stops_by_name["_Line A Line B Next Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
-    assert stops_by_name["Line A Line B Next Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
+    assert stops_by_name["_Line A@Line B@Next@Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
+    assert stops_by_name["Line A@Line B@Next@Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
 
 
 def test_infosystem_names_and_ids_are_parallel():
@@ -1688,7 +1688,8 @@ def test_phth_has_reference_display():
     assert len(phth_records) == 1
     
     # Must have exact reference display
-    assert phth_records[0].EngDisplay == "Please Hold The Handrail"
+    assert phth_records[0].EngDisplay == "PLEASE HOLD THE@HANDRAIL"
+    assert (phth_records[0].ChiSeconds, phth_records[0].EngSeconds, phth_records[0].ManSeconds) == (3, 4, 0)
 
 
 def test_phth_has_deterministic_id_across_builds():
@@ -2117,6 +2118,141 @@ def test_missing_terminus_destination_reports_unresolved():
     assert ddu.Outbound_dir == "(unresolved)" or ddu.Outbound_dir == "505 → Outbound"
 
 
+def _chinese_bound_views():
+    stops_a = (
+        StopRecord(stop_id="A1", name_en="Alpha"),
+        StopRecord(stop_id="A2", name_en="Beta"),
+        StopRecord(stop_id="A3", name_en="Gamma"),
+    )
+    stops_b = (
+        StopRecord(stop_id="B1", name_en="Omega"),
+        StopRecord(stop_id="B2", name_en="Psi"),
+    )
+    view_a = RouteView(
+        selection=RouteSelection("101", "堅尼地城", "bus"),
+        stops=stops_a,
+        sequences=tuple(
+            SequenceRecord("101", "堅尼地城", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops_a, 1)
+        ),
+        section_boundaries=(
+            SectionBoundary(sect_id="S1", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="101"),
+            SectionBoundary(sect_id="S2", sequence=998, next_stop_seq=3, fare_amount="$6.0", route_id="101"),
+        ),
+    )
+    view_b = RouteView(
+        selection=RouteSelection("101", "觀塘裕民坊", "bus"),
+        stops=stops_b,
+        sequences=tuple(
+            SequenceRecord("101", "觀塘裕民坊", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops_b, 1)
+        ),
+        section_boundaries=(
+            SectionBoundary(sect_id="S3", sequence=998, next_stop_seq=2, fare_amount="$4.0", route_id="101"),
+        ),
+    )
+    termini = (
+        TerminusRecord(code="101-堅尼地城", route="101", destination="堅尼地城",
+                       welcome_display="Alpha Welcome", thank_you_display="Alpha Thanks"),
+        TerminusRecord(code="101-觀塘裕民坊", route="101", destination="觀塘裕民坊",
+                       welcome_display="Omega Welcome", thank_you_display="Omega Thanks"),
+    )
+    return view_a, view_b, termini
+
+
+def test_paired_chinese_bounds_each_list_owns_only_its_synthetic_entries():
+    view_a, view_b, termini = _chinese_bound_views()
+    result = build_hof_from_route(view_a, opposite_view=view_b, termini=termini)
+    info = result.hof.infosystem[0]
+    list1 = info.busstop_list1_class._busstops
+    list2 = info.busstop_list2_class._busstops
+    assert list1 == [
+        "~101_101-堅尼地城", "_Alpha", "Alpha", "_Beta", "Beta", "_Gamma", "Gamma", "#101_101-堅尼地城",
+    ]
+    assert list2 == [
+        "~101_101-觀塘裕民坊", "_Omega", "Omega", "_Psi", "Psi", "#101_101-觀塘裕民坊",
+    ]
+    ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
+    assert info.busstop_list1_class.bustops_withid == [ids_by_name[n] for n in list1]
+    assert info.busstop_list2_class.bustops_withid == [ids_by_name[n] for n in list2]
+
+
+def test_paired_chinese_bounds_section_counts_follow_own_direction():
+    view_a, view_b, termini = _chinese_bound_views()
+    ddu = build_hof_from_route(view_a, opposite_view=view_b, termini=termini).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("Gamma", "Psi")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (2, 1)
+
+
+def test_one_chinese_bound_view_owns_its_terminus_and_leaves_other_unresolved():
+    view_a, _, termini = _chinese_bound_views()
+    result = build_hof_from_route(view_a, termini=termini)
+    info = result.hof.infosystem[0]
+    assert info.busstop_list1_class._busstops[0] == "~101_101-堅尼地城"
+    assert info.busstop_list1_class._busstops[-1] == "#101_101-堅尼地城"
+    assert info.busstop_list2_class._busstops == []
+    ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
+    assert info.busstop_list1_class.bustops_withid == [
+        ids_by_name[n] for n in info.busstop_list1_class._busstops
+    ]
+    assert info.busstop_list2_class.bustops_withid == []
+    ddu = result.hof.ddu[0]
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Y, ddu.sectiontimes_Z) == ("(unresolved)", 2, -1)
+
+
+def test_terminal_label_falls_back_to_own_bound_terminus_only():
+    stops = (StopRecord(stop_id="A1", name_en="Alpha"), StopRecord(stop_id="A2", name_en=""))
+    view = RouteView(
+        selection=RouteSelection("101", "堅尼地城", "bus"),
+        stops=stops,
+        sequences=tuple(
+            SequenceRecord("101", "堅尼地城", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops, 1)
+        ),
+    )
+    termini = (
+        TerminusRecord(code="101-觀塘裕民坊", route="101", destination="Other End"),
+        TerminusRecord(code="101-堅尼地城", route="101", destination="Own End"),
+    )
+    assert build_hof_from_route(view, termini=termini).hof.ddu[0].Outbound_dir == "Own End"
+
+
+def _two_stop_view(bound, first, second, sections):
+    stops = (StopRecord(stop_id=f"{bound}1", name_en=first), StopRecord(stop_id=f"{bound}2", name_en=second))
+    return RouteView(
+        selection=RouteSelection("101", bound, "bus"),
+        stops=stops,
+        sequences=tuple(
+            SequenceRecord("101", bound, "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops, 1)
+        ),
+        section_boundaries=tuple(
+            SectionBoundary(sect_id=f"S{i}", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="101")
+            for i in range(sections)
+        ),
+    )
+
+
+def test_single_inbound_view_keeps_label_and_count_on_inbound_axis():
+    ddu = build_hof_from_route(_two_stop_view("Z", "Zed One", "Zed Two", 3)).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.sectiontimes_Y) == ("(unresolved)", -1)
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Z) == ("Zed Two", 3)
+
+
+def test_inbound_plus_unknown_bound_pair_keeps_labels_with_own_counts():
+    inbound = _two_stop_view("Z", "Zed One", "Zed Two", 3)
+    unknown = _two_stop_view("堅尼地城", "Kennedy One", "Kennedy Two", 1)
+    ddu = build_hof_from_route(inbound, opposite_view=unknown).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.sectiontimes_Y) == ("Zed Two", 3)
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Z) == ("Kennedy Two", 1)
+
+
+def test_terminus_with_hyphenated_bound_is_owned_by_its_view():
+    view = _two_stop_view("A-B", "One", "", 0)
+    termini = (TerminusRecord(code="101-A-B", route="101", destination="Hyphen End"),)
+    assert build_hof_from_route(view, termini=termini).hof.ddu[0].Outbound_dir == "Hyphen End"
+
+
 # Task 5: Section-fare semantics tests
 
 def test_exact_fare_distinct_outbound_inbound_at_interior_stops():
@@ -2164,8 +2300,8 @@ def test_exact_fare_distinct_outbound_inbound_at_interior_stops():
     assert stops_by_name["Third"].Outbound_sectionfare == "Third"
     
     # Inbound: first_seq (10) to on_seq
-    assert stops_by_name["_Second"].Inbound_sectionfare == 8.1
-    assert stops_by_name["Second"].Inbound_sectionfare == 8.1
+    assert stops_by_name["_Second"].Inbound_sectionfare == "_Second"
+    assert stops_by_name["Second"].Inbound_sectionfare == "Second"
     # First stop has no inbound fare (origin) - HOF.py returns stop name as fallback
     assert stops_by_name["_First"].Inbound_sectionfare == "_First"
     assert stops_by_name["First"].Inbound_sectionfare == "First"
@@ -2326,8 +2462,8 @@ def test_supplemental_preserves_exact_fare_on_non_owned_direction():
     assert stops_by_name["Alpha"].Outbound_sectionfare == 99.1
     assert stops_by_name["Beta"].Outbound_sectionfare == 88.2
     
-    # Inbound: exact FareDataset value preserved (not reset to HOF.py fallback)
-    assert stops_by_name["Beta"].Inbound_sectionfare == 7.3
+    # Single outbound view never fills the inbound slot
+    assert stops_by_name["Beta"].Inbound_sectionfare == "Beta"
     # First stop has no inbound fare - uses HOF.py fallback
     assert stops_by_name["Alpha"].Inbound_sectionfare == "Alpha"
 
@@ -2472,8 +2608,10 @@ def test_exact_fare_multiple_route_seq_records_distinct_by_bound():
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
     # Should use Z-bound record (route_seq=2) fares, not Y-bound (route_seq=1)
-    assert stops_by_name["Alpha"].Outbound_sectionfare == 99.9
-    assert stops_by_name["Beta"].Outbound_sectionfare == 88.8
+    assert stops_by_name["Alpha"].Inbound_sectionfare == 99.9
+    assert stops_by_name["Beta"].Inbound_sectionfare == 88.8
+    assert stops_by_name["Alpha"].Outbound_sectionfare == "Alpha"
+    assert stops_by_name["Beta"].Outbound_sectionfare == "Beta"
 
 
 def test_exact_fare_announcement_sequences_excluded_from_endpoints():
@@ -2486,11 +2624,11 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
         StopRecord(stop_id="S003G", name_en="Thank You", name_tc="謝謝"),
     )
     sequences = (
-        SequenceRecord("101", "Y", "bus", 0, "S001W", record_kind="stop"),  # Welcome announcement
+        SequenceRecord("101", "Y", "bus", 0, "S001W", record_kind="announcement"),  # Welcome announcement
         SequenceRecord("101", "Y", "bus", 10, "S001", record_kind="stop"),  # Regular first stop
         SequenceRecord("101", "Y", "bus", 20, "S002", record_kind="stop"),
         SequenceRecord("101", "Y", "bus", 30, "S003", record_kind="stop"),  # Regular last stop
-        SequenceRecord("101", "Y", "bus", 0, "S003G", record_kind="stop"),  # Thank you announcement
+        SequenceRecord("101", "Y", "bus", 0, "S003G", record_kind="announcement"),  # Thank you announcement
     )
     route_view = RouteView(
         selection=RouteSelection("101", "Y", "bus"),
@@ -2518,7 +2656,452 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
     # Regular stops should have correct fares based on seq 10-30 endpoints, not 0
     assert stops_by_name["Start"].Outbound_sectionfare == 9.5
     assert stops_by_name["Middle"].Outbound_sectionfare == 5.0
-    assert stops_by_name["Middle"].Inbound_sectionfare == 4.5
+    assert stops_by_name["Middle"].Inbound_sectionfare == "Middle"
     
     # Announcement stops should not affect fare lookups
     # They get synthetic records but no fare lookups attempted for them
+
+
+def test_blank_and_control_rows_stay_in_hof_stoprecords():
+    from app.kmb_hof.models import Dataset
+    from app.kmb_hof.route_data import RouteDataService
+
+    stops = (
+        StopRecord("S001", name_en="One", name_tc="一"),
+        StopRecord("BLANK00001"),
+        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意"),
+        StopRecord("S002", name_en="Two", name_tc="二"),
+    )
+    sequences = (
+        SequenceRecord("101", "Y", "bus", 1, "S001"),
+        SequenceRecord("101", "Y", "bus", 999, "BLANK00001"),
+        SequenceRecord("101", "Y", "bus", 999, "ATTEN10010"),
+        SequenceRecord("101", "Y", "bus", 2, "S002"),
+    )
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "Y", "bus")
+    )
+
+    result = build_hof_from_route(route_view=view)
+
+    names = {record.name for record in result.hof.stopreporter}
+    assert {"BLANK00001", "_BLANK00001", "Attention", "_Attention"} <= names
+    assert {"One", "_One", "Two", "_Two"} <= names
+
+
+def _directional_view(route, bound, stop_ids, route_type="bus", names=None):
+    names = names or {}
+    stops = tuple(StopRecord(sid, name_en=names.get(sid, sid)) for sid in dict.fromkeys(stop_ids))
+    sequences = tuple(
+        SequenceRecord(route, bound, route_type, n, sid, record_kind="stop")
+        for n, sid in enumerate(stop_ids, start=1)
+    )
+    termini = (TerminusRecord(code=f"{route}-{bound}", route=route, destination=bound,
+                              welcome_display=f"Welcome {bound}", thank_you_display=f"Thanks {bound}"),)
+    return RouteView(selection=RouteSelection(route, bound, route_type), stops=stops,
+                     sequences=sequences, termini=termini)
+
+
+def _assert_lists_resolve(hof, info):
+    records = {(r.name, r.busstopID) for r in hof.stopreporter}
+    assert len({r.busstopID for r in hof.stopreporter}) == len(hof.stopreporter)
+    for lst in (info.busstop_list1_class, info.busstop_list2_class):
+        assert len(lst._busstops) == len(lst.bustops_withid)
+        for name, stop_id in zip(lst._busstops, lst.bustops_withid):
+            assert (name, stop_id) in records, f"{name} {stop_id} does not resolve"
+
+
+def test_paired_views_sharing_stops_resolve_every_infosystem_id():
+    y = _directional_view("202", "Y", ["S1", "S2", "S3"])
+    z = _directional_view("202", "Z", ["S3", "S2", "S1"])
+    result = build_hof_from_route(y, opposite_view=z, termini=y.termini + z.termini)
+    info = result.hof.infosystem[0]
+    _assert_lists_resolve(result.hof, info)
+    assert info.busstop_list1_class._busstops[1:-1] == ["_S1", "S1", "_S2", "S2", "_S3", "S3"]
+    assert info.busstop_list2_class._busstops[1:-1] == ["_S3", "S3", "_S2", "S2", "_S1", "S1"]
+
+
+def test_paired_views_with_repeated_shared_stop_resolve_every_infosystem_id():
+    y = _directional_view("202", "Y", ["S1", "S2", "S1"])
+    z = _directional_view("202", "Z", ["S1", "S2"])
+    result = build_hof_from_route(y, opposite_view=z, termini=y.termini + z.termini)
+    _assert_lists_resolve(result.hof, result.hof.infosystem[0])
+
+
+def test_same_stop_on_different_routes_gets_distinct_ids_in_one_hof():
+    hof = None
+    for route in ("101", "102"):
+        view = _directional_view(route, "Y", ["S1", "S2"])
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_duplicate_stopreporter_id_is_rejected_with_name_and_id():
+    view = _directional_view("101", "Y", ["S1"])
+    hof = build_hof_from_route(view, termini=view.termini).hof
+    counts = (len(hof.termini), len(hof.stopreporter), len(hof.infosystem))
+    with pytest.raises(HOFBuilderError, match=r"Duplicate .*_S1"):
+        build_hof_from_route(view, termini=view.termini, hof=hof)
+    assert (len(hof.termini), len(hof.stopreporter), len(hof.infosystem)) == counts
+    other = _directional_view("102", "Y", ["S1"])
+    hof = build_hof_from_route(other, termini=other.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+@pytest.mark.parametrize(
+    "opposite",
+    [
+        _directional_view("303", "Z", ["S1"]),
+        _directional_view("202", "Z", ["S1"], route_type="night"),
+        _directional_view("202", "Y", ["S1"]),
+    ],
+)
+def test_opposite_view_must_match_route_type_and_differ_in_bound(opposite):
+    view = _directional_view("202", "Y", ["S1"])
+    with pytest.raises(HOFBuilderError, match="opposite"):
+        build_hof_from_route(view, opposite_view=opposite)
+
+
+def test_unpaired_opposite_bound_views_sharing_a_stop_build_into_one_hof():
+    hof = None
+    for bound in ("Y", "Z"):
+        view = _directional_view("202", bound, ["S1", "S2"])
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[0])
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_same_route_and_bound_under_two_route_types_build_into_one_hof():
+    hof = None
+    for route_type in ("bus", "night"):
+        view = _directional_view("202", "Y", ["S1"], route_type=route_type)
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    welcomes = [r for r in hof.stopreporter if r.name.startswith("~")]
+    assert len(welcomes) == 2
+    assert welcomes[0].busstopID != welcomes[1].busstopID
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def _fare_stops():
+    return (
+        StopRecord("S1", name_en="Start", name_tc="起"),
+        StopRecord("S2", name_en="Mid", name_tc="中"),
+        StopRecord("S3", name_en="End", name_tc="終"),
+    )
+
+
+def _fare_view(bound, stop_ids, route="101", seqs=None):
+    seqs = seqs or range(1, len(stop_ids) + 1)
+    return RouteView(
+        selection=RouteSelection(route, bound, "bus"),
+        stops=_fare_stops(),
+        sequences=tuple(
+            SequenceRecord(route, bound, "bus", seq, stop_id, record_kind="stop")
+            for seq, stop_id in zip(seqs, stop_ids)
+        ),
+    )
+
+
+def _directional_fare_dataset():
+    return FareDataset(routes=(
+        RouteFareRecord(
+            route_id="101", route_seq=1, full_fare="10.0",
+            section_fares=(FareRecord("101", 1, 1, 1, 3, "9.0"), FareRecord("101", 1, 1, 2, 3, "8.0")),
+        ),
+        RouteFareRecord(
+            route_id="101", route_seq=2, full_fare="12.0",
+            section_fares=(FareRecord("101", 2, 1, 1, 3, "11.0"), FareRecord("101", 2, 1, 2, 3, "4.0")),
+        ),
+    ))
+
+
+def _directional_feed():
+    return RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S3"), ("5.0", "")),
+        RouteFareListEntry("101", "I", "End", "Start", "kmb", ("S3", "S2", "S1"), ("6.0", "")),
+    ), "test")
+
+
+def test_paired_chinese_bounds_resolve_fares_through_stop_identity():
+    result = build_hof_from_route(
+        route_view=_fare_view("下", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=_directional_feed(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["Start"].Outbound_sectionfare == 5.0
+    assert by_name["Start"].Inbound_sectionfare == "Start"
+    assert by_name["Mid"].Outbound_sectionfare == 8.0
+    assert by_name["Mid"].Inbound_sectionfare == 4.0
+    assert by_name["End"].Outbound_sectionfare == "End"
+    assert by_name["End"].Inbound_sectionfare == 6.0
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, 12.0)
+
+
+def test_paired_unclassified_bounds_ddu_prices_follow_each_directions_own_record():
+    result = build_hof_from_route(
+        route_view=_fare_view("上", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("下", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=_directional_feed(),
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (12.0, 10.0)
+
+
+def test_single_chinese_bound_view_takes_direction_from_matched_feed_entry():
+    result = build_hof_from_route(
+        route_view=_fare_view("回", ("S3", "S2", "S1")),
+        route_fare_list=_directional_feed(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["End"].Inbound_sectionfare == 6.0
+    assert all(r.Outbound_sectionfare == r.name for r in result.hof.stopreporter)
+
+
+def test_unclassified_bounds_with_ambiguous_candidates_stay_unknown():
+    feed = RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S3"), ("5.0", "6.0")),
+        RouteFareListEntry("101", "I", "Start", "End", "kmb", ("S1", "S2", "S3"), ("7.0", "8.0")),
+    ), "test")
+
+    result = build_hof_from_route(
+        route_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=feed,
+    )
+
+    assert all(
+        r.Outbound_sectionfare == r.name and r.Inbound_sectionfare == r.name
+        for r in result.hof.stopreporter
+    )
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, -1.0)
+
+
+def test_repeated_stop_and_non_contiguous_sequences_map_fares_per_occurrence():
+    view = _fare_view("O", ("S1", "S2", "S1", "S3"), seqs=(10, 20, 30, 40))
+    feed = RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S1", "S3"), ("5.0", "bad", "7.0")),
+    ), "test")
+    dataset = FareDataset(routes=(RouteFareRecord(
+        route_id="101", route_seq=1, full_fare="10.0",
+        section_fares=(FareRecord("101", 1, 1, 20, 40, "8.0"),),
+    ),))
+
+    result = build_hof_from_route(route_view=view, fare_dataset=dataset, route_fare_list=feed)
+
+    records = result.hof.stopreporter
+    assert sorted(r.Outbound_sectionfare for r in records if r.name == "Start") == [5.0, 7.0]
+    assert [r.Outbound_sectionfare for r in records if r.name == "Mid"] == [8.0]
+    assert [r.Outbound_sectionfare for r in records if r.name == "End"] == ["End"]
+
+
+def test_ambiguous_government_direction_stays_unknown_without_clearing_other_direction():
+    dataset = FareDataset(routes=(
+        RouteFareRecord(route_id="101", route_seq=1, full_fare="10.0"),
+        RouteFareRecord(route_id="101", route_seq=2, full_fare="12.0"),
+        RouteFareRecord(route_id="101", route_seq=2, full_fare="13.0"),
+    ))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("O", ("S1", "S2", "S3")),
+        opposite_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=dataset,
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, -1.0)
+
+
+def test_single_inbound_view_fills_only_its_own_section_and_price_slots():
+    result = build_hof_from_route(
+        route_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=_directional_fare_dataset(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["Mid"].Inbound_sectionfare == 4.0
+    assert all(r.Outbound_sectionfare == r.name for r in result.hof.stopreporter)
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, 12.0)
+
+
+def test_paired_unclassified_bounds_with_single_government_record_stay_unknown():
+    dataset = FareDataset(routes=(RouteFareRecord(route_id="101", full_fare="10.0"),))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("下", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=dataset,
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, -1.0)
+
+
+def test_reviewed_full_fare_fills_only_unresolved_slot_and_keeps_resolved_direction():
+    dataset = FareDataset(routes=(RouteFareRecord(route_id="101", route_seq=1, full_fare="10.0"),))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("O", ("S1", "S2", "S3")),
+        opposite_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=dataset,
+        reviewed_hof_values={"full_fare": "9.5"},
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, 9.5)
+    assert not any(field.field_name == "full_fare" for field in result.unresolved)
+
+
+def _wav(path, ms=2000):
+    from pydub import AudioSegment
+
+    AudioSegment.silent(duration=ms).export(str(path), format="wav")
+
+
+def _audio_view(stops, control_stops=()):
+    sequences = tuple(
+        SequenceRecord("101", "Y", "bus", n, s.stop_id, record_kind="stop")
+        for n, s in enumerate(stops, start=1)
+    )
+    return RouteView(selection=RouteSelection("101", "Y", "bus"), stops=tuple(stops),
+                     sequences=sequences, control_stops=tuple(control_stops))
+
+
+def test_invalid_audio_degrades_only_its_field(tmp_path):
+    _wav(tmp_path / "en.wav")
+    _wav(tmp_path / "tc2.wav")
+    view = _audio_view((
+        StopRecord("S1", name_en="One", audio_tc="../escape.wav", audio_en="en.wav"),
+        StopRecord("S2", name_en="Two", audio_tc="tc2.wav", audio_en="en.wav"),
+    ))
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert (by_name["One"].ChiSeconds, by_name["One"].EngSeconds) == (0, 2)
+    assert (by_name["Two"].ChiSeconds, by_name["Two"].EngSeconds) == (2, 2)
+    audio_unresolved = [u for u in result.unresolved if u.field_name.endswith("Seconds")]
+    assert [(u.field_name, u.context) for u in audio_unresolved] == [("ChiSeconds", "stop S1 (One)")]
+    assert "../escape.wav" in audio_unresolved[0].reason
+    assert len(result.hof.infosystem) == 1
+
+
+def test_unexpected_audio_errors_are_not_swallowed(tmp_path, monkeypatch):
+    import app.kmb_hof.hof_builder as builder
+
+    def boom(filename, root):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(builder, "_resolve_audio_filename", boom)
+    view = _audio_view((StopRecord("S1", name_en="One", audio_tc="a.wav"),))
+
+    with pytest.raises(RuntimeError):
+        build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+
+def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
+    _wav(tmp_path / "ctl.wav")
+    view = _audio_view(
+        (StopRecord("S1", name_en="One"),),
+        control_stops=(
+            StopRecord("BLANK00001", audio_tc="ctl.wav"),
+            StopRecord("ATTEN10010", name_en="Attention", audio_tc="/abs/bad.wav", audio_en="ctl.wav"),
+        ),
+    )
+    view = RouteView(
+        selection=view.selection,
+        stops=view.stops,
+        sequences=view.sequences + (
+            SequenceRecord("101", "Y", "bus", 999, "BLANK00001", record_kind="annotation"),
+            SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
+        ),
+        control_stops=view.control_stops,
+    )
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["BLANK00001"].ChiSeconds == 2
+    assert by_name["_BLANK00001"].ChiSeconds == 2
+    assert (by_name["Attention"].ChiSeconds, by_name["Attention"].EngSeconds) == (0, 2)
+    assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
+
+
+def test_single_z_view_label_count_price_and_lists_share_the_inbound_slot():
+    view = _directional_view("101", "Z", ["S1", "S2"])
+    result = build_hof_from_route(view, termini=view.termini, fare_dataset=_directional_fare_dataset())
+    ddu, info = result.hof.ddu[0], result.hof.infosystem[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("(unresolved)", "S2")
+    assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
+    assert (info.direction1, info.direction2) == ("(unresolved)", "S2")
+    assert info.busstop_list1_class._busstops == []
+    assert info.busstop_list2_class._busstops == ["~101_101-Z", "_S1", "S1", "_S2", "S2", "#101_101-Z"]
+    _assert_lists_resolve(result.hof, info)
+
+
+def test_single_chinese_bound_view_with_inbound_feed_entry_uses_inbound_slot_everywhere():
+    view = _fare_view("回", ("S3", "S2", "S1"))
+    termini = (TerminusRecord(code="101-回", route="101", destination="回"),)
+    result = build_hof_from_route(
+        view, termini=termini, fare_dataset=_directional_fare_dataset(), route_fare_list=_directional_feed()
+    )
+    ddu, info = result.hof.ddu[0], result.hof.infosystem[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("(unresolved)", "Start")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (-1, 0)
+    assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
+    assert (info.direction1, info.direction2) == ("(unresolved)", "Start")
+    assert info.busstop_list1_class._busstops == []
+    assert info.busstop_list2_class._busstops[0] == "~101_101-回"
+    _assert_lists_resolve(result.hof, info)
+
+
+@pytest.mark.parametrize("failing", ["add_ddu", "add_infosystem"])
+def test_failure_after_marks_rolls_back_the_shared_hof_and_reraises(monkeypatch, failing):
+    first = _directional_view("101", "Y", ["S1", "S2"])
+    hof = build_hof_from_route(first, termini=first.termini).hof
+
+    def sizes():
+        return tuple(len(x) for x in (hof.termini, hof.stopreporter, hof.ddu, hof.infosystem))
+
+    before = sizes()
+    second = _directional_view("102", "Y", ["S3", "S4"])
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(hof), failing, boom)
+        with pytest.raises(RuntimeError, match="boom"):
+            build_hof_from_route(second, termini=second.termini, hof=hof)
+    assert sizes() == before
+
+    build_hof_from_route(second, termini=second.termini, hof=hof)
+    assert len(hof.ddu) == 2 and len(hof.infosystem) == 2
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path):
+    _wav(tmp_path / "ctl.wav")
+    view = _audio_view((StopRecord("S1", name_en="One"), StopRecord("S9")))
+    view = RouteView(
+        selection=view.selection,
+        stops=view.stops,
+        sequences=view.sequences + (
+            SequenceRecord("101", "Y", "bus", 999, "BLANK00001", record_kind="annotation"),
+            SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
+        ),
+        control_stops=(
+            StopRecord("BLANK00001", audio_tc="ctl.wav"),
+            StopRecord("ATTEN10010", audio_en="ctl.wav"),
+        ),
+    )
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    for name in ("BLANK00001", "_BLANK00001", "ATTEN10010", "_ATTEN10010"):
+        assert by_name[name].EngDisplay == ""
+    assert (by_name["BLANK00001"].ChiSeconds, by_name["ATTEN10010"].EngSeconds) == (2, 2)
+    assert by_name["S9"].EngDisplay == by_name["_S9"].EngDisplay == "S9"
+    _assert_lists_resolve(result.hof, result.hof.infosystem[0])

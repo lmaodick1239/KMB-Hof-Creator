@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.kmb_hof.export_plan import (
+    get_route_dpip_name,
     RuntimeAsset,
     RouteExportPlan,
     ProjectExportPlan,
@@ -104,14 +105,14 @@ def test_ordinary_workbook_names_preserved():
 
 
 def test_names_with_separators_are_normalized_for_runtime_assets(sample_route_view):
-    """Filesystem names normalize separators while display text stays verbatim."""
+    """Filesystem names keep legal @ markers while display text stays verbatim."""
     asset = build_project_export_plan(
         route_views=(sample_route_view,),
         families={"Sound"},
         project_root=Path("/project"),
     ).route_plans[0].assets[1]
 
-    assert asset.runtime_name == "Admiralty Station Line 2"
+    assert asset.runtime_name == "Admiralty Station@Line 2"
     assert "@" in asset.display_value
 
 
@@ -586,3 +587,18 @@ def test_synthetic_display_values_never_hardcoded():
     assert "Custom Thank You Message" in display_values
     assert "Welcome" not in display_values  # No hardcoded default
     assert "Thank you" not in display_values  # No hardcoded default
+
+
+def test_route_dpip_name_ignores_trailing_controls_after_terminal_announcement():
+    route_view = RouteView(
+        selection=RouteSelection("307P", "O", "bus"),
+        stops=(StopRecord("FU07T10000", "富蝶總站", "FU TIP B/T"),),
+        sequences=(
+            SequenceRecord("307P", "O", "bus", 1, "CA01T11501"),
+            SequenceRecord("307P", "O", "bus", 2, "FU07T10000307PG", start="CA01T11501"),
+            SequenceRecord("307P", "O", "bus", 998, "SECT100010", record_kind="section"),
+            SequenceRecord("307P", "O", "bus", 999, "BLANK00001G", record_kind="annotation"),
+        ),
+    )
+
+    assert get_route_dpip_name(route_view) == "~307P_FUT"

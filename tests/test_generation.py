@@ -342,6 +342,53 @@ def test_run_generation_dpip_8word_passes_stop_name(
     assert all(call["stop_name"] for call in calls)
 
 
+def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeypatch):
+    """Welcome and stop calls satisfy the real generator signature and pass English text."""
+    import inspect
+
+    from app.kmb_hof import generation
+    from app.kmb_hof.textures.dpip_basic import generate_dpip_8word_item
+
+    real_signature = inspect.signature(generate_dpip_8word_item)
+    calls = []
+
+    def spy(*args, **kwargs):
+        bound = real_signature.bind(*args, **kwargs)
+        calls.append(dict(bound.arguments))
+        return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+
+    stop = StopRecord(
+        stop_id="S001",
+        name_tc="中環~碼頭",
+        name_en="Central Ferry Pier",
+        name_pth="Zhonghuan Matou",
+        audio_tc="canton.mp3",
+        audio_en="english.mp3",
+        audio_pth="mandarin.mp3",
+    )
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=(stop,),
+        sequences=(
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=0,
+                           stop_id="S001101W", record_kind="stop"),
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=1,
+                           stop_id="S001", record_kind="stop"),
+        ),
+        termini=(),
+    )
+
+    results = generation._run_dpip_8word_family(route_view, object(), object(), tmp_path)
+
+    assert [r.warnings for r in results] == [()] * 3
+    assert [r.status for r in results] == ["complete"] * 3
+    assert [c["eng_text"] for c in calls] == ["Central Ferry Pier"] * 3
+    assert [c["chi_text"] for c in calls] == ["中環碼頭"] * 3
+    assert [c["output_stem"] for c in calls[1:]] == ["_Central Ferry Pier", "Central Ferry Pier"]
+
+
 def test_run_generation_disabled_family(
     temp_project_dir,
     temp_audio_dir,
@@ -1631,3 +1678,393 @@ def test_manifest_includes_explicit_fare_source(
     assert manifest_data["fare_source_sha256"] == "test_sha256_hash"
     assert "fare_cache_status" in manifest_data
     assert manifest_data["fare_cache_status"] == "fresh"
+
+
+def test_control_rows_reach_audio_family_but_not_display_families(tmp_path, monkeypatch):
+    from app.kmb_hof import generation
+    from app.kmb_hof.route_data import RouteDataService
+    from app.kmb_hof.models import Dataset
+
+    stops = (
+        StopRecord("S001", name_tc="一", name_en="One"),
+        StopRecord("BLANK00001"),
+    )
+    sequences = (
+        SequenceRecord("101", "O", "1", 1, "S001"),
+        SequenceRecord("101", "O", "1", 999, "BLANK00001"),
+    )
+    route_view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "O", "1")
+    )
+
+    audio_calls = []
+
+    def fake_assemble(**kwargs):
+        audio_calls.append(kwargs["target_path"].stem)
+        return SimpleNamespace(status="complete", output_path=kwargs["target_path"], warnings=())
+
+    display_calls = []
+
+    def spy(*args, **kwargs):
+        display_calls.append(kwargs["stop_name"])
+        return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+    monkeypatch.setattr(generation, "assemble_audio", fake_assemble)
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+
+    generation._run_audio_family(route_view, tmp_path, tmp_path)
+    generation._run_dpip_8word_family(route_view, object(), object(), tmp_path)
+
+    assert any("BLANK00001" in stem for stem in audio_calls)
+    assert all("BLANK00001" not in name for name in display_calls)
+    assert any("One" in name for name in display_calls)
+
+
+def _pair_view(route, bound, route_type, stop_id):
+    return RouteView(
+        selection=RouteSelection(route=route, bound=bound, route_type=route_type),
+        stops=(StopRecord(stop_id=stop_id, name_en=stop_id),),
+        sequences=(SequenceRecord(route, bound, route_type, 1, stop_id, record_kind="stop"),),
+    )
+
+
+@pytest.mark.parametrize(
+    "views,expected",
+    [
+        ((("101", "O", "1", "A"), ("101", "I", "1", "B")), [("O", "I")]),
+        ((("101", "O", "1", "A"),), [("O", None)]),
+        ((("101", "O", "1", "A"), ("101", "I", "2", "B")), [("O", None), ("I", None)]),
+        (
+            (("101", "O", "1", "A"), ("101", "I", "1", "B"), ("101", "Z", "1", "C")),
+            [("O", None), ("I", None), ("Z", None)],
+        ),
+        (
+            (("101", "O", "1", "A"), ("101", "O", "1", "B"), ("101", "I", "1", "C")),
+            [("O", None), ("O", None), ("I", None)],
+        ),
+    ],
+)
+def test_hof_pairs_only_unique_opposite_bound_views(
+    tmp_path, monkeypatch, workbook_metadata, views, expected
+):
+    from app.kmb_hof import generation
+
+    calls = []
+
+    class Hof:
+        def export_hof(self, path): Path(path).write_text("")
+        def export_hof_v2(self, path): Path(path).write_text("")
+        def save_to_db(self, path): Path(path).write_text("")
+
+    def fake_build(route_view, **kwargs):
+        opposite = kwargs.get("opposite_view")
+        calls.append((route_view.selection.bound, opposite.selection.bound if opposite else None))
+        return SimpleNamespace(hof=Hof(), unresolved=(), warnings=())
+
+    monkeypatch.setattr(generation, "build_hof_from_route", fake_build)
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=tmp_path / "audio",
+        asset_root=tmp_path / "assets",
+        project_root=tmp_path / "project",
+    )
+    fare_dataset = FareDataset(routes=(), source_url="u", source_sha256="s", cache_status="fresh")
+
+    run_generation_multi(
+        route_views=tuple(_pair_view(*spec) for spec in views),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+
+    assert calls == expected
+
+
+def test_ambiguous_views_sharing_a_stop_do_not_fail_real_hof_build(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata
+):
+    views = tuple(_pair_view("101", bound, "1", "S001") for bound in ("O", "I", "Z"))
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+    )
+    fare_dataset = FareDataset(routes=(), source_url="u", source_sha256="s", cache_status="fresh")
+
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert [item.status for item in hof_items] == ["partial"]
+    assert not any("Duplicate" in warning for warning in hof_items[0].warnings)
+
+
+def _two_route_views(sample_stops):
+    return tuple(
+        RouteView(
+            selection=RouteSelection(route=route, bound="O", route_type="1"),
+            stops=sample_stops[:1],
+            sequences=(
+                SequenceRecord(route=route, bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),
+            ),
+            termini=(),
+        )
+        for route in ("101", "102")
+    )
+
+
+def _multi_hof_warnings(views, reviewed, dirs):
+    temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata = dirs
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=FareDataset(routes=()),
+        options=GenerationOptions(
+            display_system="Hanover",
+            families=frozenset({"hof"}),
+            audio_root=temp_audio_dir,
+            asset_root=temp_asset_dir,
+            project_root=temp_project_dir,
+            reviewed_hof_values=reviewed,
+        ),
+        workbook_metadata=workbook_metadata,
+    )
+    return [w for item in report.items if item.family == "hof" for w in item.warnings if "full_fare" in w]
+
+
+def test_multi_route_reviewed_full_fare_applies_only_to_its_route_selection(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, workbook_metadata,
+):
+    dirs = (temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata)
+    views = _two_route_views(sample_stops)
+
+    unreviewed = _multi_hof_warnings(views, {}, dirs)
+    assert len(unreviewed) == 2
+    assert any("full_fare@101_1_O" in w and "route 101" in w for w in unreviewed)
+    assert any("full_fare@102_1_O" in w and "route 102" in w for w in unreviewed)
+
+    scoped = _multi_hof_warnings(views, {"full_fare@101_1_O": "9.5"}, dirs)
+    assert len(scoped) == 1
+    assert "route 102" in scoped[0]
+
+    assert len(_multi_hof_warnings(views, {"full_fare": "9.5"}, dirs)) == 2
+
+
+def test_single_and_multi_manifests_share_fare_summary(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata,
+):
+    def options(root):
+        return GenerationOptions(
+            display_system="Hanover",
+            families=frozenset({"audio"}),
+            audio_root=temp_audio_dir,
+            asset_root=temp_asset_dir,
+            project_root=root,
+            reviewed_hof_values={},
+        )
+
+    single_root = temp_project_dir / "single"
+    multi_root = temp_project_dir / "multi"
+    single_root.mkdir()
+    multi_root.mkdir()
+    single = run_generation(sample_route_view, sample_fare_dataset, options(single_root), workbook_metadata)
+    multi = run_generation_multi((sample_route_view,), sample_fare_dataset, options(multi_root), workbook_metadata)
+
+    single_manifest = json.loads(single.manifest_path.read_text(encoding="utf-8"))
+    route_info = json.loads(multi.manifest_path.read_text(encoding="utf-8"))["routes"][0]
+    for key in ("full_fare", "resolved_section_fares", "unresolved_section_fares"):
+        assert route_info[key] == single_manifest[key]
+
+
+def _audio_options(project, audio, assets):
+    return GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=audio,
+        asset_root=assets,
+        project_root=project,
+        reviewed_hof_values={},
+    )
+
+
+def test_multi_route_report_identifies_each_route_outcome(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    from dataclasses import replace
+
+    from app.kmb_hof import generation
+
+    real_audio = generation._run_audio_family
+
+    def audio_fails_on_102(route_view, *args, **kw):
+        results = real_audio(route_view, *args, **kw)
+        if route_view.selection.route != "102":
+            return results
+        return [replace(r, status="failed", output_paths=(), warnings=("route 102 audio failed",)) for r in results]
+
+    monkeypatch.setattr(generation, "_run_audio_family", audio_fails_on_102)
+
+    def view(route):
+        return RouteView(
+            selection=RouteSelection(route=route, bound="O", route_type="1"),
+            stops=sample_stops[:1],
+            sequences=(SequenceRecord(route=route, bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),),
+        )
+
+    views = (view("101"), view("102"))
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+
+    assert report.selections == (views[0].selection, views[1].selection)
+    assert {item.selection for item in report.items} == {views[0].selection, views[1].selection}
+    failed = [i for i in report.items if i.status == "failed"]
+    assert failed and all(i.selection == views[1].selection for i in failed)
+    assert all(i.selection == views[0].selection for i in report.items if i.status != "failed")
+    with pytest.raises(ValueError):
+        report.selection
+
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    rows = manifest["output_items"]
+    assert {r["route"] for r in rows if r["status"] == "failed"} == {"102"}
+    assert {r["route"] for r in rows if r["status"] != "failed"} == {"101"}
+    assert all((r["bound"], r["route_type"]) == ("O", "1") for r in rows)
+
+
+def test_single_route_report_keeps_selection(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata
+):
+    report = run_generation_multi(
+        route_views=(sample_route_view,),
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+    assert report.selection == sample_route_view.selection
+
+
+def test_failed_publication_is_not_reported_as_current_output(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    options = _audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir)
+    kwargs = dict(route_view=sample_route_view, fare_dataset=sample_fare_dataset, options=options, workbook_metadata=workbook_metadata)
+    run_generation(**kwargs)
+    previous = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "Central Ferry Pier.wav"
+    assert previous.exists()
+    previous_bytes = previous.read_bytes()
+
+    real_copy = shutil.copy2
+
+    def failing_copy(src, dst, *args, **kw):
+        if "Central Ferry Pier" in str(dst):
+            raise OSError("disk full")
+        return real_copy(src, dst, *args, **kw)
+
+    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    report = run_generation(**kwargs)
+
+    failed = [i for i in report.items if i.item_key.startswith("S001:")]
+    assert failed and all(i.status == "failed" and i.output_paths == () for i in failed)
+    assert any("disk full" in w for i in failed for w in i.warnings)
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    claimed = [p for i in manifest["output_items"] for p in i["output_paths"] + list(i["output_hashes"])]
+    assert not any("Central Ferry Pier" in p for p in claimed)
+    assert any("Admiralty Station" in p for p in claimed)
+    assert previous.read_bytes() == previous_bytes
+    assert list(previous.parent.glob("*.tmp")) == []
+
+
+def test_missing_staged_output_is_not_reported_as_published(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    from app.kmb_hof import generation
+
+    real_audio = generation._run_audio_family
+
+    def audio_then_lose_staged(*args, **kw):
+        results = real_audio(*args, **kw)
+        for item in results:
+            if item.item_key.startswith("S001:"):
+                for p in item.output_paths:
+                    p.unlink()
+        return results
+
+    monkeypatch.setattr(generation, "_run_audio_family", audio_then_lose_staged)
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+
+    lost = [i for i in report.items if i.item_key.startswith("S001:")]
+    assert lost and all(i.status == "failed" and i.output_paths == () for i in lost)
+    for item in report.items:
+        for p in item.output_paths:
+            assert p.exists() and ".staging_" not in str(p)
+
+
+def test_single_route_manifest_items_have_no_route_keys(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata
+):
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+    rows = json.loads(report.manifest_path.read_text(encoding="utf-8"))["output_items"]
+    assert rows and all(set(r) == {"family", "item_key", "status", "output_paths", "output_hashes", "warnings"} for r in rows)
+
+
+def test_partial_copy_failure_downgrades_item_and_flags_inconsistent_set(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    from app.kmb_hof import generation
+    from app.kmb_hof.models import GenerationItemResult
+
+    def fake_hof(route_view, fare_dataset, options, staging_dir, route_fare_list=None):
+        out = staging_dir / "hof"
+        out.mkdir(parents=True)
+        paths = tuple(out / n for n in ("r_v1.hof", "r_v2.hof", "r.db"))
+        for p in paths:
+            p.write_bytes(b"x")
+        return [GenerationItemResult("hof", "101", "complete", paths, ())]
+
+    real_copy = shutil.copy2
+
+    def failing_copy(src, dst, *args, **kw):
+        if ".db." in Path(dst).name:
+            raise OSError("db locked")
+        return real_copy(src, dst, *args, **kw)
+
+    monkeypatch.setattr(generation, "_run_hof_family", fake_hof)
+    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    report = run_generation(
+        route_view=sample_route_view, fare_dataset=sample_fare_dataset, options=options, workbook_metadata=workbook_metadata
+    )
+
+    (item,) = report.items
+    assert item.status == "partial"
+    assert [p.name for p in item.output_paths] == ["r_v1.hof", "r_v2.hof"]
+    assert any("db locked" in w for w in item.warnings)
+    assert any("inconsistent" in w for w in item.warnings)
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    assert [i["status"] for i in manifest["output_items"]] == ["partial"]
