@@ -1,0 +1,10 @@
+[2026-10-29 20:12:00] Loading .gitignorefolder/NF/hof/project_hof_v1.hof
+[2026-10-29 20:12:00] Line 50: Inbound_price failed to read from '$-1.0', using fallback 0.0.
+[2026-10-29 20:12:00] Line 51: Outbound_price failed to read from '$-1.0', using fallback 0.0.
+[2026-10-29 20:12:00] Duplicate busstop IDs found, removing duplicates...
+[2026-10-29 20:12:00] Loaded from .gitignorefolder/NF/hof/project_hof_v1.hof: 2 termini, 131 stopreporter entries, 1 DDU entries, 2 infosystem entries.
+[2026-10-29 20:12:09] Loading .gitignorefolder/NF/hof/project_hof_v1.hof
+[2026-10-29 20:12:09] Line 50: Inbound_price failed to read from '$-1.0', using fallback 0.0.
+[2026-10-29 20:12:09] Line 51: Outbound_price failed to read from '$-1.0', using fallback 0.0.
+[2026-10-29 20:12:09] Duplicate busstop IDs found, removing duplicates...
+[2026-10-29 20:12:09] Loaded from .gitignorefolder/NF/hof/project_hof_v1.hof: 2 termini, 131 stopreporter entries, 1 DDU entries, 2 infosystem entries.

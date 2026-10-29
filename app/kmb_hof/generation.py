@@ -201,7 +201,8 @@ def _run_led8_family(
             
             led_results = generate_led8_item(
                 stop_name=stop.name_tc,
-                chi_text=stop.name_tc,
+                # eng_text=stop.name_en,
+                chi_text=stop.name_tc.replace("~",""),
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -263,7 +264,7 @@ def _run_led6_family(
             
             led_results = generate_led6_item(
                 stop_name=stop.name_tc,
-                chi_text=stop.name_tc,
+                chi_text=stop.name_tc.replace("~","@"),
                 output_stem=output_stem,
                 target_path=target_path,
                 fonts=fonts,
@@ -322,7 +323,8 @@ def _run_dpip_8word_family(
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
-                chi_text=welcome_tc,
+                # eng_text=welcome_en,
+                chi_text=welcome_tc.replace("~",""),
                 output_stem=welcome_stem,
                 target_path=runtime_asset_path("8_words_chi", welcome_stem, staging_dir),
                 fonts=fonts,
@@ -457,7 +459,7 @@ def _run_dpip_3stop_family(
         
         try:
             dpip_result = generate_dpip_3stop_item(
-                chi_text=stop.name_tc,
+                chi_text=stop.name_tc.replace("~",""),
                 eng_text=stop.name_en,
                 output_stem="",  # Not used in target_dir mode
                 target_dir=target_dir,
@@ -564,7 +566,7 @@ def _run_dpip_5stop_family(
             )
             
             dpip_result = generate_dpip_5stop_item(
-                chi_text=stop.name_tc,
+                chi_text=stop.name_tc.replace("~",""),
                 eng_text=stop.name_en,
                 output_stem="",  # Not used in target_path mode
                 target_path=target_path,

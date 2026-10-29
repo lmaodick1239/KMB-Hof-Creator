@@ -90,6 +90,7 @@ def _process_5stop_english(
 
 def generate_dpip_8word_item(
     stop_name: str,
+    eng_text: str,
     chi_text: str,
     output_stem: str,
     output_dir: Path | None = None,

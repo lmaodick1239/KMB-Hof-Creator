@@ -509,3 +509,33 @@ def test_route_dpip_name_uses_three_word_initials():
         sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G"),),
     )
     assert get_route_dpip_name(route_view) == "~X1_CFP"
+
+
+@pytest.mark.parametrize(
+    ("name_en", "expected"),
+    [
+        ("KWUN TONG|YUE MAN SQ. B/T", "KTYMS"),
+        ("KENNEDY TOWN|BUS TERMINUS", "KET"),
+        ("FUNG SHING ST.|BUS TERMINUS", "FSS"),
+        ("ISLAND RESORT|BUS TERMINUS", "ISR"),
+        ("FU TIP B/T", "FUT"),
+        ("Central Ferry Pier", "CFP"),
+    ],
+)
+def test_route_code_ignores_terminus_wording(name_en, expected):
+    """Terminus wording never contributes letters to the route code."""
+    route_view = RouteView(
+        selection=RouteSelection("X1", "A", "normal"),
+        stops=(StopRecord("S123456789", name_en=name_en),),
+        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G", start="S123456789"),),
+    )
+    assert get_route_dpip_name(route_view) == f"~X1_{expected}"
+
+
+def test_route_code_falls_back_when_name_is_only_terminus_wording():
+    route_view = RouteView(
+        selection=RouteSelection("X1", "A", "normal"),
+        stops=(StopRecord("S123456789", name_en="BUS TERMINUS"),),
+        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G", start="S123456789"),),
+    )
+    assert get_route_dpip_name(route_view) == "~X1_STOP"

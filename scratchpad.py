@@ -77,7 +77,7 @@ def process_stop_sequence(seq_row, route, bound, r_type):
                 MP3(audios[2]).info.length,
                 audios[0], audios[1], audios[2], -1, -1
             )
-            return [f"~{route}_{terminus_code}"]
+            return [f"~{route}_{terminus_code}"] #DPIP uses this station code like this stop name must be in first too!
         return []
 
     elif stop_id.endswith("G"):
@@ -242,6 +242,10 @@ for route in routes:
 for route_type, (ls1, ls2) in rt_stopls_dict.items():
     hof.add_infosystem(False,True if len(ls2)>0 else False, route_type, ls1[-2] if len(ls1)>1 else None, ls2[-2] if len(ls2)>1 else None, ls1, ls2)
 
+
+'''
+
+'''
 
 
 

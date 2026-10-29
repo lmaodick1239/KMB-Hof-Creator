@@ -274,11 +274,33 @@ def get_welcome_stop(route_view: RouteView) -> tuple[str, str] | None:
     return stop.name_tc, stop.name_en
 
 
+_TERMINUS_SUFFIXES = (
+    "BUS TERMINUS",
+    "BUS TERM",
+    "BUS",
+    "B T",
+    "B/T",
+    "BT",
+    "TERMINUS",
+)
+
+
+def _strip_terminus_suffix(name_en: str) -> str:
+    """Drop trailing terminus wording so it never contributes to the code."""
+    text = normalize_output_name(name_en)
+    for _ in range(len(_TERMINUS_SUFFIXES)):
+        upper = text.upper()
+        for suffix in _TERMINUS_SUFFIXES:
+            if upper.endswith(suffix):
+                text = text[: len(text) - len(suffix)].strip()
+                break
+        else:
+            break
+    return text
+
+
 def _route_code_from_name(name_en: str) -> str:
-    raw_words = name_en.split()
-    if any("/" in word for word in raw_words) and len(raw_words) >= 2:
-        return f"{raw_words[0][:2]}{raw_words[1][0]}".upper()
-    words = [word for word in normalize_output_name(name_en).split() if word]
+    words = [word for word in _strip_terminus_suffix(name_en).split() if word]
     if len(words) >= 3:
         return "".join(word[0] for word in words).upper()
     if len(words) == 2:

@@ -466,7 +466,7 @@ def generate_dpip_long_stop_list(
                 y_pos = height_list[idx]
                 
                 # Normalize stop names
-                chi_name = normalize_dpip_chinese(stop.name_tc)
+                chi_name = normalize_dpip_chinese(stop.name_tc).replace("~", "")
                 eng_name = normalize_dpip_english(stop.name_en)
                 
                 # Handle missing stop data

@@ -56,3 +56,19 @@
 [2026-10-28 21:40:46] Loaded from /tmp/tmp15dfkvew/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
 [2026-10-28 21:42:55] Loading /tmp/tmphfwbxefe/ddu_price_test.hof
 [2026-10-28 21:42:55] Loaded from /tmp/tmphfwbxefe/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 03:06:59] Loading /tmp/tmp9he4l8cq/ddu_price_test.hof
+[2026-10-29 03:06:59] Loaded from /tmp/tmp9he4l8cq/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 03:25:50] Loading /tmp/tmpaak0oo0p/ddu_price_test.hof
+[2026-10-29 03:25:50] Loaded from /tmp/tmpaak0oo0p/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 20:49:25] Loading /tmp/tmpq028od1y/ddu_price_test.hof
+[2026-10-29 20:49:25] Loaded from /tmp/tmpq028od1y/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 21:56:57] Loading /tmp/tmp6uuvci8b/ddu_price_test.hof
+[2026-10-29 21:56:57] Loaded from /tmp/tmp6uuvci8b/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 22:24:22] Loading /tmp/tmpiqdk4dmd/ddu_price_test.hof
+[2026-10-29 22:24:22] Loaded from /tmp/tmpiqdk4dmd/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 22:50:27] Loading /tmp/tmpd9l164i5/ddu_price_test.hof
+[2026-10-29 22:50:27] Loaded from /tmp/tmpd9l164i5/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 23:37:31] Loading /tmp/tmp_drjukqd/ddu_price_test.hof
+[2026-10-29 23:37:31] Loaded from /tmp/tmp_drjukqd/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.
+[2026-10-29 23:57:04] Loading /tmp/tmp6wn4kamm/ddu_price_test.hof
+[2026-10-29 23:57:04] Loaded from /tmp/tmp6wn4kamm/ddu_price_test.hof: 0 termini, 0 stopreporter entries, 1 DDU entries, 0 infosystem entries.

@@ -60,3 +60,19 @@
 [2026-10-28 21:40:46] Loaded from /tmp/tmpxau4ckn5/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
 [2026-10-28 21:42:55] Loading /tmp/tmp_ngear4h/fare_test.hof
 [2026-10-28 21:42:55] Loaded from /tmp/tmp_ngear4h/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 03:06:59] Loading /tmp/tmpvxqmk26g/fare_test.hof
+[2026-10-29 03:06:59] Loaded from /tmp/tmpvxqmk26g/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 03:25:50] Loading /tmp/tmp4yhvqkgl/fare_test.hof
+[2026-10-29 03:25:50] Loaded from /tmp/tmp4yhvqkgl/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 20:49:25] Loading /tmp/tmpcuw5bot2/fare_test.hof
+[2026-10-29 20:49:25] Loaded from /tmp/tmpcuw5bot2/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 21:56:57] Loading /tmp/tmptq4b_659/fare_test.hof
+[2026-10-29 21:56:57] Loaded from /tmp/tmptq4b_659/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 22:24:22] Loading /tmp/tmp9d0z61af/fare_test.hof
+[2026-10-29 22:24:22] Loaded from /tmp/tmp9d0z61af/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 22:50:27] Loading /tmp/tmpdpyith6j/fare_test.hof
+[2026-10-29 22:50:27] Loaded from /tmp/tmpdpyith6j/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 23:37:31] Loading /tmp/tmpi67i2ktd/fare_test.hof
+[2026-10-29 23:37:31] Loaded from /tmp/tmpi67i2ktd/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
+[2026-10-29 23:57:04] Loading /tmp/tmpv7m3r8ow/fare_test.hof
+[2026-10-29 23:57:04] Loaded from /tmp/tmpv7m3r8ow/fare_test.hof: 0 termini, 2 stopreporter entries, 0 DDU entries, 0 infosystem entries.
