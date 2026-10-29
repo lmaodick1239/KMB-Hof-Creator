@@ -342,6 +342,52 @@ def test_run_generation_dpip_8word_passes_stop_name(
     assert all(call["stop_name"] for call in calls)
 
 
+def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeypatch):
+    """Welcome and stop calls satisfy the real generator signature and pass English text."""
+    import inspect
+
+    from app.kmb_hof import generation
+    from app.kmb_hof.textures.dpip_basic import generate_dpip_8word_item
+
+    real_signature = inspect.signature(generate_dpip_8word_item)
+    calls = []
+
+    def spy(*args, **kwargs):
+        bound = real_signature.bind(*args, **kwargs)
+        calls.append(dict(bound.arguments))
+        return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+
+    stop = StopRecord(
+        stop_id="S001",
+        name_tc="中環~碼頭",
+        name_en="Central Ferry Pier",
+        name_pth="Zhonghuan Matou",
+        audio_tc="canton.mp3",
+        audio_en="english.mp3",
+        audio_pth="mandarin.mp3",
+    )
+    route_view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=(stop,),
+        sequences=(
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=0,
+                           stop_id="S001101W", record_kind="stop"),
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=1,
+                           stop_id="S001", record_kind="stop"),
+        ),
+        termini=(),
+    )
+
+    results = generation._run_dpip_8word_family(route_view, object(), object(), tmp_path)
+
+    assert [r.warnings for r in results] == [()] * 2
+    assert [r.status for r in results] == ["complete", "complete"]
+    assert [c["eng_text"] for c in calls] == ["Central Ferry Pier"] * 2
+    assert [c["chi_text"] for c in calls] == ["中環碼頭"] * 2
+
+
 def test_run_generation_disabled_family(
     temp_project_dir,
     temp_audio_dir,

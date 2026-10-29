@@ -323,7 +323,7 @@ def _run_dpip_8word_family(
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
-                # eng_text=welcome_en,
+                eng_text=welcome_en,
                 chi_text=welcome_tc.replace("~",""),
                 output_stem=welcome_stem,
                 target_path=runtime_asset_path("8_words_chi", welcome_stem, staging_dir),
@@ -345,7 +345,8 @@ def _run_dpip_8word_family(
         try:
             dpip_result = generate_dpip_8word_item(
                 stop_name=stop.name_en or stop.stop_id,
-                chi_text=stop.name_tc,
+                eng_text=stop.name_en,
+                chi_text=stop.name_tc.replace("~",""),
                 output_stem=output_stem,
                 target_path=runtime_asset_path(
                     "8_words_chi", output_stem, staging_dir
