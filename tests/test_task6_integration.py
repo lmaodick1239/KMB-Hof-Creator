@@ -828,7 +828,8 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     """Locks in already-correct behavior from Tasks 1-8 across one paired run.
 
     Covers HOF reload from DB/v1/v2, ID resolution, directional fares with the
-    -1.0 sentinel, and manifest freshness/route attribution across two runs.
+    -1.0 sentinel, Sound asset stems resolving to HOF records, and manifest
+    hashes/route attribution/freshness across two runs.
     """
     import hashlib
     import json
@@ -839,7 +840,7 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     view_o, view_i, fares = _paired_fare_scenario("8.2")
     options = GenerationOptions(
         display_system="Hanover",
-        families=frozenset({"hof"}),
+        families=frozenset({"hof", "audio"}),
         audio_root=temp_audio_dir,
         asset_root=temp_asset_dir,
         project_root=temp_project_dir,
@@ -858,11 +859,23 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     # Serialization/reload: DB, v1 and v2 all load with the same records.
     db = HOF_Hanover()
     db.load_from_db(str(hof_dir / "project_hof.db"))
+    # Stop names are 5+ characters on purpose: the v1 loader (HOF.py:1304) drops
+    # records with short names and non-numeric time tokens, which is out of scope here.
     for suffix in ("v1", "v2"):
         reloaded = HOF_Hanover()
         reloaded.load_from_hof(str(hof_dir / f"project_hof_{suffix}.hof"))
         assert {s.name for s in reloaded.stopreporter} == {s.name for s in db.stopreporter}
         assert [d.RTNO for d in reloaded.ddu] == ["101"]
+        # The DB keeps only the display string for unknown fares, so the exact
+        # (outbound, inbound) values, including the -1.0 sentinel, are checked on the text formats.
+        raw = {s.name: (s._raw_Outbound_sectionfare, s._raw_Inbound_sectionfare) for s in reloaded.stopreporter}
+        assert raw["Alpha"] == raw["_Alpha"] == (8.2, -1.0), suffix
+        assert raw["Bravo"] == raw["_Bravo"] == (5.4, -1.0), suffix
+        assert raw["Gamma"] == (-1.0, -1.0), suffix
+        for name in ("Delta", "_Delta", "Epsilon", "_Epsilon"):
+            assert raw[name] == (-1.0, -1.0), (suffix, name)
+        # DDU price loaders clamp -1.0 to 0.0 (fallback 0.0), so only the known price is compared here.
+        assert reloaded.ddu[0].Outbound_price == 12.0, suffix
 
     # IDs: unique, parallel to names, and resolvable per direction.
     ids = [s.busstopID for s in db.stopreporter]
@@ -892,23 +905,38 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     assert hof_item.status == "partial"
     assert any("full_fare" in w for w in hof_item.warnings)
 
-    # Manifest: rows match published bytes and are attributed to the project run.
+    # Assets: every generated Sound stem is a HOF record name.
+    sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    stems = {p.stem for p in sound.iterdir()}
+    assert stems == {f"{p}{n}" for p in ("", "_") for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
+    assert stems <= set(stops)
+
+    # Manifest: hashes match published bytes; asset rows carry their view's route/bound/type.
     manifest_path = temp_project_dir / "manifest.json"
 
+    def rows():
+        return json.loads(manifest_path.read_text(encoding="utf-8"))["output_items"]
+
     def hashes():
-        rows = json.loads(manifest_path.read_text(encoding="utf-8"))["output_items"]
-        return {rel: h for row in rows for rel, h in row["output_hashes"].items()}
+        return {rel: h for row in rows() for rel, h in row["output_hashes"].items()}
 
     first = hashes()
-    assert set(first) == {f"hof/project_hof{s}" for s in ("_v1.hof", "_v2.hof", ".db")}
+    sound_rel = {f"GX7767Electronics/GX7767_GPSHoilun/Sound/{p.name}" for p in sound.iterdir()}
+    assert set(first) == sound_rel | {f"hof/project_hof{s}" for s in ("_v1.hof", "_v2.hof", ".db")}
     for rel, digest in first.items():
         assert hashlib.sha256((temp_project_dir / rel).read_bytes()).hexdigest() == digest
+    audio_rows = [r for r in rows() if r["family"] == "audio"]
+    assert {(r["item_key"].split(":")[1].lstrip("_"), r["bound"]) for r in audio_rows} == (
+        {(n, "O") for n in ("Alpha", "Bravo", "Gamma")} | {(n, "I") for n in ("Delta", "Epsilon")}
+    )
+    assert {(r["route"], r["route_type"]) for r in audio_rows} == {("101", "1")}
 
     # Re-run with a changed fare: published files and manifest hashes both refresh.
     _, _, changed = _paired_fare_scenario("9.9")
     run((view_o, view_i), changed)
     second = hashes()
-    assert second["hof/project_hof.db"] != first["hof/project_hof.db"]
+    for suffix in ("_v1.hof", "_v2.hof", ".db"):
+        assert second[f"hof/project_hof{suffix}"] != first[f"hof/project_hof{suffix}"], suffix
     for rel, digest in second.items():
         assert hashlib.sha256((temp_project_dir / rel).read_bytes()).hexdigest() == digest
     fresh = HOF_Hanover()
