@@ -1677,3 +1677,43 @@ def test_manifest_includes_explicit_fare_source(
     assert manifest_data["fare_source_sha256"] == "test_sha256_hash"
     assert "fare_cache_status" in manifest_data
     assert manifest_data["fare_cache_status"] == "fresh"
+
+
+def test_control_rows_reach_audio_family_but_not_display_families(tmp_path, monkeypatch):
+    from app.kmb_hof import generation
+    from app.kmb_hof.route_data import RouteDataService
+    from app.kmb_hof.models import Dataset
+
+    stops = (
+        StopRecord("S001", name_tc="一", name_en="One"),
+        StopRecord("BLANK00001"),
+    )
+    sequences = (
+        SequenceRecord("101", "O", "1", 1, "S001"),
+        SequenceRecord("101", "O", "1", 999, "BLANK00001"),
+    )
+    route_view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "O", "1")
+    )
+
+    audio_calls = []
+
+    def fake_assemble(**kwargs):
+        audio_calls.append(kwargs["target_path"].stem)
+        return SimpleNamespace(status="complete", output_path=kwargs["target_path"], warnings=())
+
+    display_calls = []
+
+    def spy(*args, **kwargs):
+        display_calls.append(kwargs["stop_name"])
+        return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+    monkeypatch.setattr(generation, "assemble_audio", fake_assemble)
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+
+    generation._run_audio_family(route_view, tmp_path, tmp_path)
+    generation._run_dpip_8word_family(route_view, object(), object(), tmp_path)
+
+    assert any("BLANK00001" in stem for stem in audio_calls)
+    assert all("BLANK00001" not in name for name in display_calls)
+    assert any("One" in name for name in display_calls)

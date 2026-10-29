@@ -578,10 +578,10 @@ def test_terminal_announcement_stops_are_not_duplicated_with_synthetic_records()
         selection=RouteSelection("101", "Terminal", "正常"),
         stops=stops,
         sequences=(
-            SequenceRecord("101", "Terminal", "正常", 0, "ORIGIN101W", start="ORIGIN"),
+            SequenceRecord("101", "Terminal", "正常", 0, "ORIGIN101W", start="ORIGIN", record_kind="announcement"),
             SequenceRecord("101", "Terminal", "正常", 1, "ORIGIN"),
             SequenceRecord("101", "Terminal", "正常", 2, "TERMINAL"),
-            SequenceRecord("101", "Terminal", "正常", 3, "TERMINAL101G", start="TERMINAL"),
+            SequenceRecord("101", "Terminal", "正常", 3, "TERMINAL101G", start="TERMINAL", record_kind="announcement"),
         ),
         termini=(TerminusRecord(
             code="101-Terminal",
@@ -2486,11 +2486,11 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
         StopRecord(stop_id="S003G", name_en="Thank You", name_tc="謝謝"),
     )
     sequences = (
-        SequenceRecord("101", "Y", "bus", 0, "S001W", record_kind="stop"),  # Welcome announcement
+        SequenceRecord("101", "Y", "bus", 0, "S001W", record_kind="announcement"),  # Welcome announcement
         SequenceRecord("101", "Y", "bus", 10, "S001", record_kind="stop"),  # Regular first stop
         SequenceRecord("101", "Y", "bus", 20, "S002", record_kind="stop"),
         SequenceRecord("101", "Y", "bus", 30, "S003", record_kind="stop"),  # Regular last stop
-        SequenceRecord("101", "Y", "bus", 0, "S003G", record_kind="stop"),  # Thank you announcement
+        SequenceRecord("101", "Y", "bus", 0, "S003G", record_kind="announcement"),  # Thank you announcement
     )
     route_view = RouteView(
         selection=RouteSelection("101", "Y", "bus"),
@@ -2522,3 +2522,30 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
     
     # Announcement stops should not affect fare lookups
     # They get synthetic records but no fare lookups attempted for them
+
+
+def test_blank_and_control_rows_stay_in_hof_stoprecords():
+    from app.kmb_hof.models import Dataset
+    from app.kmb_hof.route_data import RouteDataService
+
+    stops = (
+        StopRecord("S001", name_en="One", name_tc="一"),
+        StopRecord("BLANK00001"),
+        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意"),
+        StopRecord("S002", name_en="Two", name_tc="二"),
+    )
+    sequences = (
+        SequenceRecord("101", "Y", "bus", 1, "S001"),
+        SequenceRecord("101", "Y", "bus", 999, "BLANK00001"),
+        SequenceRecord("101", "Y", "bus", 999, "ATTEN10010"),
+        SequenceRecord("101", "Y", "bus", 2, "S002"),
+    )
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "Y", "bus")
+    )
+
+    result = build_hof_from_route(route_view=view)
+
+    names = {record.name for record in result.hof.stopreporter}
+    assert {"BLANK00001", "_BLANK00001", "Attention", "_Attention"} <= names
+    assert {"One", "_One", "Two", "_Two"} <= names

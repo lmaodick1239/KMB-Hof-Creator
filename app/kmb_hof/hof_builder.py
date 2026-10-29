@@ -38,11 +38,6 @@ class HOFBuilderError(Exception):
     """Base exception for HOF builder operations."""
 
 
-def _is_announcement_sequence(sequence) -> bool:
-    """Return whether a sequence row is a route welcome/thank-you record."""
-    return sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G"))
-
-
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
     return naming.hof_display(text)
@@ -196,7 +191,7 @@ def _resolve_fares_for_stop_occurrence(
     # Find first and last sequences for each direction (Issue #7: filter announcements)
     dir1_served = [
         seq.sequence for seq in dir1_view.sequences
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
+        if seq.record_kind == "stop"
     ]
     dir1_first_seq = min(dir1_served) if dir1_served else 1
     dir1_last_seq = max(dir1_served) if dir1_served else 1
@@ -206,7 +201,7 @@ def _resolve_fares_for_stop_occurrence(
     if dir2_view is not None:
         dir2_served = [
             seq.sequence for seq in dir2_view.sequences
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
+            if seq.record_kind == "stop"
         ]
         dir2_first_seq = min(dir2_served) if dir2_served else 1
         dir2_last_seq = max(dir2_served) if dir2_served else 1
@@ -409,15 +404,15 @@ def build_hof_from_route(
         hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
 
     # Build stop_id to StopRecord lookup for both views
-    stop_lookup = {stop.stop_id: stop for stop in route_view.stops}
+    stop_lookup = {stop.stop_id: stop for stop in route_view.stops + route_view.control_stops}
     if opposite_view is not None:
-        stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops})
+        stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops + opposite_view.control_stops})
 
     # Build supplemental fares for direction 1 (Issue #8, Task 3)
     dir1_served_stops = [
         (seq, {s.stop_id: s for s in dir1_view.stops}[seq.stop_id])
         for seq in dir1_view.sequences
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
+        if seq.record_kind == "stop"
         and seq.stop_id in {s.stop_id for s in dir1_view.stops}
     ]
     supplemental_fares_dir1: dict[str, float] = {}
@@ -449,7 +444,7 @@ def build_hof_from_route(
         dir2_served_stops = [
             (seq, {s.stop_id: s for s in dir2_view.stops}[seq.stop_id])
             for seq in dir2_view.sequences
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq)
+            if seq.record_kind == "stop"
             and seq.stop_id in {s.stop_id for s in dir2_view.stops}
         ]
         if dir2_served_stops:
@@ -523,7 +518,7 @@ def build_hof_from_route(
     # Collect occurrences from direction 1
     dir1_stop_seqs: dict[str, list[int]] = {}
     for seq in dir1_view.sequences:
-        if seq.record_kind == "stop" and not _is_announcement_sequence(seq):
+        if seq.record_kind in ("stop", "annotation"):
             if seq.stop_id not in dir1_stop_seqs:
                 dir1_stop_seqs[seq.stop_id] = []
             dir1_stop_seqs[seq.stop_id].append(seq.sequence)
@@ -532,7 +527,7 @@ def build_hof_from_route(
     dir2_stop_seqs: dict[str, list[int]] = {}
     if dir2_view is not None:
         for seq in dir2_view.sequences:
-            if seq.record_kind == "stop" and not _is_announcement_sequence(seq):
+            if seq.record_kind in ("stop", "annotation"):
                 if seq.stop_id not in dir2_stop_seqs:
                     dir2_stop_seqs[seq.stop_id] = []
                 dir2_stop_seqs[seq.stop_id].append(seq.sequence)
@@ -777,10 +772,10 @@ def build_hof_from_route(
         """Build stop names and IDs for a single view with autoskip/PHTH/ordinary expansion (Issue #2, #3)."""
         stop_names = []
         stop_ids = []
-        view_stop_lookup = {stop.stop_id: stop for stop in view.stops}
+        view_stop_lookup = {stop.stop_id: stop for stop in view.stops + view.control_stops}
 
         for seq in view.sequences:
-            if seq.record_kind != "stop" or _is_announcement_sequence(seq):
+            if seq.record_kind not in ("stop", "annotation"):
                 continue
             stop = view_stop_lookup.get(seq.stop_id)
             if stop:
@@ -877,7 +872,7 @@ def build_hof_from_route(
     def get_direction_label(view: RouteView) -> str:
         """Get direction label from terminal stop or terminus destination."""
         # Find last served stop
-        served_seqs = [seq for seq in view.sequences if seq.record_kind == "stop" and not _is_announcement_sequence(seq)]
+        served_seqs = [seq for seq in view.sequences if seq.record_kind == "stop"]
         if served_seqs:
             terminal_seq = served_seqs[-1]
             terminal_stop = stop_lookup.get(terminal_seq.stop_id)

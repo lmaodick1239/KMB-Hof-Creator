@@ -73,12 +73,13 @@ class RouteDataValidationError(RouteDataError):
     """Raised when route data is invalid."""
 
 
-def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section", "annotation"]:
+def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section", "annotation", "announcement"]:
     """
     Classify sequence record by sequence number and stop_id prefix.
     
     - seq=998 with SECT* prefix: section marker
-    - seq=999 with ATTEN*, NOTE* or BLANK* prefix: annotation
+    - seq=999 with ATTEN*, NOTE* or BLANK* prefix: annotation (control/blank)
+    - seq=0 or stop_id ending in W/G: welcome/thank-you announcement
     - Otherwise: ordinary served stop
     """
     if seq.sequence == 998:
@@ -88,6 +89,8 @@ def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section",
         if seq.stop_id.startswith(("ATTEN", "NOTE", "BLANK")):
             return "annotation"
     
+    if seq.sequence == 0 or seq.stop_id.endswith(("W", "G")):
+        return "announcement"
     return "stop"
 
 
@@ -156,13 +159,14 @@ class RouteDataService:
         # Classify and validate each record (preserve source order)
         source_order_sequences: list[SequenceRecord] = []
         served_stops: list[StopRecord] = []
+        control_stops: list[StopRecord] = []
         unknown_stops: list[str] = []
         
         for seq in matched:
             kind = _classify_sequence_record(seq)
             
             # Validate based on classification
-            if kind == "stop":
+            if kind in ("stop", "announcement"):
                 _validate_ordinary_stop_record(seq)
                 
                 # Look up stop record
@@ -173,6 +177,10 @@ class RouteDataService:
                         unknown_stops.append(seq.stop_id)
                 else:
                     served_stops.append(stop_record)
+            elif kind == "annotation":
+                control_record = self._stop_lookup.get(seq.stop_id)
+                if control_record is not None:
+                    control_stops.append(control_record)
             
             # Create classified sequence record
             classified_seq = SequenceRecord(
@@ -191,24 +199,18 @@ class RouteDataService:
 
         termini: list[TerminusRecord] = []
         terminal = next(
-            (
-                seq for seq in reversed(classified_sequences)
-                if seq.record_kind == "stop"
-                and seq.sequence != 0
-                and not seq.stop_id.endswith(("W", "G"))
-            ),
+            (seq for seq in reversed(classified_sequences) if seq.record_kind == "stop"),
             None,
         )
-        if terminal is not None:
-            terminal_stop = self._stop_lookup.get(terminal.stop_id)
-            terminal_name_en = terminal_stop.name_en if terminal_stop else ""
+        terminal_stop = self._stop_lookup.get(terminal.stop_id) if terminal else None
+        if terminal_stop is not None and terminal_stop.name_en:
             termini.append(
                 TerminusRecord(
                     code=f"{selection.route}-{selection.bound}",
                     route=selection.route,
                     destination=selection.bound,
-                    welcome_display=terminal_name_en,
-                    thank_you_display=terminal_name_en,
+                    welcome_display=terminal_stop.name_en,
+                    thank_you_display=terminal_stop.name_en,
                 )
             )
         
@@ -223,4 +225,5 @@ class RouteDataService:
             sequences=tuple(classified_sequences),
             termini=tuple(termini),
             section_boundaries=section_boundaries,
+            control_stops=tuple(control_stops),
         )

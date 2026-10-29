@@ -728,3 +728,79 @@ def test_terminal_unresolved_when_only_announcements_and_controls():
     ).select(SEL)
 
     assert view.termini == ()
+
+
+def test_announcements_are_classified_separately_from_ordinary_stops():
+    stops = (
+        StopRecord("ORIGIN0001", name_en="Origin"),
+        StopRecord("LAST000001", name_en="Last Stop"),
+    )
+    sequences = _seqs(
+        (0, "ORIGIN0001606W", "ORIGIN0001"),
+        (1, "ORIGIN0001", "ORIGIN0001"),
+        (2, "LAST000001", "ORIGIN0001"),
+        (3, "LAST000001606G", "ORIGIN0001"),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert [s.record_kind for s in view.sequences] == [
+        "announcement",
+        "stop",
+        "stop",
+        "announcement",
+    ]
+
+
+def test_unsuffixed_row_with_start_after_last_stop_is_the_terminal():
+    stops = (
+        StopRecord("ORIGIN0001", name_en="Origin"),
+        StopRecord("LAST000001", name_en="Last Stop"),
+    )
+    sequences = _seqs(
+        (1, "ORIGIN0001", "ORIGIN0001"),
+        (2, "LAST000001", "ORIGIN0001"),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert [s.record_kind for s in view.sequences] == ["stop", "stop"]
+    assert view.termini[0].thank_you_display == "Last Stop"
+
+
+@pytest.mark.parametrize(
+    "terminal_stop",
+    [None, StopRecord("LAST000001", name_en="")],
+)
+def test_terminal_unresolved_when_terminal_stop_unknown_or_unnamed(terminal_stop):
+    stops = (StopRecord("ORIGIN0001", name_en="Origin"),)
+    if terminal_stop is not None:
+        stops += (terminal_stop,)
+    sequences = _seqs(
+        (1, "ORIGIN0001", None),
+        (2, "LAST000001", None),
+        (3, "LAST000001606G", None),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert view.termini == ()
+
+
+def test_control_stop_records_are_kept_apart_from_display_stops():
+    stops = (
+        StopRecord("S001", name_en="One"),
+        StopRecord("BLANK00001"),
+        StopRecord("ATTEN10010", name_en="Attention"),
+    )
+    sequences = _seqs(
+        (1, "S001", None),
+        (999, "BLANK00001", None),
+        (999, "ATTEN10010", None),
+        (999, "NOTE99999", None),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert [s.stop_id for s in view.stops] == ["S001"]
+    assert [s.stop_id for s in view.control_stops] == ["BLANK00001", "ATTEN10010"]

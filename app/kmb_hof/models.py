@@ -51,7 +51,7 @@ class SequenceRecord:
     sequence: int
     stop_id: str
     start: str | None = None
-    record_kind: Literal["stop", "section", "annotation"] = "stop"
+    record_kind: Literal["stop", "section", "annotation", "announcement"] = "stop"
 
 
 @dataclass(frozen=True)
@@ -121,6 +121,7 @@ class RouteView:
     sequences: tuple[SequenceRecord, ...] = ()
     termini: tuple[TerminusRecord, ...] = ()
     section_boundaries: tuple[SectionBoundary, ...] = ()
+    control_stops: tuple[StopRecord, ...] = ()
 
 
 @dataclass(frozen=True)

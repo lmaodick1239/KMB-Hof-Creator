@@ -59,13 +59,19 @@ def _hof_asset_stem(runtime_name: str, fallback_id: str) -> str:
     return safe_normalize_output_name(runtime_name, fallback_id)
 
 
-def _served_hof_stop_names(route_view: RouteView) -> list[tuple[StopRecord, str]]:
+def _served_hof_stop_names(
+    route_view: RouteView, include_controls: bool = False
+) -> list[tuple[StopRecord, str]]:
     """Return each served stop with the ordinary and autoskip HOF identities."""
     stops = {stop.stop_id: stop for stop in route_view.stops}
+    kinds = ("stop",)
+    if include_controls:
+        stops.update({stop.stop_id: stop for stop in route_view.control_stops})
+        kinds = ("stop", "annotation")
     result = []
     seen = set()
     for sequence in route_view.sequences:
-        if sequence.record_kind != "stop" or sequence.sequence == 0 or sequence.stop_id.endswith(("W", "G")):
+        if sequence.record_kind not in kinds:
             continue
         stop = stops.get(sequence.stop_id)
         if stop is None:
@@ -135,7 +141,7 @@ def _run_audio_family(
     """
     results = []
     
-    for stop, runtime_name in _served_hof_stop_names(route_view):
+    for stop, runtime_name in _served_hof_stop_names(route_view, include_controls=True):
         output_stem = _hof_asset_stem(runtime_name, stop.stop_id)
         
         try:
