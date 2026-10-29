@@ -78,14 +78,14 @@ def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section",
     Classify sequence record by sequence number and stop_id prefix.
     
     - seq=998 with SECT* prefix: section marker
-    - seq=999 with ATTEN* or NOTE* prefix: annotation
+    - seq=999 with ATTEN*, NOTE* or BLANK* prefix: annotation
     - Otherwise: ordinary served stop
     """
     if seq.sequence == 998:
         if seq.stop_id.startswith("SECT"):
             return "section"
     elif seq.sequence == 999:
-        if seq.stop_id.startswith("ATTEN") or seq.stop_id.startswith("NOTE"):
+        if seq.stop_id.startswith(("ATTEN", "NOTE", "BLANK")):
             return "annotation"
     
     return "stop"
@@ -195,7 +195,6 @@ class RouteDataService:
                 seq for seq in reversed(classified_sequences)
                 if seq.record_kind == "stop"
                 and seq.sequence != 0
-                and seq.start is None
                 and not seq.stop_id.endswith(("W", "G"))
             ),
             None,

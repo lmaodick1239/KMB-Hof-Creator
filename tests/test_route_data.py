@@ -46,14 +46,14 @@ def test_route_selection_derives_hof_terminus_from_announcement_records():
     stops = (
         StopRecord("ORIGIN", name_tc="起點", name_en="Origin"),
         StopRecord("TERMINAL", name_tc="終點", name_en="Terminal"),
-        StopRecord("WELCOME", name_tc="歡迎", name_en="WELCOME ONBOARD"),
-        StopRecord("THANKYOU", name_tc="多謝", name_en="THANK YOU"),
+        StopRecord("ORIGIN101W", name_tc="歡迎", name_en="WELCOME ONBOARD"),
+        StopRecord("TERMINAL101G", name_tc="多謝", name_en="THANK YOU"),
     )
     sequences = (
-        SequenceRecord("101", "Terminal", "正常", 0, "WELCOME", start="ORIGIN"),
+        SequenceRecord("101", "Terminal", "正常", 0, "ORIGIN101W", start="ORIGIN"),
         SequenceRecord("101", "Terminal", "正常", 1, "ORIGIN"),
         SequenceRecord("101", "Terminal", "正常", 2, "TERMINAL"),
-        SequenceRecord("101", "Terminal", "正常", 3, "THANKYOU", start="TERMINAL"),
+        SequenceRecord("101", "Terminal", "正常", 3, "TERMINAL101G", start="TERMINAL"),
     )
 
     view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
@@ -640,3 +640,91 @@ def test_section_boundary_at_end_of_route():
     # SECT at end should have next_stop_seq=None
     assert len(view.section_boundaries) == 1
     assert view.section_boundaries[0].next_stop_seq is None
+
+
+SEL = RouteSelection("606", "Bound", "normal")
+
+
+def _seqs(*rows):
+    return tuple(
+        SequenceRecord("606", "Bound", "normal", seq, stop_id, start=start)
+        for seq, stop_id, start in rows
+    )
+
+
+def test_blank_and_other_controls_at_999_are_annotations_and_not_display_stops():
+    stops = (StopRecord("S001", name_en="One"), StopRecord("S002", name_en="Two"))
+    sequences = _seqs(
+        (1, "S001", None),
+        (999, "BLANK00001", None),
+        (2, "S002", None),
+        (999, "ATTEN10010", None),
+        (999, "NOTE10020", None),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert [(s.stop_id, s.record_kind) for s in view.sequences] == [
+        ("S001", "stop"),
+        ("S002", "stop"),
+        ("BLANK00001", "annotation"),
+        ("ATTEN10010", "annotation"),
+        ("NOTE10020", "annotation"),
+    ]
+    assert [s.stop_id for s in view.stops] == ["S001", "S002"]
+
+
+def test_sect_at_998_is_section_between_adjacent_real_stops():
+    stops = (StopRecord("S001", name_en="One"), StopRecord("S002", name_en="Two"))
+    sequences = _seqs((1, "S001", None), (998, "SECT100010", None), (2, "S002", None))
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
+
+    assert [s.record_kind for s in view.sequences] == ["stop", "stop", "section"]
+    assert [s.stop_id for s in view.stops] == ["S001", "S002"]
+    assert view.section_boundaries[0].next_stop_seq == 2
+
+
+def _terminal_stops():
+    return (
+        StopRecord("ORIGIN0001", name_en="Origin"),
+        StopRecord("MIDDLE0001", name_en="Middle"),
+        StopRecord("LAST000001", name_en="Last Stop"),
+    )
+
+
+def test_terminal_skips_trailing_controls_and_thank_you_announcement():
+    sequences = _seqs(
+        (0, "ORIGIN0001606W", "ORIGIN0001"),
+        (1, "ORIGIN0001", "ORIGIN0001"),
+        (998, "SECT100010", "ORIGIN0001"),
+        (2, "MIDDLE0001", "ORIGIN0001"),
+        (3, "LAST000001", "ORIGIN0001"),
+        (4, "LAST000001606G", "ORIGIN0001"),
+        (998, "SECT100020", "ORIGIN0001"),
+        (999, "BLANK00001", "ORIGIN0001"),
+        (999, "ATTEN10010", "ORIGIN0001"),
+    )
+
+    view = RouteDataService(
+        Dataset(stops=_terminal_stops(), sequences=sequences)
+    ).select(SEL)
+
+    assert len(view.termini) == 1
+    assert view.termini[0].welcome_display == "Last Stop"
+    assert view.termini[0].thank_you_display == "Last Stop"
+
+
+def test_terminal_unresolved_when_only_announcements_and_controls():
+    sequences = _seqs(
+        (0, "ORIGIN0001606W", "ORIGIN0001"),
+        (1, "LAST000001606G", "ORIGIN0001"),
+        (998, "SECT100010", None),
+        (999, "BLANK00001", None),
+    )
+
+    view = RouteDataService(
+        Dataset(stops=_terminal_stops(), sequences=sequences)
+    ).select(SEL)
+
+    assert view.termini == ()

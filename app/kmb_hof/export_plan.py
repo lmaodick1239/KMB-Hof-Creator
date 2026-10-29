@@ -311,7 +311,8 @@ def _route_code_from_name(name_en: str) -> str:
 def get_route_dpip_name(route_view: RouteView) -> str | None:
     """Build the route-specific DPIP name, e.g. ``~307P_FUT``."""
     terminal = next(
-        (seq for seq in reversed(route_view.sequences) if seq.stop_id.endswith("G")),
+        (seq for seq in reversed(route_view.sequences)
+         if seq.record_kind == "stop" and seq.stop_id.endswith("G")),
         None,
     )
     if not terminal:
