@@ -1811,7 +1811,7 @@ def run_generation_multi(
         # Publish valid items and get updated paths
         published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
-        # Write manifest (use first route for now, will be updated to include all)
+        # Write manifest
         manifest_path = options.project_root / "manifest.json"
         _write_manifest_multi(
             manifest_path=manifest_path,
@@ -1878,6 +1878,7 @@ def _publish_valid_items(
             status = "failed"
         elif len(published_paths) < len(item.output_paths):
             status = "partial"
+            warnings.append("Published file set is inconsistent: unpublished files may be stale from a previous run")
         else:
             status = item.status
         published_items.append(
@@ -2173,16 +2174,19 @@ def _write_manifest_multi(
             if output_path.exists():
                 output_hashes[str(output_path.relative_to(options.project_root))] = _compute_file_hash(output_path)
         
-        output_items.append(
-            {
-                "family": item.family,
-                "item_key": item.item_key,
-                "status": item.status,
-                "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
-                "output_hashes": output_hashes,
-                "warnings": list(item.warnings),
-            }
-        )
+        row = {
+            "family": item.family,
+            "item_key": item.item_key,
+            "status": item.status,
+            "output_paths": [str(p.relative_to(options.project_root)) for p in item.output_paths],
+            "output_hashes": output_hashes,
+            "warnings": list(item.warnings),
+        }
+        if item.selection is not None:
+            row.update(
+                route=item.selection.route, bound=item.selection.bound, route_type=item.selection.route_type
+            )
+        output_items.append(row)
     
     # Build manifest
     manifest = {

@@ -1894,8 +1894,22 @@ def _audio_options(project, audio, assets):
 
 
 def test_multi_route_report_identifies_each_route_outcome(
-    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, sample_fare_dataset, workbook_metadata
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, sample_fare_dataset, workbook_metadata, monkeypatch
 ):
+    from dataclasses import replace
+
+    from app.kmb_hof import generation
+
+    real_audio = generation._run_audio_family
+
+    def audio_fails_on_102(route_view, *args, **kw):
+        results = real_audio(route_view, *args, **kw)
+        if route_view.selection.route != "102":
+            return results
+        return [replace(r, status="failed", output_paths=(), warnings=("route 102 audio failed",)) for r in results]
+
+    monkeypatch.setattr(generation, "_run_audio_family", audio_fails_on_102)
+
     def view(route):
         return RouteView(
             selection=RouteSelection(route=route, bound="O", route_type="1"),
@@ -1913,8 +1927,17 @@ def test_multi_route_report_identifies_each_route_outcome(
 
     assert report.selections == (views[0].selection, views[1].selection)
     assert {item.selection for item in report.items} == {views[0].selection, views[1].selection}
+    failed = [i for i in report.items if i.status == "failed"]
+    assert failed and all(i.selection == views[1].selection for i in failed)
+    assert all(i.selection == views[0].selection for i in report.items if i.status != "failed")
     with pytest.raises(ValueError):
         report.selection
+
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    rows = manifest["output_items"]
+    assert {r["route"] for r in rows if r["status"] == "failed"} == {"102"}
+    assert {r["route"] for r in rows if r["status"] != "failed"} == {"101"}
+    assert all((r["bound"], r["route_type"]) == ("O", "1") for r in rows)
 
 
 def test_single_route_report_keeps_selection(
@@ -1988,3 +2011,60 @@ def test_missing_staged_output_is_not_reported_as_published(
     for item in report.items:
         for p in item.output_paths:
             assert p.exists() and ".staging_" not in str(p)
+
+
+def test_single_route_manifest_items_have_no_route_keys(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata
+):
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+    rows = json.loads(report.manifest_path.read_text(encoding="utf-8"))["output_items"]
+    assert rows and all(set(r) == {"family", "item_key", "status", "output_paths", "output_hashes", "warnings"} for r in rows)
+
+
+def test_partial_copy_failure_downgrades_item_and_flags_inconsistent_set(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    from app.kmb_hof import generation
+    from app.kmb_hof.models import GenerationItemResult
+
+    def fake_hof(route_view, fare_dataset, options, staging_dir, route_fare_list=None):
+        out = staging_dir / "hof"
+        out.mkdir(parents=True)
+        paths = tuple(out / n for n in ("r_v1.hof", "r_v2.hof", "r.db"))
+        for p in paths:
+            p.write_bytes(b"x")
+        return [GenerationItemResult("hof", "101", "complete", paths, ())]
+
+    real_copy = shutil.copy2
+
+    def failing_copy(src, dst, *args, **kw):
+        if ".db." in Path(dst).name:
+            raise OSError("db locked")
+        return real_copy(src, dst, *args, **kw)
+
+    monkeypatch.setattr(generation, "_run_hof_family", fake_hof)
+    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    report = run_generation(
+        route_view=sample_route_view, fare_dataset=sample_fare_dataset, options=options, workbook_metadata=workbook_metadata
+    )
+
+    (item,) = report.items
+    assert item.status == "partial"
+    assert [p.name for p in item.output_paths] == ["r_v1.hof", "r_v2.hof"]
+    assert any("db locked" in w for w in item.warnings)
+    assert any("inconsistent" in w for w in item.warnings)
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    assert [i["status"] for i in manifest["output_items"]] == ["partial"]
