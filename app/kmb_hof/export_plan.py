@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from app.kmb_hof.fare_data import terminus_owned_by
 from app.kmb_hof.models import RouteView
 from app.kmb_hof.naming import asset_stem, build_naming_record, welcome_name
 from app.kmb_hof.textures.common import normalize_output_name, safe_normalize_output_name
@@ -187,11 +188,7 @@ def build_project_export_plan(
 
 def get_trip_key(route_view: RouteView) -> str | None:
     """Per-trip key: the view's own terminus welcome name, else the route/terminal name."""
-    bound = route_view.selection.bound
-    terminus = next(
-        (t for t in route_view.termini if t.code.endswith(f"-{bound}")),
-        route_view.termini[0] if route_view.termini else None,
-    )
+    terminus = next((t for t in route_view.termini if terminus_owned_by(t, route_view)), None)
     if terminus:
         return asset_stem(welcome_name(terminus.route, terminus.code), "")
     return get_route_dpip_name(route_view)

@@ -10,7 +10,7 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
-from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_owned_by
 from .textures.common import safe_normalize_output_name
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
@@ -41,16 +41,6 @@ class HOFBuilderError(Exception):
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
     return naming.hof_display(text)
-
-
-def _terminus_owned_by(terminus_rec: TerminusRecord, view: RouteView) -> bool:
-    """True when the terminus code ends in the view's bound or an alias of it."""
-    view_bound = view.selection.bound
-    if terminus_rec.code.endswith(f"-{view_bound}"):
-        return True
-    terminus_bound = terminus_rec.code.rpartition("-")[2]
-    known = _bound_class(view_bound)
-    return known != "unknown" and _bound_class(terminus_bound) == known
 
 
 def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
@@ -734,7 +724,7 @@ def build_hof_from_route(
 
     # Add terminus records for direction 1 (Issue #9)
     for terminus_rec in termini:
-        if _terminus_owned_by(terminus_rec, dir1_view):
+        if terminus_owned_by(terminus_rec, dir1_view):
             welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
             thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
             stop_names_dir1.insert(0, welcome_name)
@@ -748,7 +738,7 @@ def build_hof_from_route(
 
         # Add terminus records for direction 2 (Issue #9)
         for terminus_rec in termini:
-            if _terminus_owned_by(terminus_rec, dir2_view):
+            if terminus_owned_by(terminus_rec, dir2_view):
                 welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
                 thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
                 stop_names_dir2.insert(0, welcome_name)
@@ -793,7 +783,7 @@ def build_hof_from_route(
 
         # Fallback to terminus destination
         for terminus_rec in termini:
-            if _terminus_owned_by(terminus_rec, view) and terminus_rec.destination:
+            if terminus_owned_by(terminus_rec, view) and terminus_rec.destination:
                 return terminus_rec.destination
 
         # Neither available: return unresolved placeholder

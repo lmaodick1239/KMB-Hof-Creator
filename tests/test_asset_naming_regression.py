@@ -460,9 +460,10 @@ class TestStemCollisionsAndTripKeys:
         ])
         results = generation._run_audio_family(view, tmp_path, tmp_path)
         assert stems == ["_Pier Gate", "Pier Gate"]
-        failed = [r for r in results if r.status == "failed"]
-        assert [r.item_key for r in failed] == ["S002:_Pier Gate", "S002:Pier Gate"]
-        assert "collides" in failed[0].warnings[0]
+        assert [r.status for r in results] == ["complete", "complete"]
+        conflicts = generation._stem_conflicts(view)
+        assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:Pier Gate")]
+        assert "S001" in conflicts[0].warnings[0] and "S002" in conflicts[0].warnings[0]
 
     def test_8word_emits_autoskip_and_ordinary_stems(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
@@ -514,6 +515,114 @@ class TestStemCollisionsAndTripKeys:
                 termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
             )
 
-        conflicts = generation._trip_key_conflicts((view("1"), view("2")))
-        assert [(r.status, r.item_key) for r in conflicts] == [("failed", "101_O_2")]
-        assert generation._trip_key_conflicts((view("1"),)) == []
+        first, second = view("1"), view("2")
+        conflicts = generation._trip_key_conflicts((first, second))
+        assert list(conflicts) == [id(second)]
+        assert (conflicts[id(second)].status, conflicts[id(second)].item_key) == ("failed", "101_O_2")
+        assert generation._trip_key_conflicts((first,)) == {}
+
+
+    def test_trip_key_uses_hof_bound_alias_ownership(self):
+        from app.kmb_hof import naming
+        from app.kmb_hof.export_plan import get_trip_key
+        from app.kmb_hof.hof_builder import build_hof_from_route
+        from app.kmb_hof.models import TerminusRecord
+
+        base = _trip_view("Origin")
+        view = RouteView(
+            selection=RouteSelection("101", "I", "1"), stops=base.stops, sequences=base.sequences,
+            termini=(
+                TerminusRecord(code="101-O", route="101", destination="O"),
+                TerminusRecord(code="101-2", route="101", destination="2"),
+            ),
+        )
+        key = get_trip_key(view)
+        assert key == naming.welcome_name("101", "101-2")
+        hof_names = {s.name for s in build_hof_from_route(view, termini=view.termini).hof.stopreporter}
+        assert key in hof_names
+
+    def test_unowned_termini_do_not_collide(self):
+        from app.kmb_hof import generation, naming
+        from app.kmb_hof.export_plan import get_trip_key
+        from app.kmb_hof.models import TerminusRecord
+
+        def view(bound, terminal_en):
+            stops = (
+                StopRecord("S001", name_tc="起", name_en="Origin"),
+                StopRecord("S002", name_tc="終", name_en=terminal_en),
+            )
+            return RouteView(
+                selection=RouteSelection("101", bound, "1"), stops=stops,
+                sequences=(
+                    SequenceRecord("101", bound, "1", 1, "S001", record_kind="stop"),
+                    SequenceRecord("101", bound, "1", 2, "S002", record_kind="stop"),
+                    SequenceRecord("101", bound, "1", 3, "S002101G", record_kind="announcement"),
+                ),
+                termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
+            )
+
+        inbound, alias = view("I", "Tai Po Centre"), view("2", "Kwun Tong Ferry")
+        assert get_trip_key(inbound) != naming.welcome_name("101", "101-O")
+        assert generation._trip_key_conflicts((inbound, alias)) == {}
+
+    def test_colliding_view_writes_nothing(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from PIL import Image
+
+        from app.kmb_hof import generation
+        from app.kmb_hof.models import GenerationOptions, TerminusRecord
+        from app.kmb_hof.textures.common import check_template_assets
+
+        fixtures = Path(__file__).parent / "fixtures" / "test_assets"
+        templates = check_template_assets(fixtures)
+        monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
+        monkeypatch.setattr(generation, "check_template_assets", lambda _: templates)
+        calls = {"8word": [], "3stop": [], "route": []}
+
+        def write(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (2598, 1088), "white").save(path)
+            return path
+
+        def fake_8word(**kw):
+            calls["8word"].append(kw["output_stem"])
+            return [generation.DPIPItemResult(output_path=write(kw["target_path"]), status="complete")]
+
+        def fake_3stop(**kw):
+            calls["3stop"].append(kw["target_dir"])
+            return generation.DPIPItemResult(output_path=write(kw["target_dir"] / f"{kw['page_index']:02d}.png"), status="complete")
+
+        def fake_route(**kw):
+            calls["route"].append(kw["target_path"])
+            return generation.DPIPLongItemResult(output_path=write(kw["target_path"]), status="complete")
+
+        monkeypatch.setattr(generation, "generate_dpip_8word_item", fake_8word)
+        monkeypatch.setattr(generation, "generate_dpip_3stop_item", fake_3stop)
+        monkeypatch.setattr(generation, "generate_dpip_long_route", fake_route)
+
+        def view(route_type):
+            base = _trip_view("Origin")
+            return RouteView(
+                selection=RouteSelection("101", "O", route_type), stops=base.stops, sequences=base.sequences,
+                termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
+            )
+
+        options = GenerationOptions(
+            display_system="Hanover",
+            families=frozenset({"dpip_8word", "dpip_3stop", "dpip_long_route"}),
+            audio_root=tmp_path, asset_root=tmp_path, project_root=tmp_path / "out", reviewed_hof_values={},
+        )
+        from app.kmb_hof.models import FareDataset
+        report = generation.run_generation_multi(
+            route_views=(view("1"), view("2")),
+            fare_dataset=FareDataset(routes=(), source_url="u", source_sha256="a", cache_status="fresh"),
+            options=options,
+            workbook_metadata={"source_id": "t", "sha256": "d", "cache_status": "fresh"},
+        )
+        assert [(i.family, i.status, i.item_key) for i in report.items if i.family == "dpip_trip_key"] == [
+            ("dpip_trip_key", "failed", "101_O_2")
+        ]
+        assert calls["8word"].count("~101_101-O") == 1
+        assert len(calls["route"]) == 1
+        assert len(calls["3stop"]) == 2

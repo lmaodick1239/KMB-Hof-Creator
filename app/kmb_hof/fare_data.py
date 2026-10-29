@@ -8,7 +8,7 @@ from typing import Any, Literal
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
-from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord
+from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord, RouteView, TerminusRecord
 
 
 DEFAULT_JSON_BUS_URL = "https://static.data.gov.hk/td/routes-fares-geojson/JSON_BUS.json"
@@ -22,6 +22,15 @@ def bound_class(bound: str) -> Literal["outbound", "inbound", "unknown"]:
     if bound in ("Z", "I", "2"):
         return "inbound"
     return "unknown"
+
+
+def terminus_owned_by(terminus: TerminusRecord, view: RouteView) -> bool:
+    """True when the terminus code ends in the view's bound or an alias of it."""
+    view_bound = view.selection.bound
+    if terminus.code.endswith(f"-{view_bound}"):
+        return True
+    known = bound_class(view_bound)
+    return known != "unknown" and bound_class(terminus.code.rpartition("-")[2]) == known
 
 
 @dataclass(frozen=True)

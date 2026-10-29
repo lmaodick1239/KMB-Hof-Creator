@@ -96,50 +96,71 @@ def _served_hof_stop_names(
     return result
 
 
-def _unique_asset_targets(
-    route_view: RouteView, family: str, include_controls: bool = False
-) -> tuple[list[tuple[StopRecord, str, str]], list[GenerationItemResult]]:
-    """Return one (stop, runtime name, asset stem) per runtime name, plus failures for
-    different runtime names that collapse to the same asset stem."""
+def _scan_asset_stems(route_view: RouteView, include_controls: bool = False):
     targets = []
     conflicts = []
-    owners: dict[str, str] = {}
+    owners: dict[str, tuple[StopRecord, str]] = {}
     for stop, runtime_name in _served_hof_stop_names(route_view, include_controls):
         stem = naming.asset_stem(runtime_name, stop.stop_id)
-        owner = owners.setdefault(stem, runtime_name)
-        if owner == runtime_name:
-            if all(t[2] != stem for t in targets):
-                targets.append((stop, runtime_name, stem))
-        else:
-            conflicts.append(GenerationItemResult(
-                family=family,
-                item_key=f"{stop.stop_id}:{runtime_name}",
-                status="failed",
-                output_paths=(),
-                warnings=(f"Asset stem '{stem}' for '{runtime_name}' collides with '{owner}'",),
-            ))
+        owner = owners.get(stem)
+        if owner is None:
+            owners[stem] = (stop, runtime_name)
+            targets.append((stop, runtime_name, stem))
+        elif owner[1] != runtime_name:
+            conflicts.append((stop, runtime_name, stem, owner))
     return targets, conflicts
 
 
-def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> list[GenerationItemResult]:
-    """Fail views whose per-trip texture key equals an earlier view's key."""
-    seen: dict[str, RouteView] = {}
-    conflicts = []
+def _unique_asset_targets(
+    route_view: RouteView, include_controls: bool = False
+) -> list[tuple[StopRecord, str, str]]:
+    """Return one (stop, runtime name, asset stem) per distinct runtime name and stem."""
+    return _scan_asset_stems(route_view, include_controls)[0]
+
+
+def _stem_conflicts(route_view: RouteView) -> list[GenerationItemResult]:
+    """One failed item per distinct runtime identity whose asset stem is owned by another."""
+    selection = route_view.selection
+    prefix = f"{selection.route}_{selection.bound}_{selection.route_type}"
+    results = []
+    seen = set()
+    for stop, runtime_name, stem, (owner_stop, owner_name) in _scan_asset_stems(route_view, True)[1]:
+        identity = runtime_name.removeprefix("_")
+        if identity in seen:
+            continue
+        seen.add(identity)
+        results.append(GenerationItemResult(
+            family="asset_stem",
+            item_key=f"{prefix}:{stop.stop_id}:{identity}",
+            status="failed",
+            output_paths=(),
+            warnings=(
+                f"Asset stem '{stem}' for '{runtime_name}' (stop {stop.stop_id}) "
+                f"collides with '{owner_name}' (stop {owner_stop.stop_id})",
+            ),
+        ))
+    return results
+
+
+def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, GenerationItemResult]:
+    """Map id(view) to a failed item for views whose trip texture key an earlier view already uses."""
+    seen: set[str] = set()
+    conflicts = {}
     for view in route_views:
         key = get_dpip_stop_name(view)
         if key is None:
             continue
         if key in seen:
             selection = view.selection
-            conflicts.append(GenerationItemResult(
+            conflicts[id(view)] = GenerationItemResult(
                 family="dpip_trip_key",
                 item_key=f"{selection.route}_{selection.bound}_{selection.route_type}",
                 status="failed",
                 output_paths=(),
-                warnings=(f"Trip key '{key}' is already used by another route view and would overwrite its pages",),
-            ))
+                warnings=(f"Trip key '{key}' is already used by another route view; its trip textures were skipped",),
+            )
         else:
-            seen[key] = view
+            seen.add(key)
     return conflicts
 
 
@@ -225,9 +246,7 @@ def _run_audio_family(
     """
     results = []
     
-    targets, conflicts = _unique_asset_targets(route_view, "audio", include_controls=True)
-    results.extend(conflicts)
-    for stop, runtime_name, output_stem in targets:
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("Sound", output_stem, staging_dir)
@@ -282,9 +301,7 @@ def _run_led8_family(
     """
     results = []
     
-    targets, conflicts = _unique_asset_targets(route_view, "led8")
-    results.extend(conflicts)
-    for stop, runtime_name, output_stem in targets:
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
         if not stop.name_tc.strip():
             continue
         
@@ -348,9 +365,7 @@ def _run_led6_family(
     """
     results = []
     
-    targets, conflicts = _unique_asset_targets(route_view, "led6")
-    results.extend(conflicts)
-    for stop, runtime_name, output_stem in targets:
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
         if not stop.name_tc.strip():
             continue
         
@@ -400,6 +415,7 @@ def _run_dpip_8word_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    include_welcome: bool = True,
 ) -> list[GenerationItemResult]:
     """Run DPIP 8-word generation family.
     
@@ -414,7 +430,7 @@ def _run_dpip_8word_family(
     """
     results = []
     welcome = get_welcome_stop(route_view)
-    if welcome:
+    if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
         welcome_stem = get_trip_key(route_view) or f"~{route_view.selection.route}"
         try:
@@ -435,9 +451,7 @@ def _run_dpip_8word_family(
         except Exception as exc:
             results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
     
-    targets, conflicts = _unique_asset_targets(route_view, "dpip_8word")
-    results.extend(conflicts)
-    for stop, runtime_name, output_stem in targets:
+    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
         try:
             dpip_result = generate_dpip_8word_item(
                 stop_name=runtime_name,
@@ -1234,6 +1248,8 @@ def run_generation(
         
         # Run families
         all_results = list(preflight_results)
+        if options.families & {"audio", "led8", "led6", "dpip_8word"}:
+            all_results.extend(_stem_conflicts(route_view))
         
         # Audio family
         if "audio" in options.families:
@@ -1516,14 +1532,17 @@ def run_generation_multi(
         hof_processed_views: set[int] = set()
 
         trip_families = {
-            "dpip_3stop", "dpip_5stop", "dpip_long_route",
+            "dpip_8word", "dpip_3stop", "dpip_5stop", "dpip_long_route",
             "dpip_long_color", "dpip_long_dot", "dpip_long_stop_list",
         }
-        if options.families & trip_families:
-            all_results.extend(_trip_key_conflicts(route_views))
+        trip_blocked = _trip_key_conflicts(route_views) if options.families & trip_families else {}
+        all_results.extend(trip_blocked.values())
 
         for route_view in route_views:
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
+            trip_ok = id(route_view) not in trip_blocked
+            if options.families & {"audio", "led8", "led6", "dpip_8word"}:
+                all_results.extend(_stem_conflicts(route_view))
             
             # Audio family
             if "audio" in options.families:
@@ -1576,7 +1595,7 @@ def run_generation_multi(
                 # DPIP families
                 if "dpip_8word" in options.families:
                     try:
-                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir)
+                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir, include_welcome=trip_ok)
                         all_results.extend(dpip_8word_results)
                     except Exception as exc:
                         all_results.append(
@@ -1589,7 +1608,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_3stop" in options.families:
+                if "dpip_3stop" in options.families and trip_ok:
                     try:
                         dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_3stop_results)
@@ -1604,7 +1623,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_5stop" in options.families:
+                if "dpip_5stop" in options.families and trip_ok:
                     try:
                         dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_5stop_results)
@@ -1619,7 +1638,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_long_route" in options.families:
+                if "dpip_long_route" in options.families and trip_ok:
                     try:
                         dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_route_results)
@@ -1634,7 +1653,7 @@ def run_generation_multi(
                             )
                         )
                 
-                if "dpip_long_stop_list" in options.families:
+                if "dpip_long_stop_list" in options.families and trip_ok:
                     try:
                         dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir)
                         all_results.extend(dpip_long_stop_list_results)
@@ -1650,7 +1669,7 @@ def run_generation_multi(
                         )
             
             # DPIP long families
-            if "dpip_long_color" in options.families:
+            if "dpip_long_color" in options.families and trip_ok:
                 try:
                     dpip_long_color_results = _run_dpip_long_color_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_color_results)
@@ -1665,7 +1684,7 @@ def run_generation_multi(
                         )
                     )
             
-            if "dpip_long_dot" in options.families:
+            if "dpip_long_dot" in options.families and trip_ok:
                 try:
                     dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir)
                     all_results.extend(dpip_long_dot_results)

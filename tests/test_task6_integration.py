@@ -784,3 +784,4 @@ def test_run_generation_multi_reports_shared_trip_key(
     )
     conflicts = [i for i in report.items if i.family == "dpip_trip_key"]
     assert [(i.status, i.item_key) for i in conflicts] == [("failed", "101_O_2")]
+    assert [i.item_key for i in report.items if i.family == "dpip_long_route"] == ["101"]
