@@ -1,5 +1,7 @@
 # Handoff: KMB-Hof-Creator HOF Conformance Reimplementation
 
+> Status: the fixes listed under "Required Remaining Fixes" are implemented and committed on `hof-reimpl-baseline`. The "Important Current State" section below is historical. See `HOF_REFERENCE_CONFORMANCE_SPEC.md` section 19 for current behavior.
+
 ## User Goal
 Continue the HOF builder conformance reimplementation and fix the remaining behavior. The user explicitly said: "fix the remaining items" after a prior implementation/review cycle.
 

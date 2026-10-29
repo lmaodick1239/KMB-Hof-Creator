@@ -785,3 +785,132 @@ def test_run_generation_multi_reports_shared_trip_key(
     conflicts = [i for i in report.items if i.family == "dpip_trip_key"]
     assert [(i.status, i.item_key) for i in conflicts] == [("failed", "101_O_2")]
     assert [i.item_key for i in report.items if i.family == "dpip_long_route"] == ["101"]
+
+
+def _paired_fare_scenario(outbound_price):
+    """Paired 101: outbound has priced sections, inbound has no fare records."""
+    def stop(stop_id, name):
+        return StopRecord(stop_id, name_tc=name, name_en=name, audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3")
+
+    view_o = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=(stop("S001", "Alpha"), stop("S002", "Bravo"), stop("S003", "Gamma")),
+        sequences=tuple(SequenceRecord("101", "O", "1", n, f"S00{n}", record_kind="stop") for n in (1, 2, 3)),
+        termini=(TerminusRecord("101-O", "101", "Gamma"),),
+    )
+    view_i = RouteView(
+        selection=RouteSelection("101", "I", "1"),
+        stops=(stop("S010", "Delta"), stop("S011", "Epsilon")),
+        sequences=tuple(SequenceRecord("101", "I", "1", n, f"S01{n - 1}", record_kind="stop") for n in (1, 2)),
+        termini=(TerminusRecord("101-I", "101", "Epsilon"),),
+    )
+    fares = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O", company_code="KMB", route_name_en="101", full_fare="12.0", route_seq=1,
+                section_fares=(
+                    FareRecord("101-O", 1, 1, 1, 3, outbound_price),
+                    FareRecord("101-O", 1, 1, 2, 3, "5.4"),
+                ),
+            ),
+            RouteFareRecord(route_id="101-X", company_code="KMB", route_name_en="X", full_fare="3.0", route_seq=1),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    return view_o, view_i, fares
+
+
+def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, tmp_path, monkeypatch
+):
+    """Locks in already-correct behavior from Tasks 1-8 across one paired run.
+
+    Covers HOF reload from DB/v1/v2, ID resolution, directional fares with the
+    -1.0 sentinel, and manifest freshness/route attribution across two runs.
+    """
+    import hashlib
+    import json
+
+    from HOF import HOF_Hanover
+
+    monkeypatch.chdir(tmp_path)  # HOF.load_from_hof writes *_log.txt into the cwd
+    view_o, view_i, fares = _paired_fare_scenario("8.2")
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    metadata = {"source_id": "wb", "sha256": "def", "cache_status": "fresh"}
+
+    def run(views, fare_dataset):
+        return run_generation_multi(
+            route_views=views, fare_dataset=fare_dataset, options=options, workbook_metadata=metadata
+        )
+
+    report = run((view_o, view_i), fares)
+    hof_dir = temp_project_dir / "hof"
+
+    # Serialization/reload: DB, v1 and v2 all load with the same records.
+    db = HOF_Hanover()
+    db.load_from_db(str(hof_dir / "project_hof.db"))
+    for suffix in ("v1", "v2"):
+        reloaded = HOF_Hanover()
+        reloaded.load_from_hof(str(hof_dir / f"project_hof_{suffix}.hof"))
+        assert {s.name for s in reloaded.stopreporter} == {s.name for s in db.stopreporter}
+        assert [d.RTNO for d in reloaded.ddu] == ["101"]
+
+    # IDs: unique, parallel to names, and resolvable per direction.
+    ids = [s.busstopID for s in db.stopreporter]
+    assert len(ids) == len(set(ids))
+    assert len(db.infosystem) == 1
+    info = db.infosystem[0]
+    by_id = {s.busstopID: s.name for s in db.stopreporter}
+    for lst in (info.busstop_list1_class, info.busstop_list2_class):
+        assert len(lst._busstops) == len(lst.bustops_withid)
+        assert [by_id[i] for i in lst.bustops_withid] == list(lst._busstops)
+    assert "Alpha" in info.busstop_list1_class._busstops and "Alpha" not in info.busstop_list2_class._busstops
+    assert "Delta" in info.busstop_list2_class._busstops and "Delta" not in info.busstop_list1_class._busstops
+
+    # Fares: outbound priced from its own direction; inbound never borrows or reverses it.
+    stops = {s.name: s for s in db.stopreporter}
+    assert stops["Alpha"].Outbound_sectionfare == 8.2
+    assert stops["Bravo"].Outbound_sectionfare == 5.4
+    for name in ("Delta", "_Delta", "Epsilon"):
+        assert not isinstance(stops[name].Inbound_sectionfare, float), name
+        assert not isinstance(stops[name].Outbound_sectionfare, float), name
+    assert not isinstance(stops["Alpha"].Inbound_sectionfare, float)
+    ddu = db.ddu[0]
+    assert (ddu.Outbound_price, ddu.Inbound_price) == (12.0, -1.0)
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("Gamma", "Epsilon")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (0, 0)
+    hof_item = next(i for i in report.items if i.family == "hof")
+    assert hof_item.status == "partial"
+    assert any("full_fare" in w for w in hof_item.warnings)
+
+    # Manifest: rows match published bytes and are attributed to the project run.
+    manifest_path = temp_project_dir / "manifest.json"
+
+    def hashes():
+        rows = json.loads(manifest_path.read_text(encoding="utf-8"))["output_items"]
+        return {rel: h for row in rows for rel, h in row["output_hashes"].items()}
+
+    first = hashes()
+    assert set(first) == {f"hof/project_hof{s}" for s in ("_v1.hof", "_v2.hof", ".db")}
+    for rel, digest in first.items():
+        assert hashlib.sha256((temp_project_dir / rel).read_bytes()).hexdigest() == digest
+
+    # Re-run with a changed fare: published files and manifest hashes both refresh.
+    _, _, changed = _paired_fare_scenario("9.9")
+    run((view_o, view_i), changed)
+    second = hashes()
+    assert second["hof/project_hof.db"] != first["hof/project_hof.db"]
+    for rel, digest in second.items():
+        assert hashlib.sha256((temp_project_dir / rel).read_bytes()).hexdigest() == digest
+    fresh = HOF_Hanover()
+    fresh.load_from_db(str(hof_dir / "project_hof.db"))
+    assert {s.name: s for s in fresh.stopreporter}["Alpha"].Outbound_sectionfare == 9.9

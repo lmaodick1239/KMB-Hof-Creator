@@ -405,3 +405,7 @@ These are separate from route-builder conformance, but affect any workflow that 
 - The v2 parser classifies records using stop-name length and time-field heuristics at `HOF.py:1162-1164`. A short stopreporter name with numeric-looking timing can be misclassified as DDU; a focused fixture should cover short runtime names if those are valid inputs.
 
 The v2 stopreporter price field order itself matches its template (`HOF.py:273`, `HOF.py:1190-1216`), and the conditional omission of the third `Line2String` timing token for `ManSeconds == 0` is parsed as zero rather than causing observed data loss. These should not be reported as confirmed defects without a failing fixture.
+
+## 19. Implementation Status
+
+Findings 18.1 to 18.7 are implemented: autoskip/PHTH/ordinary expansion with parallel IDs, terminal-`name_en` direction labels, lossless runtime names (asset stems derived from them, not the reverse), direction-local DDU counts, and supplemental fares that override only the direction they own. Unknown fares stay `-1.0`, including the DDU price of a missing direction, and an opposite direction is never synthesized by reversal. Reviewed `full_fare` values are scoped per route as `full_fare@<route>_<type>_<bounds>`. The HOF.py serializer/parser defects in 18.10 and 18.11 remain out of scope. End-to-end coverage is in `tests/test_task6_integration.py` and `tests/test_hof_export.py`.
