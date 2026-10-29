@@ -705,7 +705,7 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
             termini=(),
         )
 
-    trip_key = "~101_TPC"
+    trip_key = "101_TPC"
     options = GenerationOptions(
         display_system="Hanover",
         families=frozenset({

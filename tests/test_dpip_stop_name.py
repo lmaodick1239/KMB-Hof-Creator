@@ -562,5 +562,5 @@ def test_route_dpip_name_uses_announcement_terminal():
 
 
 def test_dpip_stop_name_is_trip_identity_not_welcome_text():
-    assert get_dpip_stop_name(_announcement_view("Origin One")) == "~101_TPC"
-    assert get_dpip_stop_name(_announcement_view("Origin Two")) == "~101_TPC"
+    assert get_dpip_stop_name(_announcement_view("Origin One")) == "101_TPC"
+    assert get_dpip_stop_name(_announcement_view("Origin Two")) == "101_TPC"

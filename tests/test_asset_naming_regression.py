@@ -321,6 +321,8 @@ class TestScratchpadMarkerLeakage:
         assert dpip_name is not None
         assert dpip_name.startswith("~307P_")
         assert "~" in dpip_name
+        from app.kmb_hof.export_plan import get_dpip_stop_name
+        assert get_dpip_stop_name(route_view) == dpip_name[1:]
 
 
 def _stem_view(stops):
@@ -427,7 +429,7 @@ class TestRuntimeAssetStems:
             generation._run_dpip_long_stop_list_family,
         ):
             runner(view, object(), object(), tmp_path)
-        assert keys == {k: "~101_TPC" for k in ("route", "color", "dot", "stop_list")}
+        assert keys == {k: "101_TPC" for k in ("route", "color", "dot", "stop_list")}
 
     def test_blank_stop_uses_rail_asset_without_fonts(self, tmp_path):
         from types import SimpleNamespace
@@ -489,7 +491,8 @@ class TestStemCollisionsAndTripKeys:
             selection=view.selection, stops=view.stops, sequences=view.sequences,
             termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
         )
-        assert get_dpip_stop_name(view) == naming.welcome_name("101", "101-O") == "~101_101-O"
+        assert naming.welcome_name("101", "101-O") == "~101_101-O"
+        assert get_dpip_stop_name(view) == "101_101-O"
 
     def test_circular_route_bounds_get_distinct_trip_keys(self):
         from app.kmb_hof.export_plan import get_dpip_stop_name

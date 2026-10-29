@@ -198,7 +198,8 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """Get the per-trip DPIP_stop_name used as the 3_stop_mon/LONG_* key.
 
     The key is the HOF welcome identity of the view's own terminus
-    (``~<route>_<terminus code>``), independent of the welcome text. Views without
+    (``<route>_<terminus code>``, leading ``~``/``!`` stripped as OMSI's
+    ``$cutBegin`` does), independent of the welcome text. Views without
     termini use the route/terminal name, then the first ordinary stop's asset stem.
 
     Args:
@@ -209,7 +210,7 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """
     trip_key = get_trip_key(route_view)
     if trip_key:
-        return trip_key
+        return trip_key[1:] if trip_key[0] in "~!" else trip_key
 
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),
