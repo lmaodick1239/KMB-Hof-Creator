@@ -3026,3 +3026,82 @@ def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
     assert by_name["_BLANK00001"].ChiSeconds == 2
     assert (by_name["Attention"].ChiSeconds, by_name["Attention"].EngSeconds) == (0, 2)
     assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
+
+
+def test_single_z_view_label_count_price_and_lists_share_the_inbound_slot():
+    view = _directional_view("101", "Z", ["S1", "S2"])
+    result = build_hof_from_route(view, termini=view.termini, fare_dataset=_directional_fare_dataset())
+    ddu, info = result.hof.ddu[0], result.hof.infosystem[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("(unresolved)", "S2")
+    assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
+    assert (info.direction1, info.direction2) == ("(unresolved)", "S2")
+    assert info.busstop_list1_class._busstops == []
+    assert info.busstop_list2_class._busstops == ["~101_101-Z", "_S1", "S1", "_S2", "S2", "#101_101-Z"]
+    _assert_lists_resolve(result.hof, info)
+
+
+def test_single_chinese_bound_view_with_inbound_feed_entry_uses_inbound_slot_everywhere():
+    view = _fare_view("回", ("S3", "S2", "S1"))
+    termini = (TerminusRecord(code="101-回", route="101", destination="回"),)
+    result = build_hof_from_route(
+        view, termini=termini, fare_dataset=_directional_fare_dataset(), route_fare_list=_directional_feed()
+    )
+    ddu, info = result.hof.ddu[0], result.hof.infosystem[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("(unresolved)", "Start")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (-1, 0)
+    assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
+    assert (info.direction1, info.direction2) == ("(unresolved)", "Start")
+    assert info.busstop_list1_class._busstops == []
+    assert info.busstop_list2_class._busstops[0] == "~101_101-回"
+    _assert_lists_resolve(result.hof, info)
+
+
+@pytest.mark.parametrize("failing", ["add_ddu", "add_infosystem"])
+def test_failure_after_marks_rolls_back_the_shared_hof_and_reraises(monkeypatch, failing):
+    first = _directional_view("101", "Y", ["S1", "S2"])
+    hof = build_hof_from_route(first, termini=first.termini).hof
+
+    def sizes():
+        return tuple(len(x) for x in (hof.termini, hof.stopreporter, hof.ddu, hof.infosystem))
+
+    before = sizes()
+    second = _directional_view("102", "Y", ["S3", "S4"])
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(hof), failing, boom)
+        with pytest.raises(RuntimeError, match="boom"):
+            build_hof_from_route(second, termini=second.termini, hof=hof)
+    assert sizes() == before
+
+    build_hof_from_route(second, termini=second.termini, hof=hof)
+    assert len(hof.ddu) == 2 and len(hof.infosystem) == 2
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path):
+    _wav(tmp_path / "ctl.wav")
+    view = _audio_view((StopRecord("S1", name_en="One"), StopRecord("S9")))
+    view = RouteView(
+        selection=view.selection,
+        stops=view.stops,
+        sequences=view.sequences + (
+            SequenceRecord("101", "Y", "bus", 999, "BLANK00001", record_kind="annotation"),
+            SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
+        ),
+        control_stops=(
+            StopRecord("BLANK00001", audio_tc="ctl.wav"),
+            StopRecord("ATTEN10010", audio_en="ctl.wav"),
+        ),
+    )
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    for name in ("BLANK00001", "_BLANK00001", "ATTEN10010", "_ATTEN10010"):
+        assert by_name[name].EngDisplay == ""
+    assert (by_name["BLANK00001"].ChiSeconds, by_name["ATTEN10010"].EngSeconds) == (2, 2)
+    assert by_name["S9"].EngDisplay == by_name["_S9"].EngDisplay == "S9"
+    _assert_lists_resolve(result.hof, result.hof.infosystem[0])
