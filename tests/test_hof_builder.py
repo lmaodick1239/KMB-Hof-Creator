@@ -748,8 +748,9 @@ def test_unresolved_audio_when_no_audio_root(sample_route_view, sample_termini):
     )
     
     # Without audio_root, audio durations default to 0
-    assert result.hof.stopreporter[0].ChiSeconds == 0
-    assert result.hof.stopreporter[0].EngSeconds == 0
+    first_stop = next(r for r in result.hof.stopreporter if "PleaseHoldTheHandrail" not in r.name)
+    assert first_stop.ChiSeconds == 0
+    assert first_stop.EngSeconds == 0
 
 
 def test_unresolved_audio_when_files_missing(sample_route_view, sample_termini):
@@ -1688,7 +1689,8 @@ def test_phth_has_reference_display():
     assert len(phth_records) == 1
     
     # Must have exact reference display
-    assert phth_records[0].EngDisplay == "Please Hold The Handrail"
+    assert phth_records[0].EngDisplay == "PLEASE HOLD THE@HANDRAIL"
+    assert (phth_records[0].ChiSeconds, phth_records[0].EngSeconds, phth_records[0].ManSeconds) == (3, 4, 0)
 
 
 def test_phth_has_deterministic_id_across_builds():
@@ -2115,6 +2117,97 @@ def test_missing_terminus_destination_reports_unresolved():
     # DDU Outbound_dir should be marked unresolved
     ddu = result.hof.ddu[0]
     assert ddu.Outbound_dir == "(unresolved)" or ddu.Outbound_dir == "505 → Outbound"
+
+
+def _chinese_bound_views():
+    stops_a = (
+        StopRecord(stop_id="A1", name_en="Alpha"),
+        StopRecord(stop_id="A2", name_en="Beta"),
+        StopRecord(stop_id="A3", name_en="Gamma"),
+    )
+    stops_b = (
+        StopRecord(stop_id="B1", name_en="Omega"),
+        StopRecord(stop_id="B2", name_en="Psi"),
+    )
+    view_a = RouteView(
+        selection=RouteSelection("101", "堅尼地城", "bus"),
+        stops=stops_a,
+        sequences=tuple(
+            SequenceRecord("101", "堅尼地城", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops_a, 1)
+        ),
+        section_boundaries=(
+            SectionBoundary(sect_id="S1", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="101"),
+            SectionBoundary(sect_id="S2", sequence=998, next_stop_seq=3, fare_amount="$6.0", route_id="101"),
+        ),
+    )
+    view_b = RouteView(
+        selection=RouteSelection("101", "觀塘裕民坊", "bus"),
+        stops=stops_b,
+        sequences=tuple(
+            SequenceRecord("101", "觀塘裕民坊", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops_b, 1)
+        ),
+        section_boundaries=(
+            SectionBoundary(sect_id="S3", sequence=998, next_stop_seq=2, fare_amount="$4.0", route_id="101"),
+        ),
+    )
+    termini = (
+        TerminusRecord(code="101-堅尼地城", route="101", destination="堅尼地城",
+                       welcome_display="Alpha Welcome", thank_you_display="Alpha Thanks"),
+        TerminusRecord(code="101-觀塘裕民坊", route="101", destination="觀塘裕民坊",
+                       welcome_display="Omega Welcome", thank_you_display="Omega Thanks"),
+    )
+    return view_a, view_b, termini
+
+
+def test_paired_chinese_bounds_each_list_owns_only_its_synthetic_entries():
+    view_a, view_b, termini = _chinese_bound_views()
+    result = build_hof_from_route(view_a, opposite_view=view_b, termini=termini)
+    info = result.hof.infosystem[0]
+    list1 = info.busstop_list1_class._busstops
+    list2 = info.busstop_list2_class._busstops
+    assert list1 == [
+        "~101_101-堅尼地城", "_Alpha", "Alpha", "_Beta", "Beta", "_Gamma", "Gamma", "#101_101-堅尼地城",
+    ]
+    assert list2 == [
+        "~101_101-觀塘裕民坊", "_Omega", "Omega", "_Psi", "Psi", "#101_101-觀塘裕民坊",
+    ]
+
+
+def test_paired_chinese_bounds_section_counts_follow_own_direction():
+    view_a, view_b, termini = _chinese_bound_views()
+    ddu = build_hof_from_route(view_a, opposite_view=view_b, termini=termini).hof.ddu[0]
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("Gamma", "Psi")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (2, 1)
+
+
+def test_one_chinese_bound_view_owns_its_terminus_and_leaves_other_unresolved():
+    view_a, _, termini = _chinese_bound_views()
+    result = build_hof_from_route(view_a, termini=termini)
+    info = result.hof.infosystem[0]
+    assert info.busstop_list1_class._busstops[0] == "~101_101-堅尼地城"
+    assert info.busstop_list1_class._busstops[-1] == "#101_101-堅尼地城"
+    assert info.busstop_list2_class._busstops == []
+    ddu = result.hof.ddu[0]
+    assert (ddu.Inbound_dir, ddu.sectiontimes_Y, ddu.sectiontimes_Z) == ("(unresolved)", 2, -1)
+
+
+def test_terminal_label_falls_back_to_own_bound_terminus_only():
+    stops = (StopRecord(stop_id="A1", name_en="Alpha"), StopRecord(stop_id="A2", name_en=""))
+    view = RouteView(
+        selection=RouteSelection("101", "堅尼地城", "bus"),
+        stops=stops,
+        sequences=tuple(
+            SequenceRecord("101", "堅尼地城", "bus", i, s.stop_id, record_kind="stop")
+            for i, s in enumerate(stops, 1)
+        ),
+    )
+    termini = (
+        TerminusRecord(code="101-觀塘裕民坊", route="101", destination="Other End"),
+        TerminusRecord(code="101-堅尼地城", route="101", destination="Own End"),
+    )
+    assert build_hof_from_route(view, termini=termini).hof.ddu[0].Outbound_dir == "Own End"
 
 
 # Task 5: Section-fare semantics tests

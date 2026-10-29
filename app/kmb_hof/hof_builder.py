@@ -43,6 +43,17 @@ def _hof_display(text: str) -> str:
     return naming.hof_display(text)
 
 
+def _terminus_owned_by(terminus_rec: TerminusRecord, view: RouteView) -> bool:
+    """True when the terminus code's bound suffix is the view's bound or an alias of it."""
+    terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
+    view_bound = view.selection.bound
+    return bool(terminus_bound) and (
+        terminus_bound == view_bound
+        or (terminus_bound in ("Y", "O", "1") and view_bound in ("Y", "O", "1"))
+        or (terminus_bound in ("Z", "I", "2") and view_bound in ("Z", "I", "2"))
+    )
+
+
 def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
     """Route, type, and actual bounds of the views being built."""
     selection = dir1_view.selection
@@ -623,7 +634,7 @@ def build_hof_from_route(
     # Add shared PHTH stopreporter record if required (Issue #2)
     if phth_required:
         phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
-        phth_display = "Please Hold The Handrail"
+        phth_display = "PLEASE HOLD THE@HANDRAIL"
         phth_uuid = generate_busstop_uuid(
             name=phth_name,
             eng_display=phth_display,
@@ -636,8 +647,8 @@ def build_hof_from_route(
             hof.add_stopreporter(
                 name=phth_name,
                 EngDisplay=phth_display,
-                ChiSeconds=0,
-                EngSeconds=0,
+                ChiSeconds=3,
+                EngSeconds=4,
                 ManSeconds=0,
                 Outbound_sectionfare=-1.0,
                 Inbound_sectionfare=-1.0,
@@ -879,13 +890,7 @@ def build_hof_from_route(
 
     # Add terminus records for direction 1 (Issue #9)
     for terminus_rec in termini:
-        # Match terminus to direction 1 bound using exact bound suffix matching with Y/O/1 equivalence
-        terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-        dir1_bound = dir1_view.selection.bound
-
-        # Y/O/1 are equivalent, Z/I/2 are equivalent
-        if ((terminus_bound in ("Y", "O", "1") and dir1_bound in ("Y", "O", "1")) or
-            (terminus_bound in ("Z", "I", "2") and dir1_bound in ("Z", "I", "2"))):
+        if _terminus_owned_by(terminus_rec, dir1_view):
             welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
             thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
             stop_names_dir1.insert(0, welcome_name)
@@ -899,12 +904,7 @@ def build_hof_from_route(
 
         # Add terminus records for direction 2 (Issue #9)
         for terminus_rec in termini:
-            terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-            dir2_bound = dir2_view.selection.bound
-
-            # Y/O/1 are equivalent, Z/I/2 are equivalent
-            if ((terminus_bound in ("Y", "O", "1") and dir2_bound in ("Y", "O", "1")) or
-                (terminus_bound in ("Z", "I", "2") and dir2_bound in ("Z", "I", "2"))):
+            if _terminus_owned_by(terminus_rec, dir2_view):
                 welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
                 thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
                 stop_names_dir2.insert(0, welcome_name)
@@ -949,13 +949,8 @@ def build_hof_from_route(
 
         # Fallback to terminus destination
         for terminus_rec in termini:
-            terminus_bound = terminus_rec.code.split("-")[-1] if "-" in terminus_rec.code else ""
-            view_bound = view.selection.bound
-            # Match using bound equivalence
-            if ((terminus_bound in ("Y", "O", "1") and view_bound in ("Y", "O", "1")) or
-                (terminus_bound in ("Z", "I", "2") and view_bound in ("Z", "I", "2"))):
-                if terminus_rec.destination:
-                    return terminus_rec.destination
+            if _terminus_owned_by(terminus_rec, view) and terminus_rec.destination:
+                return terminus_rec.destination
 
         # Neither available: return unresolved placeholder
         return "(unresolved)"
@@ -998,8 +993,8 @@ def build_hof_from_route(
     dir1_section_count = len(dir1_view.section_boundaries)
     
     # Determine which bound corresponds to Y (outbound) and Z (inbound)
-    if dir1_bound in ("Y", "O", "1"):
-        # dir1 is outbound (Y)
+    if dir1_bound not in ("Z", "I", "2"):
+        # dir1 is outbound (Y); unrecognized bounds are the first direction
         sectiontimes_y = dir1_section_count
         if dir2_view is not None:
             sectiontimes_z = len(dir2_view.section_boundaries)
