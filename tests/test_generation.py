@@ -1778,3 +1778,28 @@ def test_hof_pairs_only_unique_opposite_bound_views(
     )
 
     assert calls == expected
+
+
+def test_ambiguous_views_sharing_a_stop_do_not_fail_real_hof_build(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata
+):
+    views = tuple(_pair_view("101", bound, "1", "S001") for bound in ("O", "I", "Z"))
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+    )
+    fare_dataset = FareDataset(routes=(), source_url="u", source_sha256="s", cache_status="fresh")
+
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert [item.status for item in hof_items] == ["partial"]
+    assert not any("Duplicate" in warning for warning in hof_items[0].warnings)

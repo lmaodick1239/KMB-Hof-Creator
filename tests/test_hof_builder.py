@@ -2601,8 +2601,13 @@ def test_same_stop_on_different_routes_gets_distinct_ids_in_one_hof():
 def test_duplicate_stopreporter_id_is_rejected_with_name_and_id():
     view = _directional_view("101", "Y", ["S1"])
     hof = build_hof_from_route(view, termini=view.termini).hof
+    counts = (len(hof.termini), len(hof.stopreporter), len(hof.infosystem))
     with pytest.raises(HOFBuilderError, match=r"Duplicate .*_S1"):
         build_hof_from_route(view, termini=view.termini, hof=hof)
+    assert (len(hof.termini), len(hof.stopreporter), len(hof.infosystem)) == counts
+    other = _directional_view("102", "Y", ["S1"])
+    hof = build_hof_from_route(other, termini=other.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[1])
 
 
 @pytest.mark.parametrize(
@@ -2617,3 +2622,23 @@ def test_opposite_view_must_match_route_type_and_differ_in_bound(opposite):
     view = _directional_view("202", "Y", ["S1"])
     with pytest.raises(HOFBuilderError, match="opposite"):
         build_hof_from_route(view, opposite_view=opposite)
+
+
+def test_unpaired_opposite_bound_views_sharing_a_stop_build_into_one_hof():
+    hof = None
+    for bound in ("Y", "Z"):
+        view = _directional_view("202", bound, ["S1", "S2"])
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[0])
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_same_route_and_bound_under_two_route_types_build_into_one_hof():
+    hof = None
+    for route_type in ("bus", "night"):
+        view = _directional_view("202", "Y", ["S1"], route_type=route_type)
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    welcomes = [r for r in hof.stopreporter if r.name.startswith("~")]
+    assert len(welcomes) == 2
+    assert welcomes[0].busstopID != welcomes[1].busstopID
+    _assert_lists_resolve(hof, hof.infosystem[1])

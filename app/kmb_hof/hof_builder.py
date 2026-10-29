@@ -43,17 +43,23 @@ def _hof_display(text: str) -> str:
     return naming.hof_display(text)
 
 
+def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
+    """Route, type, and actual bounds of the views being built."""
+    selection = dir1_view.selection
+    bounds = "_".join(v.selection.bound for v in (dir1_view, dir2_view) if v is not None)
+    return f"{selection.route}_{selection.route_type}_{bounds}"
+
+
 def _stop_salt(
-    route_view: RouteView,
+    scope: str,
     stop_id: str,
     kind: Literal["autoskip", "ordinary"],
     dir1_seq: int | None,
     dir2_seq: int | None,
 ) -> str:
     """Salt shared by stopreporter creation and infosystem ID lookup."""
-    selection = route_view.selection
     seqs = "_".join("-" if seq is None else str(seq) for seq in (dir1_seq, dir2_seq))
-    return f"{selection.route}_{selection.route_type}_{stop_id}_{kind}_seq{seqs}"
+    return f"{scope}_{stop_id}_{kind}_seq{seqs}"
 
 
 def _validate_infosystem_references(
@@ -446,11 +452,15 @@ def build_hof_from_route(
         dir1_view = route_view
         dir2_view = None
 
+    salt_scope = _salt_scope(dir1_view, dir2_view)
+
     # Create or reuse HOF object
     if hof is None:
         route_str = f"{route_view.selection.route}-{route_view.selection.bound}"
         hof_name = name if name is not None else route_str
         hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
+    termini_mark = len(hof.termini)
+    stopreporter_mark = len(hof.stopreporter)
 
     # Build stop_id to StopRecord lookup for both views
     stop_lookup = {stop.stop_id: stop for stop in route_view.stops + route_view.control_stops}
@@ -707,7 +717,7 @@ def build_hof_from_route(
         autoskip_uuid = generate_busstop_uuid(
             name=autoskip_name,
             eng_display=eng_display,
-            salt=_stop_salt(route_view, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
+            salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
         )
 
         hof.add_stopreporter(
@@ -726,7 +736,7 @@ def build_hof_from_route(
         ordinary_uuid = generate_busstop_uuid(
             name=runtime_name,
             eng_display=eng_display,
-            salt=_stop_salt(route_view, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
+            salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
         )
 
         hof.add_stopreporter(
@@ -763,7 +773,7 @@ def build_hof_from_route(
         welcome_uuid = generate_busstop_uuid(
             name=welcome_name,
             eng_display=welcome_display,
-            salt=f"welcome_{terminus_code}"
+            salt=f"welcome_{salt_scope}_{terminus_code}"
         )
 
         hof.add_stopreporter(
@@ -795,7 +805,7 @@ def build_hof_from_route(
         thankyou_uuid = generate_busstop_uuid(
             name=thankyou_name,
             eng_display=thankyou_display,
-            salt=f"thankyou_{terminus_code}"
+            salt=f"thankyou_{salt_scope}_{terminus_code}"
         )
 
         hof.add_stopreporter(
@@ -843,7 +853,7 @@ def build_hof_from_route(
                 autoskip_uuid = generate_busstop_uuid(
                     name=autoskip_name,
                     eng_display=eng_display,
-                    salt=_stop_salt(route_view, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
+                    salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
                 )
                 stop_ids.append(autoskip_uuid)
 
@@ -858,7 +868,7 @@ def build_hof_from_route(
                 ordinary_uuid = generate_busstop_uuid(
                     name=runtime_name,
                     eng_display=eng_display,
-                    salt=_stop_salt(route_view, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
+                    salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
                 )
                 stop_ids.append(ordinary_uuid)
 
@@ -911,6 +921,19 @@ def build_hof_from_route(
             reason="No opposite direction view provided",
             suggested_value=""
         ))
+
+    try:
+        _validate_infosystem_references(
+            hof,
+            (
+                ("direction 1", stop_names_dir1, stop_ids_dir1),
+                ("direction 2", stop_names_dir2, stop_ids_dir2),
+            ),
+        )
+    except HOFBuilderError:
+        del hof.termini[termini_mark:]
+        del hof.stopreporter[stopreporter_mark:]
+        raise
 
     # Get terminus destinations based on normalized directions (Issue #5)
     # Use terminal served stop name_en as canonical; fallback to terminus.destination
@@ -1010,14 +1033,6 @@ def build_hof_from_route(
             reason="No fare data available for route",
             suggested_value="0.0"
         ))
-
-    _validate_infosystem_references(
-        hof,
-        (
-            ("direction 1", stop_names_dir1, stop_ids_dir1),
-            ("direction 2", stop_names_dir2, stop_ids_dir2),
-        ),
-    )
 
     hof.add_infosystem(
         hasid=True,
