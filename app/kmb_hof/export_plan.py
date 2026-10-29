@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView
-from app.kmb_hof.naming import build_naming_record
+from app.kmb_hof.naming import asset_stem, build_naming_record, welcome_name
 from app.kmb_hof.textures.common import normalize_output_name, safe_normalize_output_name
 
 
@@ -185,12 +185,24 @@ def build_project_export_plan(
     )
 
 
+def get_trip_key(route_view: RouteView) -> str | None:
+    """Per-trip key: the view's own terminus welcome name, else the route/terminal name."""
+    bound = route_view.selection.bound
+    terminus = next(
+        (t for t in route_view.termini if t.code.endswith(f"-{bound}")),
+        route_view.termini[0] if route_view.termini else None,
+    )
+    if terminus:
+        return asset_stem(welcome_name(terminus.route, terminus.code), "")
+    return get_route_dpip_name(route_view)
+
+
 def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """Get the per-trip DPIP_stop_name used as the 3_stop_mon/LONG_* key.
 
-    The key is the trip identity (``~<route>_<terminal-code>``), independent of
-    the welcome text. Routes without a thank-you terminal fall back to the first
-    ordinary stop's asset stem.
+    The key is the HOF welcome identity of the view's own terminus
+    (``~<route>_<terminus code>``), independent of the welcome text. Views without
+    termini use the route/terminal name, then the first ordinary stop's asset stem.
 
     Args:
         route_view: RouteView containing sequences and stops
@@ -198,9 +210,9 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     Returns:
         Trip identity key, or None if unavailable
     """
-    route_name = get_route_dpip_name(route_view)
-    if route_name:
-        return route_name
+    trip_key = get_trip_key(route_view)
+    if trip_key:
+        return trip_key
 
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),

@@ -15,7 +15,7 @@ from typing import Literal
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
 from . import naming
-from .export_plan import get_route_dpip_name, get_dpip_stop_name, get_welcome_stop, runtime_asset_path
+from .export_plan import get_dpip_stop_name, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
@@ -38,6 +38,7 @@ from .textures.dpip_basic import (
     generate_dpip_3stop_item,
     generate_dpip_5stop_item,
     generate_dpip_8word_item,
+    FIRST_STOP_PAGE,
     seed_dpip_trip_pages,
 )
 from .textures.dpip_long import (
@@ -96,32 +97,66 @@ def _served_hof_stop_names(
 
 
 def _unique_asset_targets(
-    route_view: RouteView, include_controls: bool = False
-) -> list[tuple[StopRecord, str, str]]:
-    """Return one (stop, runtime name, asset stem) per distinct asset stem."""
+    route_view: RouteView, family: str, include_controls: bool = False
+) -> tuple[list[tuple[StopRecord, str, str]], list[GenerationItemResult]]:
+    """Return one (stop, runtime name, asset stem) per runtime name, plus failures for
+    different runtime names that collapse to the same asset stem."""
     targets = []
-    seen = set()
+    conflicts = []
+    owners: dict[str, str] = {}
     for stop, runtime_name in _served_hof_stop_names(route_view, include_controls):
         stem = naming.asset_stem(runtime_name, stop.stop_id)
-        if stem not in seen:
-            seen.add(stem)
-            targets.append((stop, runtime_name, stem))
-    return targets
+        owner = owners.setdefault(stem, runtime_name)
+        if owner == runtime_name:
+            if all(t[2] != stem for t in targets):
+                targets.append((stop, runtime_name, stem))
+        else:
+            conflicts.append(GenerationItemResult(
+                family=family,
+                item_key=f"{stop.stop_id}:{runtime_name}",
+                status="failed",
+                output_paths=(),
+                warnings=(f"Asset stem '{stem}' for '{runtime_name}' collides with '{owner}'",),
+            ))
+    return targets, conflicts
+
+
+def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> list[GenerationItemResult]:
+    """Fail views whose per-trip texture key equals an earlier view's key."""
+    seen: dict[str, RouteView] = {}
+    conflicts = []
+    for view in route_views:
+        key = get_dpip_stop_name(view)
+        if key is None:
+            continue
+        if key in seen:
+            selection = view.selection
+            conflicts.append(GenerationItemResult(
+                family="dpip_trip_key",
+                item_key=f"{selection.route}_{selection.bound}_{selection.route_type}",
+                status="failed",
+                output_paths=(),
+                warnings=(f"Trip key '{key}' is already used by another route view and would overwrite its pages",),
+            ))
+        else:
+            seen[key] = view
+    return conflicts
 
 
 def _seed_trip_result(
     family: str,
     trip_dir: Path,
     templates: TemplateAssets,
+    leading_blanks: int,
     last_page: int,
     trailing_blanks: int,
     end_on_last: bool = False,
 ) -> list[GenerationItemResult]:
-    """Write the per-trip seed page and trailing pages once stop pages exist."""
-    if last_page < 1:
+    """Write seed and trailing pages when the last stop page was generated."""
+    if last_page < FIRST_STOP_PAGE:
         return []
     try:
-        paths = seed_dpip_trip_pages(trip_dir, templates, last_page, trailing_blanks, end_on_last)
+        paths = seed_dpip_trip_pages(trip_dir, templates, leading_blanks, last_page, trailing_blanks, end_on_last)
         return [GenerationItemResult(family, "seed_end", "complete", tuple(paths), ())]
     except Exception as exc:
         return [GenerationItemResult(family, "seed_end", "failed", (), (f"Seed/end pages failed: {exc}",))]
@@ -190,7 +225,9 @@ def _run_audio_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
+    targets, conflicts = _unique_asset_targets(route_view, "audio", include_controls=True)
+    results.extend(conflicts)
+    for stop, runtime_name, output_stem in targets:
         try:
             # Route through runtime_asset_path for correct OMSI structure
             target_path = runtime_asset_path("Sound", output_stem, staging_dir)
@@ -245,7 +282,9 @@ def _run_led8_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+    targets, conflicts = _unique_asset_targets(route_view, "led8")
+    results.extend(conflicts)
+    for stop, runtime_name, output_stem in targets:
         if not stop.name_tc.strip():
             continue
         
@@ -309,7 +348,9 @@ def _run_led6_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+    targets, conflicts = _unique_asset_targets(route_view, "led6")
+    results.extend(conflicts)
+    for stop, runtime_name, output_stem in targets:
         if not stop.name_tc.strip():
             continue
         
@@ -375,7 +416,7 @@ def _run_dpip_8word_family(
     welcome = get_welcome_stop(route_view)
     if welcome:
         welcome_tc, welcome_en = welcome
-        welcome_stem = get_route_dpip_name(route_view) or f"~{route_view.selection.route}"
+        welcome_stem = get_trip_key(route_view) or f"~{route_view.selection.route}"
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
@@ -394,17 +435,12 @@ def _run_dpip_8word_family(
         except Exception as exc:
             results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
     
-    seen_stems = set()
-    for stop in route_view.stops:
-        runtime_name = naming.runtime_name(naming.source_name(stop.name_en, stop.stop_id))
-        output_stem = naming.asset_stem(runtime_name, stop.stop_id)
-        if output_stem in seen_stems:
-            continue
-        seen_stems.add(output_stem)
-        
+    targets, conflicts = _unique_asset_targets(route_view, "dpip_8word")
+    results.extend(conflicts)
+    for stop, runtime_name, output_stem in targets:
         try:
             dpip_result = generate_dpip_8word_item(
-                stop_name=stop.name_en or stop.stop_id,
+                stop_name=runtime_name,
                 eng_text=stop.name_en,
                 chi_text=stop.name_tc.replace("~",""),
                 output_stem=output_stem,
@@ -427,7 +463,7 @@ def _run_dpip_8word_family(
             results.append(
                 GenerationItemResult(
                     family="dpip_8word",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status=status,
                     output_paths=output_paths,
                     warnings=warnings,
@@ -437,7 +473,7 @@ def _run_dpip_8word_family(
             results.append(
                 GenerationItemResult(
                     family="dpip_8word",
-                    item_key=stop.stop_id,
+                    item_key=f"{stop.stop_id}:{runtime_name}",
                     status="failed",
                     output_paths=(),
                     warnings=(f"DPIP 8-word generation failed: {exc}",),
@@ -493,7 +529,8 @@ def _run_dpip_3stop_family(
     
     # Generate assets for each stop in sequence order (skip non-stop records)
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
-    page_idx = 1
+    page_idx = FIRST_STOP_PAGE
+    last_page = 0
     for seq in route_view.sequences:
         # Skip section and annotation records
         if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
@@ -515,6 +552,7 @@ def _run_dpip_3stop_family(
                     warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            last_page = 0
             page_idx += 1
             continue
         
@@ -529,6 +567,7 @@ def _run_dpip_3stop_family(
                 templates=templates,
             )
             
+            last_page = page_idx if dpip_result.status != "failed" else 0
             results.append(
                 GenerationItemResult(
                     family="dpip_3stop",
@@ -539,6 +578,7 @@ def _run_dpip_3stop_family(
                 )
             )
         except Exception as exc:
+            last_page = 0
             results.append(
                 GenerationItemResult(
                     family="dpip_3stop",
@@ -551,7 +591,7 @@ def _run_dpip_3stop_family(
         
         page_idx += 1
     
-    results.extend(_seed_trip_result("dpip_3stop", target_dir, templates, page_idx - 1, 2))
+    results.extend(_seed_trip_result("dpip_3stop", target_dir, templates, 2, last_page, 2))
     return results
 
 
@@ -596,7 +636,8 @@ def _run_dpip_5stop_family(
     
     # Generate assets for each stop in sequence order (skip non-stop records)
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
-    page_idx = 1
+    page_idx = FIRST_STOP_PAGE
+    last_page = 0
     for seq in route_view.sequences:
         # Skip section and annotation records
         if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
@@ -618,6 +659,7 @@ def _run_dpip_5stop_family(
                     warnings=(f"Stop {seq.stop_id} not found in route_view.stops",),
                 )
             )
+            last_page = 0
             page_idx += 1
             continue
         
@@ -636,6 +678,7 @@ def _run_dpip_5stop_family(
                 templates=templates,
             )
             
+            last_page = page_idx if dpip_result.status != "failed" else 0
             results.append(
                 GenerationItemResult(
                     family="dpip_5stop",
@@ -646,6 +689,7 @@ def _run_dpip_5stop_family(
                 )
             )
         except Exception as exc:
+            last_page = 0
             results.append(
                 GenerationItemResult(
                     family="dpip_5stop",
@@ -659,7 +703,7 @@ def _run_dpip_5stop_family(
         page_idx += 1
     
     target_dir = runtime_asset_path("LONG_5_stop", dpip_stop_name, staging_dir, page_index=1).parent
-    results.extend(_seed_trip_result("dpip_5stop", target_dir, templates, page_idx - 1, 4, end_on_last=True))
+    results.extend(_seed_trip_result("dpip_5stop", target_dir, templates, 1, last_page, 4, end_on_last=True))
     return results
 
 
@@ -1470,6 +1514,13 @@ def run_generation_multi(
         hof_unresolved = []
         
         hof_processed_views: set[int] = set()
+
+        trip_families = {
+            "dpip_3stop", "dpip_5stop", "dpip_long_route",
+            "dpip_long_color", "dpip_long_dot", "dpip_long_stop_list",
+        }
+        if options.families & trip_families:
+            all_results.extend(_trip_key_conflicts(route_views))
 
         for route_view in route_views:
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"

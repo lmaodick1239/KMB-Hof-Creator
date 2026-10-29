@@ -373,7 +373,7 @@ class TestRuntimeAssetStems:
         stems = self._capture_audio(monkeypatch)
         view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate")])
         generation._run_audio_family(view, tmp_path, tmp_path)
-        assert stems == ["_Pier Gate", "Pier Gate"]
+        assert stems == ["_Pier@Gate", "Pier@Gate"]
 
     def test_one_audio_output_per_semantic_identity(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
@@ -438,5 +438,82 @@ class TestRuntimeAssetStems:
         templates = SimpleNamespace(dpip_rail=rail)
         view = _stem_view([StopRecord("S001", name_tc="", name_en="Pier")])
         results = generation._run_dpip_8word_family(view, fonts, templates, tmp_path)
-        assert [r.status for r in results] == ["complete"]
-        assert results[0].output_paths[0].read_bytes() == rail.read_bytes()
+        assert [r.status for r in results] == ["complete", "complete"]
+        assert all(r.output_paths[0].read_bytes() == rail.read_bytes() for r in results)
+
+
+class TestStemCollisionsAndTripKeys:
+    def test_distinct_identities_sharing_a_stem_are_reported(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from app.kmb_hof import generation
+
+        stems = []
+
+        def fake(**kwargs):
+            stems.append(kwargs["target_path"].stem)
+            return SimpleNamespace(status="complete", output_path=kwargs["target_path"], warnings=())
+
+        monkeypatch.setattr(generation, "assemble_audio", fake)
+        view = _stem_view([
+            StopRecord("S001", name_tc="一", name_en="Pier:Gate"),
+            StopRecord("S002", name_tc="二", name_en="Pier Gate"),
+        ])
+        results = generation._run_audio_family(view, tmp_path, tmp_path)
+        assert stems == ["_Pier Gate", "Pier Gate"]
+        failed = [r for r in results if r.status == "failed"]
+        assert [r.item_key for r in failed] == ["S002:_Pier Gate", "S002:Pier Gate"]
+        assert "collides" in failed[0].warnings[0]
+
+    def test_8word_emits_autoskip_and_ordinary_stems(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        stems = []
+
+        def spy(*args, **kwargs):
+            stems.append(kwargs["output_stem"])
+            return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+        monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate")])
+        generation._run_dpip_8word_family(view, object(), object(), tmp_path)
+        assert stems == ["_Pier@Gate", "Pier@Gate"]
+
+    def test_trip_key_is_the_hof_welcome_name(self):
+        from app.kmb_hof import naming
+        from app.kmb_hof.export_plan import get_dpip_stop_name
+        from app.kmb_hof.models import TerminusRecord
+
+        view = _trip_view("Origin")
+        view = RouteView(
+            selection=view.selection, stops=view.stops, sequences=view.sequences,
+            termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
+        )
+        assert get_dpip_stop_name(view) == naming.welcome_name("101", "101-O") == "~101_101-O"
+
+    def test_circular_route_bounds_get_distinct_trip_keys(self):
+        from app.kmb_hof.export_plan import get_dpip_stop_name
+        from app.kmb_hof.models import TerminusRecord
+
+        def view(bound):
+            base = _trip_view("Origin")
+            return RouteView(
+                selection=RouteSelection("285A", bound, "1"), stops=base.stops, sequences=base.sequences,
+                termini=(TerminusRecord(code=f"285A-{bound}", route="285A", destination=bound),),
+            )
+
+        assert get_dpip_stop_name(view("火炭駿洋")) != get_dpip_stop_name(view("駿洋火炭"))
+
+    def test_shared_trip_key_across_views_is_reported(self):
+        from app.kmb_hof import generation
+        from app.kmb_hof.models import TerminusRecord
+
+        def view(route_type):
+            base = _trip_view("Origin")
+            return RouteView(
+                selection=RouteSelection("101", "O", route_type), stops=base.stops, sequences=base.sequences,
+                termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
+            )
+
+        conflicts = generation._trip_key_conflicts((view("1"), view("2")))
+        assert [(r.status, r.item_key) for r in conflicts] == [("failed", "101_O_2")]
+        assert generation._trip_key_conflicts((view("1"),)) == []

@@ -612,7 +612,7 @@ def build_hof_from_route(
         terminus_code = terminus_rec.code
 
         # Welcome record: ~<route>_<terminus-code>
-        welcome_name = f"~{route_code}_{terminus_code}"
+        welcome_name = naming.welcome_name(route_code, terminus_code)
         welcome_display = _hof_display(terminus_rec.welcome_display)
 
         if not welcome_display:
@@ -735,7 +735,7 @@ def build_hof_from_route(
     # Add terminus records for direction 1 (Issue #9)
     for terminus_rec in termini:
         if _terminus_owned_by(terminus_rec, dir1_view):
-            welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
+            welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
             thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
             stop_names_dir1.insert(0, welcome_name)
             stop_ids_dir1.insert(0, name_to_busstopid[welcome_name])
@@ -749,7 +749,7 @@ def build_hof_from_route(
         # Add terminus records for direction 2 (Issue #9)
         for terminus_rec in termini:
             if _terminus_owned_by(terminus_rec, dir2_view):
-                welcome_name = f"~{terminus_rec.route}_{terminus_rec.code}"
+                welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
                 thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
                 stop_names_dir2.insert(0, welcome_name)
                 stop_ids_dir2.insert(0, name_to_busstopid[welcome_name])

@@ -164,9 +164,11 @@ def runtime_name(source_name: str) -> str:
 def asset_stem(runtime_name: str, fallback_id: str) -> str:
     """Convert runtime name to filesystem-safe asset stem.
     
-    Removes all non-alphanumeric characters, collapses whitespace, strips edges.
+    Replaces path-unsafe characters with spaces and keeps every other character,
+    so marker-bearing runtime names (@, ~, !, #) map to the same file stem.
     A leading autoskip underscore is kept so autoskip and ordinary stems differ.
-    Falls back to fallback_id if result is empty, unsafe, or reserved.
+    Falls back to fallback_id if the result has no ASCII alphanumeric, is unsafe,
+    or is reserved.
     
     Args:
         runtime_name: HOF runtime name from runtime_name()
@@ -178,8 +180,8 @@ def asset_stem(runtime_name: str, fallback_id: str) -> str:
     Examples:
         >>> asset_stem("Central Station North", "S001")
         'Central Station North'
-        >>> asset_stem("Ferry-Pier/Terminal", "S001")
-        'Ferry Pier Terminal'
+        >>> asset_stem("Ferry@Pier/Terminal", "S001")
+        'Ferry@Pier Terminal'
         >>> asset_stem("@|~", "S001")
         'S001'
     """
@@ -193,8 +195,7 @@ def asset_stem(runtime_name: str, fallback_id: str) -> str:
     if ".." in runtime_name:
         return fallback_id
     
-    # Remove all non-alphanumeric (except spaces)
-    normalized = re.sub(r'[^a-zA-Z0-9\s]', ' ', runtime_name)
+    normalized = re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', runtime_name)
     
     # Collapse multiple spaces to single space
     normalized = re.sub(r'\s+', ' ', normalized)
@@ -202,7 +203,7 @@ def asset_stem(runtime_name: str, fallback_id: str) -> str:
     # Strip leading/trailing whitespace
     normalized = normalized.strip()
     
-    if not normalized:
+    if not re.search(r'[a-zA-Z0-9]', normalized):
         return fallback_id
     
     # Check for reserved names (Windows)
@@ -216,6 +217,11 @@ def asset_stem(runtime_name: str, fallback_id: str) -> str:
         return fallback_id
     
     return normalized
+
+
+def welcome_name(route: str, code: str) -> str:
+    """HOF welcome identity and per-trip texture key for a route terminus."""
+    return f"~{route}_{code}"
 
 
 def build_naming_record(

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.kmb_hof.generation import run_generation, run_generation_multi
+from app.kmb_hof.hof_builder import build_hof_from_route
 from app.kmb_hof.models import (
     FareDataset,
     FareRecord,
@@ -669,7 +670,6 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
         generation, "generate_dpip_long_route",
         lambda **kw: generation.DPIPLongItemResult(output_path=write(kw["target_path"]), status="complete"),
     )
-    long_name = "~101_TPC"
     for name in ("color", "dot", "stop_list"):
         monkeypatch.setattr(
             generation, f"generate_dpip_long_{name}",
@@ -689,7 +689,7 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
             lambda target_path, **kw: [SimpleNamespace(output_path=write(target_path, (8, 8)), status="complete", warnings=())],
         )
 
-    def view(origin_en):
+    def view():
         return RouteView(
             selection=RouteSelection("101", "O", "1"),
             stops=(
@@ -705,6 +705,7 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
             termini=(),
         )
 
+    trip_key = "~101_TPC"
     options = GenerationOptions(
         display_system="Hanover",
         families=frozenset({
@@ -718,7 +719,7 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     )
     fare_dataset = FareDataset(routes=(), source_url="https://example.com", source_sha256="abc", cache_status="fresh")
     report = run_generation_multi(
-        route_views=(view("Origin One"),),
+        route_views=(view(),),
         fare_dataset=fare_dataset,
         options=options,
         workbook_metadata={"source_id": "test", "sha256": "def", "cache_status": "fresh"},
@@ -732,13 +733,54 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     ]
 
     dpip = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "DPIP_data_Microsoft_JhengHei"
-    names3 = sorted(p.name for p in (dpip / "3_stop_mon" / long_name).iterdir())
-    assert names3 == ["00.png", "01.png", "02.png", "03.png", "04.png"]
-    names5 = sorted(p.name for p in (dpip / "LONG_5_stop" / long_name).iterdir())
-    assert names5 == ["00.png", "01.png", "02.png", "03.png", "04.png", "05.png", "06.png"]
+    names3 = sorted(p.name for p in (dpip / "3_stop_mon" / trip_key).iterdir())
+    assert names3 == ["00.png", "01.png", "02.png", "03.png", "04.png", "05.png"]
+    names5 = sorted(p.name for p in (dpip / "LONG_5_stop" / trip_key).iterdir())
+    assert names5 == ["00.png", "02.png", "03.png", "04.png", "05.png", "06.png", "07.png"]
     for family in ("LONG_route", "LONG_base_color", "LONG_dot", "LONG_stop_list"):
-        assert (dpip / family / f"{long_name}.png").exists()
+        assert (dpip / family / f"{trip_key}.png").exists()
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
-    assert sorted(p.name for p in sound.iterdir()) == [
-        "Origin Gate.wav", "Tai Po Centre.wav", "_Origin Gate.wav", "_Tai Po Centre.wav",
-    ]
+    stems = {p.stem for p in sound.iterdir()}
+    assert stems == {"Origin@Gate", "Tai Po Centre", "_Origin@Gate", "_Tai Po Centre"}
+    hof_names = {s.name for s in build_hof_from_route(view()).hof.stopreporter}
+    assert stems <= hof_names
+
+
+def test_run_generation_multi_reports_shared_trip_key(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.kmb_hof import generation
+
+    monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(generation, "check_template_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(
+        generation, "generate_dpip_long_route",
+        lambda **kw: generation.DPIPLongItemResult(output_path=kw["target_path"], status="complete"),
+    )
+
+    def view(route_type):
+        return RouteView(
+            selection=RouteSelection("101", "O", route_type),
+            stops=(StopRecord("S001", name_en="A"),),
+            sequences=(SequenceRecord("101", "O", route_type, 1, "S001", record_kind="stop"),),
+            termini=(TerminusRecord("101-O", "101", "A"),),
+        )
+
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"dpip_long_route"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    report = run_generation_multi(
+        route_views=(view("1"), view("2")),
+        fare_dataset=FareDataset(routes=(), source_url="https://example.com", source_sha256="abc", cache_status="fresh"),
+        options=options,
+        workbook_metadata={"source_id": "test", "sha256": "def", "cache_status": "fresh"},
+    )
+    conflicts = [i for i in report.items if i.family == "dpip_trip_key"]
+    assert [(i.status, i.item_key) for i in conflicts] == [("failed", "101_O_2")]

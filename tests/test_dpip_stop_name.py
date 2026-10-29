@@ -171,8 +171,7 @@ def test_get_dpip_stop_name_with_separator_in_name():
     
     dpip_stop_name = get_dpip_stop_name(route_view)
     
-    # Should normalize @ separator to space
-    assert dpip_stop_name == "Admiralty Station Line 2"
+    assert dpip_stop_name == "Admiralty Station@Line 2"
 
 
 def test_get_dpip_stop_name_empty_sequences():

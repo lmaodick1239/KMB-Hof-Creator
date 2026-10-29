@@ -160,7 +160,7 @@ def generate_dpip_8word_item(
             output_path = base_path.parent / f"{stem}_{idx + 1}{ext}"
         
         # Use rail template for empty pages
-        if word == "":
+        if not word.strip():
             try:
                 shutil.copyfile(templates.dpip_rail, output_path)
                 results.append(DPIPItemResult(output_path=output_path, status="complete"))
@@ -418,23 +418,28 @@ def generate_dpip_5stop_item(
         )
 
 
+FIRST_STOP_PAGE = 2
+END_OVERLAY_ORIGIN = (0, 550)
+
+
 def seed_dpip_trip_pages(
     trip_dir: Path,
     templates: TemplateAssets,
+    leading_blanks: int,
     last_page: int,
     trailing_blanks: int,
     end_on_last: bool = False,
 ) -> list[Path]:
-    """Write the per-trip seed page (00) and the pages after the last stop."""
-    written = [trip_dir / "00.png"]
-    shutil.copyfile(templates.dpip_3stop_blank, written[0])
-    last = trip_dir / f"{last_page:02d}.png"
-    if end_on_last and last.exists():
-        page = Image.open(last).convert("RGB")
-        page.paste(Image.open(templates.dpip_5stop_end).convert("RGB"), (0, 550))
-        page.save(last)
-    for page_index in range(last_page + 1, last_page + 1 + trailing_blanks):
+    """Write blank seed pages 00.. and blank pages after the last stop (reference copy_3stop/copy_5stop)."""
+    written = []
+    for page_index in [*range(leading_blanks), *range(last_page + 1, last_page + 1 + trailing_blanks)]:
         blank = trip_dir / f"{page_index:02d}.png"
         shutil.copyfile(templates.dpip_3stop_blank, blank)
         written.append(blank)
+    if end_on_last:
+        last = trip_dir / f"{last_page:02d}.png"
+        with Image.open(last) as opened, Image.open(templates.dpip_5stop_end) as end:
+            page = opened.convert("RGB")
+            page.paste(end.convert("RGB"), END_OVERLAY_ORIGIN)
+        page.save(last)
     return written

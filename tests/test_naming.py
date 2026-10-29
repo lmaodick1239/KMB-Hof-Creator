@@ -250,8 +250,8 @@ def test_asset_stem_basic():
 
 
 def test_asset_stem_removes_special():
-    """Test special characters removed."""
-    assert asset_stem("Central-Station/North", "S001") == "Central Station North"
+    """Test path-unsafe characters replaced, legal punctuation kept."""
+    assert asset_stem("Central-Station/North", "S001") == "Central-Station North"
 
 
 def test_asset_stem_collapse_whitespace():
@@ -275,7 +275,7 @@ def test_asset_stem_whitespace_fallback():
 
 
 def test_asset_stem_becomes_empty_fallback():
-    """Test runtime_name that normalizes to empty uses fallback."""
+    """Test runtime_name with nothing alphanumeric uses fallback."""
     assert asset_stem("@|~-/", "S001") == "S001"
 
 
@@ -303,7 +303,8 @@ def test_asset_stem_filesystem_safe():
     """Test result is filesystem-safe."""
     # Runtime name with special chars -> safe stem
     result = asset_stem("Central!@#$%Station", "S001")
-    assert result == "Central Station"
+    assert result == "Central!@#$%Station"
+    assert asset_stem('A|B/C\\D:E*F?G"H<I>J', "S001") == "A B C D E F G H I J"
 
 
 # ============================================================================
@@ -322,13 +323,13 @@ def test_asset_stem_is_filesystem_safe_distinct_from_runtime():
     stem = asset_stem(runtime, "S001")
     
     assert runtime == "Central@Station@North@"
-    assert stem == "Central Station North"
+    assert stem == "Central@Station@North@"
     
     runtime2 = runtime_name("Ferry@Pier")
     stem2 = asset_stem(runtime2, "S001")
     
     assert runtime2 == "Ferry@Pier"
-    assert stem2 == "Ferry Pier"
+    assert stem2 == "Ferry@Pier"
 
 
 # ============================================================================
@@ -356,7 +357,7 @@ def test_build_naming_record_with_markers():
     assert rec.display_name == "Central@Station@North"
     assert rec.clean_en == "Central Station North"
     assert rec.clean_tc == "中環車站"
-    assert rec.asset_stem == "Central Station North"
+    assert rec.asset_stem == "Central@Station@North@"
 
 
 def test_build_naming_record_empty_english():
@@ -384,8 +385,8 @@ def test_build_naming_record_two_at_markers():
     assert rec.clean_en == "Ferry Pier"
     # Clean TC removes @
     assert rec.clean_tc == "天星碼頭"
-    # Asset stem is clean
-    assert rec.asset_stem == "Ferry Pier"
+    # Asset stem matches the runtime name
+    assert rec.asset_stem == "Ferry@Pier"
 
 
 def test_build_naming_record_frozen():
@@ -452,9 +453,9 @@ def test_naming_record_exposes_downstream_values():
     assert isinstance(rec.clean_tc, str)
     assert rec.clean_tc == "中環車站北角"
     
-    # Filesystem-safe asset name
+    # Filesystem-safe asset name keeps legal markers
     assert isinstance(rec.asset_stem, str)
-    assert rec.asset_stem == "Central Station North MTR"
+    assert rec.asset_stem == "Central@Station~North!(MTR)"
 
 
 # ============================================================================
@@ -489,10 +490,21 @@ def test_source_name_preserves_exact_input():
 
 
 def test_asset_stem_preserves_autoskip_prefix_distinct_from_ordinary():
-    assert asset_stem("_Central@Station", "S001") == "_Central Station"
-    assert asset_stem("Central@Station", "S001") == "Central Station"
+    assert asset_stem("_Central@Station", "S001") == "_Central@Station"
+    assert asset_stem("Central@Station", "S001") == "Central@Station"
 
 
 def test_asset_stem_autoskip_fallback_keeps_prefix():
     assert asset_stem("_中環", "S001") == "_S001"
     assert asset_stem("_", "S001") == "_S001"
+
+
+def test_asset_stem_matches_runtime_name_for_marker_bearing_identities():
+    for name in ("Origin@Gate", "NGAU TAU KOK@STATION", "Pier@Gate@Park@", "~101_101-O", "_CHI KIANG ST.@PLAYGROUND", "KWUN TONG GOV'T@PRIMARY"):
+        assert asset_stem(name, "S001") == name
+
+
+def test_welcome_name_is_route_and_terminus_code():
+    from app.kmb_hof.naming import welcome_name
+
+    assert welcome_name("101", "101-O") == "~101_101-O"

@@ -382,10 +382,11 @@ def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeyp
 
     results = generation._run_dpip_8word_family(route_view, object(), object(), tmp_path)
 
-    assert [r.warnings for r in results] == [()] * 2
-    assert [r.status for r in results] == ["complete", "complete"]
-    assert [c["eng_text"] for c in calls] == ["Central Ferry Pier"] * 2
-    assert [c["chi_text"] for c in calls] == ["中環碼頭"] * 2
+    assert [r.warnings for r in results] == [()] * 3
+    assert [r.status for r in results] == ["complete"] * 3
+    assert [c["eng_text"] for c in calls] == ["Central Ferry Pier"] * 3
+    assert [c["chi_text"] for c in calls] == ["中環碼頭"] * 3
+    assert [c["output_stem"] for c in calls[1:]] == ["_Central Ferry Pier", "Central Ferry Pier"]
 
 
 def test_run_generation_disabled_family(
