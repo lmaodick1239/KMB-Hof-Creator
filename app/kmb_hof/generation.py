@@ -138,6 +138,7 @@ def _stem_conflicts(route_view: RouteView) -> list[GenerationItemResult]:
                 f"Asset stem '{stem}' for '{runtime_name}' (stop {stop.stop_id}) "
                 f"collides with '{owner_name}' (stop {owner_stop.stop_id})",
             ),
+            selection=selection,
         ))
     return results
 
@@ -158,6 +159,7 @@ def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, Generat
                 status="failed",
                 output_paths=(),
                 warnings=(f"Trip key '{key}' is already used by another route view; its trip textures were skipped",),
+                selection=selection,
             )
         else:
             seen.add(key)
@@ -1538,7 +1540,13 @@ def run_generation_multi(
         trip_blocked = _trip_key_conflicts(route_views) if options.families & trip_families else {}
         all_results.extend(trip_blocked.values())
 
+        def tag(start: int, selection) -> None:
+            for index in range(start, len(all_results)):
+                if all_results[index].selection is None:
+                    all_results[index] = replace(all_results[index], selection=selection)
+
         for route_view in route_views:
+            view_start = len(all_results)
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
             trip_ok = id(route_view) not in trip_blocked
             if options.families & {"audio", "led8", "led6", "dpip_8word"}:
@@ -1701,10 +1709,7 @@ def run_generation_multi(
             
             # HOF family - accumulate into project-level HOF
             # For paired routes, process only once (on the first route of the pair)
-            if "hof" in options.families:
-                if id(route_view) in hof_processed_views:
-                    continue
-
+            if "hof" in options.families and id(route_view) not in hof_processed_views:
                 try:
                     opposite_view = _unique_opposite_view(route_view, route_views)
                     if opposite_view is not None:
@@ -1755,6 +1760,8 @@ def run_generation_multi(
                             warnings=(f"HOF accumulation failed for {route_prefix}: {exc}",),
                         )
                     )
+
+            tag(view_start, route_view.selection)
         
         # Export accumulated project-level HOF
         if "hof" in options.families and accumulated_hof is not None:
@@ -1845,40 +1852,37 @@ def _publish_valid_items(
     Returns:
         List of GenerationItemResult with published paths
     """
+    import os
     import shutil
     
     published_items = []
     
     for item in items:
-        if item.status in ("complete", "partial") and item.output_paths:
-            published_paths = []
-            for output_path in item.output_paths:
-                if output_path.exists():
-                    # Determine target folder
-                    relative_path = output_path.relative_to(staging_dir)
-                    target_path = project_root / relative_path
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    
-                    # Copy to target
-                    shutil.copy2(output_path, target_path)
-                    published_paths.append(target_path)
-                else:
-                    # Keep original path if file doesn't exist
-                    published_paths.append(output_path)
-            
-            # Create new item with published paths
-            published_items.append(
-                GenerationItemResult(
-                    family=item.family,
-                    item_key=item.item_key,
-                    status=item.status,
-                    output_paths=tuple(published_paths),
-                    warnings=item.warnings,
-                )
-            )
-        else:
-            # Keep items with no outputs or failed status as-is
+        if item.status not in ("complete", "partial") or not item.output_paths:
             published_items.append(item)
+            continue
+        published_paths = []
+        warnings = list(item.warnings)
+        for output_path in item.output_paths:
+            target_path = project_root / output_path.relative_to(staging_dir)
+            temp_target = target_path.with_name(f"{target_path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(output_path, temp_target)
+                os.replace(temp_target, target_path)
+                published_paths.append(target_path)
+            except OSError as exc:
+                temp_target.unlink(missing_ok=True)
+                warnings.append(f"Not published: {target_path.name}: {exc}")
+        if not published_paths:
+            status = "failed"
+        elif len(published_paths) < len(item.output_paths):
+            status = "partial"
+        else:
+            status = item.status
+        published_items.append(
+            replace(item, status=status, output_paths=tuple(published_paths), warnings=tuple(warnings))
+        )
     
     return published_items
 

@@ -1880,3 +1880,111 @@ def test_single_and_multi_manifests_share_fare_summary(
     route_info = json.loads(multi.manifest_path.read_text(encoding="utf-8"))["routes"][0]
     for key in ("full_fare", "resolved_section_fares", "unresolved_section_fares"):
         assert route_info[key] == single_manifest[key]
+
+
+def _audio_options(project, audio, assets):
+    return GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"audio"}),
+        audio_root=audio,
+        asset_root=assets,
+        project_root=project,
+        reviewed_hof_values={},
+    )
+
+
+def test_multi_route_report_identifies_each_route_outcome(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, sample_fare_dataset, workbook_metadata
+):
+    def view(route):
+        return RouteView(
+            selection=RouteSelection(route=route, bound="O", route_type="1"),
+            stops=sample_stops[:1],
+            sequences=(SequenceRecord(route=route, bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),),
+        )
+
+    views = (view("101"), view("102"))
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+
+    assert report.selections == (views[0].selection, views[1].selection)
+    assert {item.selection for item in report.items} == {views[0].selection, views[1].selection}
+    with pytest.raises(ValueError):
+        report.selection
+
+
+def test_single_route_report_keeps_selection(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata
+):
+    report = run_generation_multi(
+        route_views=(sample_route_view,),
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+    assert report.selection == sample_route_view.selection
+
+
+def test_failed_publication_is_not_reported_as_current_output(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    options = _audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir)
+    kwargs = dict(route_view=sample_route_view, fare_dataset=sample_fare_dataset, options=options, workbook_metadata=workbook_metadata)
+    run_generation(**kwargs)
+    previous = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "Central Ferry Pier.wav"
+    assert previous.exists()
+    previous_bytes = previous.read_bytes()
+
+    real_copy = shutil.copy2
+
+    def failing_copy(src, dst, *args, **kw):
+        if "Central Ferry Pier" in str(dst):
+            raise OSError("disk full")
+        return real_copy(src, dst, *args, **kw)
+
+    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    report = run_generation(**kwargs)
+
+    failed = [i for i in report.items if i.item_key.startswith("S001:")]
+    assert failed and all(i.status == "failed" and i.output_paths == () for i in failed)
+    assert any("disk full" in w for i in failed for w in i.warnings)
+    manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
+    claimed = [p for i in manifest["output_items"] for p in i["output_paths"] + list(i["output_hashes"])]
+    assert not any("Central Ferry Pier" in p for p in claimed)
+    assert any("Admiralty Station" in p for p in claimed)
+    assert previous.read_bytes() == previous_bytes
+    assert list(previous.parent.glob("*.tmp")) == []
+
+
+def test_missing_staged_output_is_not_reported_as_published(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
+):
+    from app.kmb_hof import generation
+
+    real_audio = generation._run_audio_family
+
+    def audio_then_lose_staged(*args, **kw):
+        results = real_audio(*args, **kw)
+        for item in results:
+            if item.item_key.startswith("S001:"):
+                for p in item.output_paths:
+                    p.unlink()
+        return results
+
+    monkeypatch.setattr(generation, "_run_audio_family", audio_then_lose_staged)
+    report = run_generation(
+        route_view=sample_route_view,
+        fare_dataset=sample_fare_dataset,
+        options=_audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir),
+        workbook_metadata=workbook_metadata,
+    )
+
+    lost = [i for i in report.items if i.item_key.startswith("S001:")]
+    assert lost and all(i.status == "failed" and i.output_paths == () for i in lost)
+    for item in report.items:
+        for p in item.output_paths:
+            assert p.exists() and ".staging_" not in str(p)

@@ -143,6 +143,7 @@ class GenerationItemResult:
     status: Literal["complete", "partial", "failed", "skipped"]
     output_paths: tuple[Path, ...] = ()
     warnings: tuple[str, ...] = ()
+    selection: RouteSelection | None = None
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,9 @@ class GenerationReport:
     
     @property
     def selection(self) -> RouteSelection:
-        """Backward compatibility: return first selection."""
+        """The run's only selection; multi-route reports expose ``selections`` and per-item ``selection``."""
+        if len(self.selections) > 1:
+            raise ValueError("Report covers multiple routes; use selections or item.selection")
         return self.selections[0] if self.selections else RouteSelection("", "", "")
 
 
