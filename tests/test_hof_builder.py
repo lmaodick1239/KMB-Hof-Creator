@@ -2549,3 +2549,71 @@ def test_blank_and_control_rows_stay_in_hof_stoprecords():
     names = {record.name for record in result.hof.stopreporter}
     assert {"BLANK00001", "_BLANK00001", "Attention", "_Attention"} <= names
     assert {"One", "_One", "Two", "_Two"} <= names
+
+
+def _directional_view(route, bound, stop_ids, route_type="bus", names=None):
+    names = names or {}
+    stops = tuple(StopRecord(sid, name_en=names.get(sid, sid)) for sid in dict.fromkeys(stop_ids))
+    sequences = tuple(
+        SequenceRecord(route, bound, route_type, n, sid, record_kind="stop")
+        for n, sid in enumerate(stop_ids, start=1)
+    )
+    termini = (TerminusRecord(code=f"{route}-{bound}", route=route, destination=bound,
+                              welcome_display=f"Welcome {bound}", thank_you_display=f"Thanks {bound}"),)
+    return RouteView(selection=RouteSelection(route, bound, route_type), stops=stops,
+                     sequences=sequences, termini=termini)
+
+
+def _assert_lists_resolve(hof, info):
+    records = {(r.name, r.busstopID) for r in hof.stopreporter}
+    assert len({r.busstopID for r in hof.stopreporter}) == len(hof.stopreporter)
+    for lst in (info.busstop_list1_class, info.busstop_list2_class):
+        assert len(lst._busstops) == len(lst.bustops_withid)
+        for name, stop_id in zip(lst._busstops, lst.bustops_withid):
+            assert (name, stop_id) in records, f"{name} {stop_id} does not resolve"
+
+
+def test_paired_views_sharing_stops_resolve_every_infosystem_id():
+    y = _directional_view("202", "Y", ["S1", "S2", "S3"])
+    z = _directional_view("202", "Z", ["S3", "S2", "S1"])
+    result = build_hof_from_route(y, opposite_view=z, termini=y.termini + z.termini)
+    info = result.hof.infosystem[0]
+    _assert_lists_resolve(result.hof, info)
+    assert info.busstop_list1_class._busstops[1:-1] == ["_S1", "S1", "_S2", "S2", "_S3", "S3"]
+    assert info.busstop_list2_class._busstops[1:-1] == ["_S3", "S3", "_S2", "S2", "_S1", "S1"]
+
+
+def test_paired_views_with_repeated_shared_stop_resolve_every_infosystem_id():
+    y = _directional_view("202", "Y", ["S1", "S2", "S1"])
+    z = _directional_view("202", "Z", ["S1", "S2"])
+    result = build_hof_from_route(y, opposite_view=z, termini=y.termini + z.termini)
+    _assert_lists_resolve(result.hof, result.hof.infosystem[0])
+
+
+def test_same_stop_on_different_routes_gets_distinct_ids_in_one_hof():
+    hof = None
+    for route in ("101", "102"):
+        view = _directional_view(route, "Y", ["S1", "S2"])
+        hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
+    _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def test_duplicate_stopreporter_id_is_rejected_with_name_and_id():
+    view = _directional_view("101", "Y", ["S1"])
+    hof = build_hof_from_route(view, termini=view.termini).hof
+    with pytest.raises(HOFBuilderError, match=r"Duplicate .*_S1"):
+        build_hof_from_route(view, termini=view.termini, hof=hof)
+
+
+@pytest.mark.parametrize(
+    "opposite",
+    [
+        _directional_view("303", "Z", ["S1"]),
+        _directional_view("202", "Z", ["S1"], route_type="night"),
+        _directional_view("202", "Y", ["S1"]),
+    ],
+)
+def test_opposite_view_must_match_route_type_and_differ_in_bound(opposite):
+    view = _directional_view("202", "Y", ["S1"])
+    with pytest.raises(HOFBuilderError, match="opposite"):
+        build_hof_from_route(view, opposite_view=opposite)

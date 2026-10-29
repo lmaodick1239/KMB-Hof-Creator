@@ -43,6 +43,45 @@ def _hof_display(text: str) -> str:
     return naming.hof_display(text)
 
 
+def _stop_salt(
+    route_view: RouteView,
+    stop_id: str,
+    kind: Literal["autoskip", "ordinary"],
+    dir1_seq: int | None,
+    dir2_seq: int | None,
+) -> str:
+    """Salt shared by stopreporter creation and infosystem ID lookup."""
+    selection = route_view.selection
+    seqs = "_".join("-" if seq is None else str(seq) for seq in (dir1_seq, dir2_seq))
+    return f"{selection.route}_{selection.route_type}_{stop_id}_{kind}_seq{seqs}"
+
+
+def _validate_infosystem_references(
+    hof: HOF_Hanover,
+    lists: tuple[tuple[str, list[str], list[str]], ...],
+) -> None:
+    """Reject duplicate stopreporter IDs and infosystem entries that do not resolve."""
+    names_by_id: dict[str, str] = {}
+    for record in hof.stopreporter:
+        if record.busstopID in names_by_id:
+            raise HOFBuilderError(
+                f"Duplicate stopreporter ID {record.busstopID} for {record.name!r} "
+                f"(already used by {names_by_id[record.busstopID]!r})"
+            )
+        names_by_id[record.busstopID] = record.name
+    for label, names, ids in lists:
+        if len(names) != len(ids):
+            raise HOFBuilderError(
+                f"Infosystem {label} has {len(names)} names but {len(ids)} IDs"
+            )
+        for name, busstop_id in zip(names, ids):
+            if names_by_id.get(busstop_id) != name:
+                raise HOFBuilderError(
+                    f"Infosystem {label} entry {name!r} with ID {busstop_id} "
+                    "does not resolve to a matching stopreporter"
+                )
+
+
 def _get_audio_duration_seconds(audio_path: Path) -> int:
     """
     Get duration of audio file in seconds.
@@ -348,6 +387,16 @@ def build_hof_from_route(
     dir2_view: RouteView | None = None
 
     if opposite_view is not None:
+        route_sel, opposite_sel = route_view.selection, opposite_view.selection
+        if (
+            (route_sel.route, route_sel.route_type) != (opposite_sel.route, opposite_sel.route_type)
+            or route_sel.bound == opposite_sel.bound
+        ):
+            raise HOFBuilderError(
+                f"Cannot pair {route_sel.route}-{route_sel.bound} ({route_sel.route_type}) with "
+                f"opposite view {opposite_sel.route}-{opposite_sel.bound} ({opposite_sel.route_type}): "
+                "route and type must match and bounds must differ"
+            )
         # Classify bounds
         def classify_bound(bound: str) -> tuple[Literal["outbound", "inbound", "unknown"], str]:
             """Return (category, normalized_key) for bound sorting."""
@@ -514,6 +563,7 @@ def build_hof_from_route(
     # Track each occurrence separately to handle repeated stop_ids correctly
     # Structure: list of (stop_id, dir1_seq|None, dir2_seq|None) tuples
     stop_occurrences: list[tuple[str, int | None, int | None]] = []
+    occurrence_pairs: dict[tuple[int, str, int], tuple[int | None, int | None]] = {}
 
     # Collect occurrences from direction 1
     dir1_stop_seqs: dict[str, list[int]] = {}
@@ -547,6 +597,10 @@ def build_hof_from_route(
             dir1_seq = dir1_seqs[i] if i < len(dir1_seqs) else None
             dir2_seq = dir2_seqs[i] if i < len(dir2_seqs) else None
             stop_occurrences.append((stop_id, dir1_seq, dir2_seq))
+            if dir1_seq is not None:
+                occurrence_pairs[(1, stop_id, dir1_seq)] = (dir1_seq, dir2_seq)
+            if dir2_seq is not None:
+                occurrence_pairs[(2, stop_id, dir2_seq)] = (dir1_seq, dir2_seq)
 
     # Check if any stops require PHTH (Issue #2)
     phth_required = False
@@ -648,16 +702,12 @@ def build_hof_from_route(
         runtime_name = naming.runtime_name(source_name)
         eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
 
-        # Create occurrence-specific deterministic IDs using sequence positions
-        # This ensures each occurrence of a repeated stop gets unique IDs
-        occurrence_suffix = f"_seq{dir1_seq or 0}_{dir2_seq or 0}"
-
         # Create autoskip variant first: _<name>
         autoskip_name = f"_{runtime_name}"
         autoskip_uuid = generate_busstop_uuid(
             name=autoskip_name,
             eng_display=eng_display,
-            salt=f"{stop.stop_id}_autoskip{occurrence_suffix}"
+            salt=_stop_salt(route_view, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
         )
 
         hof.add_stopreporter(
@@ -676,7 +726,7 @@ def build_hof_from_route(
         ordinary_uuid = generate_busstop_uuid(
             name=runtime_name,
             eng_display=eng_display,
-            salt=f"{stop.stop_id}_ordinary{occurrence_suffix}"
+            salt=_stop_salt(route_view, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
         )
 
         hof.add_stopreporter(
@@ -784,12 +834,7 @@ def build_hof_from_route(
                 runtime_name = naming.runtime_name(source_name)
                 eng_display = naming.hof_display(stop.name_en or stop.name_tc or stop.stop_id)
 
-                # Create occurrence-specific deterministic IDs using sequence positions
-                # For paired views: dir1 uses (seq, 0), dir2 uses (0, seq)
-                if is_dir2:
-                    occurrence_suffix = f"_seq0_{seq.sequence}"
-                else:
-                    occurrence_suffix = f"_seq{seq.sequence}_0"
+                dir1_seq, dir2_seq = occurrence_pairs[(2 if is_dir2 else 1, seq.stop_id, seq.sequence)]
 
                 # Autoskip entry: _<name> - use occurrence-specific UUID
                 autoskip_name = f"_{runtime_name}"
@@ -798,7 +843,7 @@ def build_hof_from_route(
                 autoskip_uuid = generate_busstop_uuid(
                     name=autoskip_name,
                     eng_display=eng_display,
-                    salt=f"{stop.stop_id}_autoskip{occurrence_suffix}"
+                    salt=_stop_salt(route_view, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
                 )
                 stop_ids.append(autoskip_uuid)
 
@@ -813,7 +858,7 @@ def build_hof_from_route(
                 ordinary_uuid = generate_busstop_uuid(
                     name=runtime_name,
                     eng_display=eng_display,
-                    salt=f"{stop.stop_id}_ordinary{occurrence_suffix}"
+                    salt=_stop_salt(route_view, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
                 )
                 stop_ids.append(ordinary_uuid)
 
@@ -966,7 +1011,13 @@ def build_hof_from_route(
             suggested_value="0.0"
         ))
 
-    # Add infosystem record
+    _validate_infosystem_references(
+        hof,
+        (
+            ("direction 1", stop_names_dir1, stop_ids_dir1),
+            ("direction 2", stop_names_dir2, stop_ids_dir2),
+        ),
+    )
 
     hof.add_infosystem(
         hasid=True,

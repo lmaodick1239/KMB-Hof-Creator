@@ -1717,3 +1717,64 @@ def test_control_rows_reach_audio_family_but_not_display_families(tmp_path, monk
     assert any("BLANK00001" in stem for stem in audio_calls)
     assert all("BLANK00001" not in name for name in display_calls)
     assert any("One" in name for name in display_calls)
+
+
+def _pair_view(route, bound, route_type, stop_id):
+    return RouteView(
+        selection=RouteSelection(route=route, bound=bound, route_type=route_type),
+        stops=(StopRecord(stop_id=stop_id, name_en=stop_id),),
+        sequences=(SequenceRecord(route, bound, route_type, 1, stop_id, record_kind="stop"),),
+    )
+
+
+@pytest.mark.parametrize(
+    "views,expected",
+    [
+        ((("101", "O", "1", "A"), ("101", "I", "1", "B")), [("O", "I")]),
+        ((("101", "O", "1", "A"),), [("O", None)]),
+        ((("101", "O", "1", "A"), ("101", "I", "2", "B")), [("O", None), ("I", None)]),
+        (
+            (("101", "O", "1", "A"), ("101", "I", "1", "B"), ("101", "Z", "1", "C")),
+            [("O", None), ("I", None), ("Z", None)],
+        ),
+        (
+            (("101", "O", "1", "A"), ("101", "O", "1", "B"), ("101", "I", "1", "C")),
+            [("O", None), ("O", None), ("I", None)],
+        ),
+    ],
+)
+def test_hof_pairs_only_unique_opposite_bound_views(
+    tmp_path, monkeypatch, workbook_metadata, views, expected
+):
+    from app.kmb_hof import generation
+
+    calls = []
+
+    class Hof:
+        def export_hof(self, path): Path(path).write_text("")
+        def export_hof_v2(self, path): Path(path).write_text("")
+        def save_to_db(self, path): Path(path).write_text("")
+
+    def fake_build(route_view, **kwargs):
+        opposite = kwargs.get("opposite_view")
+        calls.append((route_view.selection.bound, opposite.selection.bound if opposite else None))
+        return SimpleNamespace(hof=Hof(), unresolved=(), warnings=())
+
+    monkeypatch.setattr(generation, "build_hof_from_route", fake_build)
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=tmp_path / "audio",
+        asset_root=tmp_path / "assets",
+        project_root=tmp_path / "project",
+    )
+    fare_dataset = FareDataset(routes=(), source_url="u", source_sha256="s", cache_status="fresh")
+
+    run_generation_multi(
+        route_views=tuple(_pair_view(*spec) for spec in views),
+        fare_dataset=fare_dataset,
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+
+    assert calls == expected
