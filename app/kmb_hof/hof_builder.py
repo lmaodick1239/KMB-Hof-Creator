@@ -10,7 +10,7 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteView, TerminusRecord, generate_busstop_uuid
-from .fare_data import find_route_fare, find_route_fare_list_entry
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry
 from .textures.common import safe_normalize_output_name
 from .audio import _resolve_audio_filename, _load_audio_segment
 from . import naming
@@ -41,14 +41,6 @@ class HOFBuilderError(Exception):
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
     return naming.hof_display(text)
-
-
-def _bound_class(bound: str) -> Literal["outbound", "inbound", "unknown"]:
-    if bound in ("Y", "O", "1"):
-        return "outbound"
-    if bound in ("Z", "I", "2"):
-        return "inbound"
-    return "unknown"
 
 
 def _terminus_owned_by(terminus_rec: TerminusRecord, view: RouteView) -> bool:
@@ -165,7 +157,7 @@ def _find_fare_price(
     return None
 
 
-def _get_full_fare(route_id: str, fare_dataset: FareDataset | None) -> float | None:
+def _get_full_fare(route_id: str, fare_dataset: FareDataset | None, bound: str = "") -> float | None:
     """
     Get full fare for route from FareDataset.
 
@@ -174,7 +166,7 @@ def _get_full_fare(route_id: str, fare_dataset: FareDataset | None) -> float | N
     if fare_dataset is None:
         return None
 
-    route_fare = find_route_fare(fare_dataset, route_id)
+    route_fare = find_route_fare(fare_dataset, route_id, bound)
     if route_fare is not None:
         try:
             return float(route_fare.full_fare) if route_fare.full_fare else None
@@ -195,29 +187,65 @@ def _get_reviewed_price(reviewed_hof_values: dict[str, str], field_name: str) ->
         return None
 
 
-def _validate_feed_stop_order_alignment(
-    feed_stop_ids: tuple[str, ...],
-    route_stop_ids: tuple[str, ...],
-) -> bool:
-    """
-    Validate that feed stop_ids match route's ordered stop sequence.
-    
-    Args:
-        feed_stop_ids: Ordered stop IDs from RouteFareListEntry
-        route_stop_ids: Ordered stop IDs from route sequences (regular stops only)
-    
-    Returns:
-        True if feed stop order matches route stop order exactly, False otherwise
-    
-    The feed must present stops in the same order as they appear in the route.
-    This prevents silent corruption from scrambled or misaligned feed data.
-    """
-    # Must have exact same length
-    if len(feed_stop_ids) != len(route_stop_ids):
-        return False
-    
-    # Must match in exact order
-    return feed_stop_ids == route_stop_ids
+def _supplemental_fares(
+    view: RouteView,
+    route_fare_list: RouteFareList | None,
+) -> tuple[dict[tuple[str, int], float], str]:
+    """Feed fares keyed by (stop_id, sequence), and the bound used for government lookups."""
+    bound = view.selection.bound
+    if route_fare_list is None:
+        return {}, bound
+    stops = {stop.stop_id: stop for stop in view.stops}
+    served = [seq for seq in view.sequences if seq.record_kind == "stop" and seq.stop_id in stops]
+    if not served:
+        return {}, bound
+    entry = find_route_fare_list_entry(
+        route_fare_list,
+        view.selection.route,
+        bound,
+        origin=stops[served[0].stop_id].name_en,
+        destination=stops[served[-1].stop_id].name_en,
+        stop_ids=tuple(seq.stop_id for seq in served),
+    )
+    if entry is None or len(entry.stop_ids) != len(entry.fares) + 1:
+        return {}, bound
+    fares: dict[tuple[str, int], float] = {}
+    for seq, fare in zip(served, entry.fares):
+        try:
+            fares[(seq.stop_id, seq.sequence)] = float(fare)
+        except (TypeError, ValueError):
+            continue
+    return fares, bound if _bound_class(bound) != "unknown" else entry.bound
+
+
+def _last_served_sequence(view: RouteView) -> int:
+    return max((seq.sequence for seq in view.sequences if seq.record_kind == "stop"), default=1)
+
+
+def _first_served_sequence(view: RouteView) -> int:
+    return min((seq.sequence for seq in view.sequences if seq.record_kind == "stop"), default=1)
+
+
+def _own_direction_fare(
+    route_id: str,
+    stop_id: str,
+    sequence: int | None,
+    view: RouteView,
+    fare_bound: str,
+    supplemental: dict[tuple[str, int], float],
+    fare_dataset: FareDataset | None,
+) -> float:
+    if sequence is None:
+        return -1.0
+    if (stop_id, sequence) in supplemental:
+        return supplemental[(stop_id, sequence)]
+    route_seq = {"outbound": 1, "inbound": 2}.get(_bound_class(fare_bound))
+    if route_seq is None:
+        return -1.0
+    price = _find_fare_price(
+        route_id, route_seq, sequence, _last_served_sequence(view), fare_dataset, fare_bound
+    )
+    return -1.0 if price is None else price
 
 
 def _resolve_fares_for_stop_occurrence(
@@ -228,121 +256,34 @@ def _resolve_fares_for_stop_occurrence(
     dir1_view: RouteView,
     dir2_view: RouteView | None,
     fare_dataset: FareDataset | None,
-    supplemental_fares_dir1: dict[str, float],
-    supplemental_fares_dir2: dict[str, float],
+    supplemental_fares_dir1: dict[tuple[str, int], float],
+    supplemental_fares_dir2: dict[tuple[str, int], float],
+    dir1_fare_bound: str,
+    dir2_fare_bound: str,
 ) -> tuple[float, float]:
-    """
-    Resolve section fares for a specific stop occurrence in both directions.
-
-    Args:
-        route_id: Route identifier
-        stop_id: Stop identifier
-        dir1_seq: Sequence position in direction 1, or None if not in dir1
-        dir2_seq: Sequence position in direction 2, or None if not in dir2
-        dir1_view: Direction 1 (normalized outbound) view
-        dir2_view: Direction 2 (normalized inbound) view, or None
-        fare_dataset: Fare dataset for lookups
-        supplemental_fares_dir1: Supplemental fares for direction 1
-        supplemental_fares_dir2: Supplemental fares for direction 2
-
-    Returns:
-        (outbound_fare, inbound_fare) tuple, using -1.0 for unknown
-    """
-    outbound_fare = -1.0
-    inbound_fare = -1.0
-
-    # Find first and last sequences for each direction (Issue #7: filter announcements)
-    dir1_served = [
-        seq.sequence for seq in dir1_view.sequences
-        if seq.record_kind == "stop"
-    ]
-    dir1_first_seq = min(dir1_served) if dir1_served else 1
-    dir1_last_seq = max(dir1_served) if dir1_served else 1
-
-    dir2_first_seq = 1
-    dir2_last_seq = 1
+    """Return (outbound_fare, inbound_fare) for one stop occurrence, -1.0 when unknown."""
+    dir1_fare = _own_direction_fare(
+        route_id, stop_id, dir1_seq, dir1_view, dir1_fare_bound, supplemental_fares_dir1, fare_dataset
+    )
     if dir2_view is not None:
-        dir2_served = [
-            seq.sequence for seq in dir2_view.sequences
-            if seq.record_kind == "stop"
-        ]
-        dir2_first_seq = min(dir2_served) if dir2_served else 1
-        dir2_last_seq = max(dir2_served) if dir2_served else 1
-
-    # Resolve outbound fare (direction 1, route_seq=1)
-    # In single-view mode, derive route_seq from the actual bound (Issue #7)
-    if dir1_seq is not None:
-        current_seq = dir1_seq
-        # Derive correct route_seq from the view's bound
-        if dir2_view is not None:
-            # Paired view: dir1 is normalized to outbound (route_seq=1)
-            dir1_route_seq = 1
-        else:
-            # Single view: derive from actual bound
-            dir1_route_seq = 2 if _bound_class(dir1_view.selection.bound) == "inbound" else 1
-
-        outbound_price = _find_fare_price(
-            route_id=route_id,
-            route_seq=dir1_route_seq,
-            on_seq=current_seq,
-            off_seq=dir1_last_seq,
-            fare_dataset=fare_dataset,
-            bound=dir1_view.selection.bound  # Issue #7
+        dir2_fare = _own_direction_fare(
+            route_id, stop_id, dir2_seq, dir2_view, dir2_fare_bound, supplemental_fares_dir2, fare_dataset
         )
-        if outbound_price is not None:
-            outbound_fare = outbound_price
+        return dir1_fare, dir2_fare
 
-    # Apply supplemental fare override for direction 1 (Issue #8)
-    # In single-view mode, respect the bound to determine which fare field to override
-    if stop_id in supplemental_fares_dir1:
-        if dir2_view is not None:
-            # Paired view: dir1 always maps to outbound
-            outbound_fare = supplemental_fares_dir1[stop_id]
-        else:
-            # Single view: check the bound
-            if _bound_class(dir1_view.selection.bound) == "inbound":
-                inbound_fare = supplemental_fares_dir1[stop_id]
-            else:
-                outbound_fare = supplemental_fares_dir1[stop_id]
-
-    # Resolve inbound fare (Issue #7: different semantics for single vs paired views)
-    if dir2_view is not None:
-        # Paired view: use direction 2's own route_seq and endpoints
-        if dir2_seq is not None:
-            current_seq = dir2_seq
-            inbound_price = _find_fare_price(
-                route_id=route_id,
-                route_seq=2,  # Z/I/2 direction uses route_seq=2
-                on_seq=current_seq,
-                off_seq=dir2_last_seq,
-                fare_dataset=fare_dataset,
-                bound=dir2_view.selection.bound  # Issue #7
-            )
-            if inbound_price is not None:
-                inbound_fare = inbound_price
-
-        # Apply supplemental fare override for direction 2 (Issue #8)
-        if stop_id in supplemental_fares_dir2:
-            inbound_fare = supplemental_fares_dir2[stop_id]
-    else:
-        # Single view: legacy behavior - inbound = first stop to current stop (Issue #7)
-        if dir1_seq is not None:
-            current_seq = dir1_seq
-            # Use the same route_seq as we derived for outbound
-            dir1_route_seq = 2 if _bound_class(dir1_view.selection.bound) == "inbound" else 1
-
-            inbound_price = _find_fare_price(
-                route_id=route_id,
-                route_seq=dir1_route_seq,  # Use derived route_seq
-                on_seq=dir1_first_seq,
-                off_seq=current_seq,
-                fare_dataset=fare_dataset,
-                bound=dir1_view.selection.bound
-            )
-            if inbound_price is not None:
-                inbound_fare = inbound_price
-
-    return outbound_fare, inbound_fare
+    direction = _bound_class(dir1_fare_bound)
+    if direction == "unknown" or dir1_seq is None:
+        return -1.0, -1.0
+    other = _find_fare_price(
+        route_id,
+        1 if direction == "outbound" else 2,
+        _first_served_sequence(dir1_view),
+        dir1_seq,
+        fare_dataset,
+        dir1_fare_bound,
+    )
+    other = -1.0 if other is None else other
+    return (dir1_fare, other) if direction == "outbound" else (other, dir1_fare)
 
 
 def build_hof_from_route(
@@ -462,66 +403,10 @@ def build_hof_from_route(
     if opposite_view is not None:
         stop_lookup.update({stop.stop_id: stop for stop in opposite_view.stops + opposite_view.control_stops})
 
-    # Build supplemental fares for direction 1 (Issue #8, Task 3)
-    dir1_served_stops = [
-        (seq, {s.stop_id: s for s in dir1_view.stops}[seq.stop_id])
-        for seq in dir1_view.sequences
-        if seq.record_kind == "stop"
-        and seq.stop_id in {s.stop_id for s in dir1_view.stops}
-    ]
-    supplemental_fares_dir1: dict[str, float] = {}
-    if route_fare_list is not None and dir1_served_stops:
-        supplemental_entry_dir1 = find_route_fare_list_entry(
-            route_fare_list,
-            dir1_view.selection.route,
-            dir1_view.selection.bound,
-            origin=dir1_served_stops[0][1].name_en,
-            destination=dir1_served_stops[-1][1].name_en,
-        )
-        if supplemental_entry_dir1 is not None:
-            # Validate feed stop order matches route sequence order (Task 3)
-            route_stop_ids = tuple(seq.stop_id for seq, _ in dir1_served_stops)
-            if (supplemental_entry_dir1.stop_ids 
-                and len(supplemental_entry_dir1.stop_ids) == len(supplemental_entry_dir1.fares) + 1
-                and _validate_feed_stop_order_alignment(supplemental_entry_dir1.stop_ids, route_stop_ids)):
-                # Map fares by stop_id from ordered, validated feed
-                for i, fare_str in enumerate(supplemental_entry_dir1.fares):
-                    stop_id = supplemental_entry_dir1.stop_ids[i]
-                    try:
-                        supplemental_fares_dir1[stop_id] = float(fare_str)
-                    except (TypeError, ValueError):
-                        continue
-
-    # Build supplemental fares for direction 2 (Issue #8, Task 3)
-    supplemental_fares_dir2: dict[str, float] = {}
-    if dir2_view is not None and route_fare_list is not None:
-        dir2_served_stops = [
-            (seq, {s.stop_id: s for s in dir2_view.stops}[seq.stop_id])
-            for seq in dir2_view.sequences
-            if seq.record_kind == "stop"
-            and seq.stop_id in {s.stop_id for s in dir2_view.stops}
-        ]
-        if dir2_served_stops:
-            supplemental_entry_dir2 = find_route_fare_list_entry(
-                route_fare_list,
-                dir2_view.selection.route,
-                dir2_view.selection.bound,
-                origin=dir2_served_stops[0][1].name_en,
-                destination=dir2_served_stops[-1][1].name_en,
-            )
-            if supplemental_entry_dir2 is not None:
-                # Validate feed stop order matches route sequence order (Task 3)
-                route_stop_ids = tuple(seq.stop_id for seq, _ in dir2_served_stops)
-                if (supplemental_entry_dir2.stop_ids 
-                    and len(supplemental_entry_dir2.stop_ids) == len(supplemental_entry_dir2.fares) + 1
-                    and _validate_feed_stop_order_alignment(supplemental_entry_dir2.stop_ids, route_stop_ids)):
-                    # Map fares by stop_id from ordered, validated feed
-                    for i, fare_str in enumerate(supplemental_entry_dir2.fares):
-                        stop_id = supplemental_entry_dir2.stop_ids[i]
-                        try:
-                            supplemental_fares_dir2[stop_id] = float(fare_str)
-                        except (TypeError, ValueError):
-                            continue
+    supplemental_fares_dir1, dir1_fare_bound = _supplemental_fares(dir1_view, route_fare_list)
+    supplemental_fares_dir2, dir2_fare_bound = (
+        _supplemental_fares(dir2_view, route_fare_list) if dir2_view is not None else ({}, "")
+    )
 
     # Add terminus records
     for terminus_rec in termini:
@@ -700,6 +585,8 @@ def build_hof_from_route(
             fare_dataset=fare_dataset,
             supplemental_fares_dir1=supplemental_fares_dir1,
             supplemental_fares_dir2=supplemental_fares_dir2,
+            dir1_fare_bound=dir1_fare_bound,
+            dir2_fare_bound=dir2_fare_bound,
         )
 
         # Use naming module for lossless HOF runtime identity (Task 4)
@@ -965,10 +852,13 @@ def build_hof_from_route(
     route_id = route_view.selection.route
 
     # Try to get full fare as fallback for DDU prices
-    full_fare_value = _get_full_fare(route_id, fare_dataset)
+    dir1_full_fare = _get_full_fare(route_id, fare_dataset, dir1_fare_bound)
+    dir2_full_fare = (
+        _get_full_fare(route_id, fare_dataset, dir2_fare_bound) if dir2_view is not None else dir1_full_fare
+    )
     reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
     if reviewed_full_fare is not None:
-        full_fare_value = reviewed_full_fare
+        dir1_full_fare = dir2_full_fare = reviewed_full_fare
 
     dir1_count = len(dir1_view.section_boundaries)
     if dir2_view is not None:
@@ -985,13 +875,13 @@ def build_hof_from_route(
         RTNO=route_id,
         Outbound_dir=outbound_dir,
         Inbound_dir=inbound_dir,
-        Outbound_price=full_fare_value if full_fare_value else -1.0,
-        Inbound_price=full_fare_value if full_fare_value else -1.0,
+        Outbound_price=dir1_full_fare if dir1_full_fare else -1.0,
+        Inbound_price=dir2_full_fare if dir2_full_fare else -1.0,
         sectiontimes_Y=sectiontimes_y,
         sectiontimes_Z=sectiontimes_z
     )
 
-    if full_fare_value is None:
+    if dir1_full_fare is None or dir2_full_fare is None:
         unresolved.append(UnresolvedField(
             field_name="full_fare",
             context=f"route {route_id}",

@@ -1803,3 +1803,79 @@ def test_ambiguous_views_sharing_a_stop_do_not_fail_real_hof_build(
     hof_items = [item for item in report.items if item.family == "hof"]
     assert [item.status for item in hof_items] == ["partial"]
     assert not any("Duplicate" in warning for warning in hof_items[0].warnings)
+
+
+def _two_route_views(sample_stops):
+    return tuple(
+        RouteView(
+            selection=RouteSelection(route=route, bound="O", route_type="1"),
+            stops=sample_stops[:1],
+            sequences=(
+                SequenceRecord(route=route, bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),
+            ),
+            termini=(),
+        )
+        for route in ("101", "102")
+    )
+
+
+def _multi_hof_warnings(views, reviewed, dirs):
+    temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata = dirs
+    report = run_generation_multi(
+        route_views=views,
+        fare_dataset=FareDataset(routes=()),
+        options=GenerationOptions(
+            display_system="Hanover",
+            families=frozenset({"hof"}),
+            audio_root=temp_audio_dir,
+            asset_root=temp_asset_dir,
+            project_root=temp_project_dir,
+            reviewed_hof_values=reviewed,
+        ),
+        workbook_metadata=workbook_metadata,
+    )
+    return [w for item in report.items if item.family == "hof" for w in item.warnings if "full_fare" in w]
+
+
+def test_multi_route_reviewed_full_fare_applies_only_to_its_route_selection(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_stops, workbook_metadata,
+):
+    dirs = (temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata)
+    views = _two_route_views(sample_stops)
+
+    unreviewed = _multi_hof_warnings(views, {}, dirs)
+    assert len(unreviewed) == 2
+    assert any("full_fare@101_1_O" in w and "route 101" in w for w in unreviewed)
+    assert any("full_fare@102_1_O" in w and "route 102" in w for w in unreviewed)
+
+    scoped = _multi_hof_warnings(views, {"full_fare@101_1_O": "9.5"}, dirs)
+    assert len(scoped) == 1
+    assert "route 102" in scoped[0]
+
+    assert len(_multi_hof_warnings(views, {"full_fare": "9.5"}, dirs)) == 2
+
+
+def test_single_and_multi_manifests_share_fare_summary(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata,
+):
+    def options(root):
+        return GenerationOptions(
+            display_system="Hanover",
+            families=frozenset({"audio"}),
+            audio_root=temp_audio_dir,
+            asset_root=temp_asset_dir,
+            project_root=root,
+            reviewed_hof_values={},
+        )
+
+    single_root = temp_project_dir / "single"
+    multi_root = temp_project_dir / "multi"
+    single_root.mkdir()
+    multi_root.mkdir()
+    single = run_generation(sample_route_view, sample_fare_dataset, options(single_root), workbook_metadata)
+    multi = run_generation_multi((sample_route_view,), sample_fare_dataset, options(multi_root), workbook_metadata)
+
+    single_manifest = json.loads(single.manifest_path.read_text(encoding="utf-8"))
+    route_info = json.loads(multi.manifest_path.read_text(encoding="utf-8"))["routes"][0]
+    for key in ("full_fare", "resolved_section_fares", "unresolved_section_fares"):
+        assert route_info[key] == single_manifest[key]

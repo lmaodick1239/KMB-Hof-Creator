@@ -2609,8 +2609,8 @@ def test_exact_fare_multiple_route_seq_records_distinct_by_bound():
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
     # Should use Z-bound record (route_seq=2) fares, not Y-bound (route_seq=1)
-    assert stops_by_name["Alpha"].Outbound_sectionfare == 99.9
-    assert stops_by_name["Beta"].Outbound_sectionfare == 88.8
+    assert stops_by_name["Alpha"].Inbound_sectionfare == 99.9
+    assert stops_by_name["Beta"].Inbound_sectionfare == 88.8
 
 
 def test_exact_fare_announcement_sequences_excluded_from_endpoints():
@@ -2779,3 +2779,136 @@ def test_same_route_and_bound_under_two_route_types_build_into_one_hof():
     assert len(welcomes) == 2
     assert welcomes[0].busstopID != welcomes[1].busstopID
     _assert_lists_resolve(hof, hof.infosystem[1])
+
+
+def _fare_stops():
+    return (
+        StopRecord("S1", name_en="Start", name_tc="起"),
+        StopRecord("S2", name_en="Mid", name_tc="中"),
+        StopRecord("S3", name_en="End", name_tc="終"),
+    )
+
+
+def _fare_view(bound, stop_ids, route="101", seqs=None):
+    seqs = seqs or range(1, len(stop_ids) + 1)
+    return RouteView(
+        selection=RouteSelection(route, bound, "bus"),
+        stops=_fare_stops(),
+        sequences=tuple(
+            SequenceRecord(route, bound, "bus", seq, stop_id, record_kind="stop")
+            for seq, stop_id in zip(seqs, stop_ids)
+        ),
+    )
+
+
+def _directional_fare_dataset():
+    return FareDataset(routes=(
+        RouteFareRecord(
+            route_id="101", route_seq=1, full_fare="10.0",
+            section_fares=(FareRecord("101", 1, 1, 1, 3, "9.0"), FareRecord("101", 1, 1, 2, 3, "8.0")),
+        ),
+        RouteFareRecord(
+            route_id="101", route_seq=2, full_fare="12.0",
+            section_fares=(FareRecord("101", 2, 1, 1, 3, "11.0"), FareRecord("101", 2, 1, 2, 3, "4.0")),
+        ),
+    ))
+
+
+def _directional_feed():
+    return RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S3"), ("5.0", "")),
+        RouteFareListEntry("101", "I", "End", "Start", "kmb", ("S3", "S2", "S1"), ("6.0", "")),
+    ), "test")
+
+
+def test_paired_chinese_bounds_resolve_fares_through_stop_identity():
+    result = build_hof_from_route(
+        route_view=_fare_view("下", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=_directional_feed(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["Start"].Outbound_sectionfare == 5.0
+    assert by_name["Start"].Inbound_sectionfare == "Start"
+    assert by_name["Mid"].Outbound_sectionfare == 8.0
+    assert by_name["Mid"].Inbound_sectionfare == 4.0
+    assert by_name["End"].Outbound_sectionfare == "End"
+    assert by_name["End"].Inbound_sectionfare == 6.0
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, 12.0)
+
+
+def test_paired_unclassified_bounds_ddu_prices_follow_each_directions_own_record():
+    result = build_hof_from_route(
+        route_view=_fare_view("上", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("下", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=_directional_feed(),
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (12.0, 10.0)
+
+
+def test_single_chinese_bound_view_takes_direction_from_matched_feed_entry():
+    result = build_hof_from_route(
+        route_view=_fare_view("回", ("S3", "S2", "S1")),
+        route_fare_list=_directional_feed(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["End"].Inbound_sectionfare == 6.0
+    assert all(r.Outbound_sectionfare == r.name for r in result.hof.stopreporter)
+
+
+def test_unclassified_bounds_with_ambiguous_candidates_stay_unknown():
+    feed = RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S3"), ("5.0", "6.0")),
+        RouteFareListEntry("101", "I", "Start", "End", "kmb", ("S1", "S2", "S3"), ("7.0", "8.0")),
+    ), "test")
+
+    result = build_hof_from_route(
+        route_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=_directional_fare_dataset(),
+        route_fare_list=feed,
+    )
+
+    assert all(
+        r.Outbound_sectionfare == r.name and r.Inbound_sectionfare == r.name
+        for r in result.hof.stopreporter
+    )
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, -1.0)
+
+
+def test_repeated_stop_and_non_contiguous_sequences_map_fares_per_occurrence():
+    view = _fare_view("O", ("S1", "S2", "S1", "S3"), seqs=(10, 20, 30, 40))
+    feed = RouteFareList((
+        RouteFareListEntry("101", "O", "Start", "End", "kmb", ("S1", "S2", "S1", "S3"), ("5.0", "bad", "7.0")),
+    ), "test")
+    dataset = FareDataset(routes=(RouteFareRecord(
+        route_id="101", route_seq=1, full_fare="10.0",
+        section_fares=(FareRecord("101", 1, 1, 20, 40, "8.0"),),
+    ),))
+
+    result = build_hof_from_route(route_view=view, fare_dataset=dataset, route_fare_list=feed)
+
+    records = result.hof.stopreporter
+    assert sorted(r.Outbound_sectionfare for r in records if r.name == "Start") == [5.0, 7.0]
+    assert [r.Outbound_sectionfare for r in records if r.name == "Mid"] == [8.0]
+    assert [r.Outbound_sectionfare for r in records if r.name == "End"] == ["End"]
+
+
+def test_ambiguous_government_direction_stays_unknown_without_clearing_other_direction():
+    dataset = FareDataset(routes=(
+        RouteFareRecord(route_id="101", route_seq=1, full_fare="10.0"),
+        RouteFareRecord(route_id="101", route_seq=2, full_fare="12.0"),
+        RouteFareRecord(route_id="101", route_seq=2, full_fare="13.0"),
+    ))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("O", ("S1", "S2", "S3")),
+        opposite_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=dataset,
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, -1.0)

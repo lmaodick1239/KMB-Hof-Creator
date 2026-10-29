@@ -8,7 +8,7 @@ import hashlib
 import json
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -1603,6 +1603,11 @@ def run_generation_multi(
                     if opposite_view is not None:
                         all_termini = route_view.termini + opposite_view.termini
 
+                    scope = _reviewed_scope(route_view, opposite_view)
+                    reviewed = {k: v for k, v in options.reviewed_hof_values.items() if k != "full_fare"}
+                    if f"full_fare@{scope}" in reviewed:
+                        reviewed["full_fare"] = reviewed[f"full_fare@{scope}"]
+
                     hof_result = build_hof_from_route(
                         route_view=route_view,
                         fare_dataset=fare_dataset,
@@ -1612,7 +1617,7 @@ def run_generation_multi(
                         audio_root=options.audio_root,
                         hof=accumulated_hof,  # Pass accumulated HOF
                         name="Project HOF" if accumulated_hof is None else None,
-                        reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {},
+                        reviewed_hof_values=reviewed,
                         opposite_view=opposite_view,
                     )
 
@@ -1623,7 +1628,10 @@ def run_generation_multi(
 
                     # Collect warnings and unresolved fields
                     hof_warnings.extend(hof_result.warnings)
-                    hof_unresolved.extend(hof_result.unresolved)
+                    hof_unresolved.extend(
+                        replace(u, field_name=f"full_fare@{scope}") if u.field_name == "full_fare" else u
+                        for u in hof_result.unresolved
+                    )
 
                 except Exception as exc:
                     all_results.append(
@@ -1763,37 +1771,16 @@ def _publish_valid_items(
     return published_items
 
 
-def _write_manifest(
-    manifest_path: Path,
-    run_id: str,
-    route_view: RouteView,
-    fare_dataset: FareDataset,
-    options: GenerationOptions,
-    workbook_metadata: dict,
-    items: tuple[GenerationItemResult, ...],
-) -> None:
-    """Write manifest atomically.
-    
-    Args:
-        manifest_path: Manifest path
-        run_id: Run ID
-        route_view: Route view
-        fare_dataset: Fare dataset
-        options: Generation options
-        workbook_metadata: Workbook metadata
-        items: Generation items
-    """
-    # Compute input asset hashes
-    input_hashes = {}
-    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
-        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
-            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
-        )
-    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
-        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
-            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
-        )
-    
+def _reviewed_scope(route_view: RouteView, opposite_view: RouteView | None) -> str:
+    """Route, type, and sorted bounds that key reviewed values to one HOF build."""
+    selection = route_view.selection
+    views = (route_view,) if opposite_view is None else (route_view, opposite_view)
+    bounds = "_".join(sorted(v.selection.bound for v in views))
+    return f"{selection.route}_{selection.route_type}_{bounds}"
+
+
+def _fare_summary(route_view: RouteView, fare_dataset: FareDataset) -> tuple[str, list[dict], list[dict]]:
+    """Full fare plus resolved and unresolved section fares for one route view."""
     # Get full fare
     route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
     full_fare = ""
@@ -1806,11 +1793,6 @@ def _write_manifest(
     # Get resolved section fares
     resolved_fares = []
     unresolved_fares = []
-    
-    # Find matching route fare record
-    route_fare_record = find_route_fare(
-        fare_dataset, route_view.selection.route, route_view.selection.bound
-    )
     
     # Build served stop sequence map (sequence -> position)
     served_stop_sequences = []
@@ -1931,6 +1913,41 @@ def _write_manifest(
                         "reason": reason,
                     }
                 )
+    return full_fare, resolved_fares, unresolved_fares
+
+
+def _write_manifest(
+    manifest_path: Path,
+    run_id: str,
+    route_view: RouteView,
+    fare_dataset: FareDataset,
+    options: GenerationOptions,
+    workbook_metadata: dict,
+    items: tuple[GenerationItemResult, ...],
+) -> None:
+    """Write manifest atomically.
+    
+    Args:
+        manifest_path: Manifest path
+        run_id: Run ID
+        route_view: Route view
+        fare_dataset: Fare dataset
+        options: Generation options
+        workbook_metadata: Workbook metadata
+        items: Generation items
+    """
+    # Compute input asset hashes
+    input_hashes = {}
+    if (options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf").exists():
+        input_hashes["MicrosoftJhengHei-Bold.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "MicrosoftJhengHei-Bold.ttf"
+        )
+    if (options.asset_root / "fonts" / "NewKailun_MingLiU.ttf").exists():
+        input_hashes["NewKailun_MingLiU.ttf"] = _compute_file_hash(
+            options.asset_root / "fonts" / "NewKailun_MingLiU.ttf"
+        )
+    
+    full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset)
     
     # Convert items to dict
     output_items = []
@@ -2019,142 +2036,7 @@ def _write_manifest_multi(
     # Process each route view to collect fares
     routes_info = []
     for route_view in route_views:
-        route_id = f"{route_view.selection.route}-{route_view.selection.bound}"
-        full_fare = ""
-        route_fare_record = find_route_fare(
-            fare_dataset, route_view.selection.route, route_view.selection.bound
-        )
-        if route_fare_record is not None:
-            full_fare = route_fare_record.full_fare
-        
-        # Get resolved section fares for this route
-        resolved_fares = []
-        unresolved_fares = []
-        
-        # Find matching route fare record
-        route_fare_record = find_route_fare(
-            fare_dataset, route_view.selection.route, route_view.selection.bound
-        )
-        
-        # Build served stop sequence map (sequence -> position)
-        served_stop_sequences = []
-        for seq in route_view.sequences:
-            if seq.record_kind == "stop":
-                served_stop_sequences.append(seq.sequence)
-        
-        # Process section markers
-        for seq in route_view.sequences:
-            if seq.record_kind == "section":
-                section_seq = seq.sequence
-                
-                # Find on_seq (last served stop before section)
-                on_seq = None
-                for served_seq in reversed(served_stop_sequences):
-                    if served_seq < section_seq:
-                        on_seq = served_seq
-                        break
-                
-                # Find off_seq (first served stop after section)
-                off_seq = None
-                for served_seq in served_stop_sequences:
-                    if served_seq > section_seq:
-                        off_seq = served_seq
-                        break
-                
-                # If we have both on_seq and off_seq, look up fare
-                if on_seq is not None and off_seq is not None:
-                    if route_fare_record is None:
-                        unresolved_fares.append(
-                            {
-                                "route_id": route_id,
-                                "section_seq": section_seq,
-                                "on_seq": on_seq,
-                                "off_seq": off_seq,
-                                "reason": f"Route {route_id} not found in FareDataset",
-                            }
-                        )
-                    else:
-                        # Search section_fares for exact match
-                        matched_fares = []
-                        for fare in route_fare_record.section_fares:
-                            if (
-                                fare_route_matches(
-                                    fare,
-                                    route_view.selection.route,
-                                    route_fare_record.route_seq,
-                                    route_fare_record.route_id,
-                                )
-                                and fare.route_seq == route_fare_record.route_seq
-                                and fare.on_seq == on_seq
-                                and fare.off_seq == off_seq
-                            ):
-                                matched_fares.append(fare)
-                        
-                        if not matched_fares:
-                            unresolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "reason": "No matching fare record found",
-                                }
-                            )
-                        elif len(matched_fares) == 1:
-                            resolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "day_code": matched_fares[0].day_code,
-                                    "price": matched_fares[0].price,
-                                    "last_update_date": matched_fares[0].last_update_date,
-                                }
-                            )
-                        else:
-                            # Multiple conflicting matches
-                            unresolved_fares.append(
-                                {
-                                    "route_id": route_id,
-                                    "route_seq": route_fare_record.route_seq,
-                                    "section_seq": section_seq,
-                                    "on_seq": on_seq,
-                                    "off_seq": off_seq,
-                                    "reason": f"Conflicting fares: {len(matched_fares)} records with different day_code/price",
-                                    "conflicting_fares": [
-                                        {
-                                            "day_code": fare.day_code,
-                                            "price": fare.price,
-                                            "last_update_date": fare.last_update_date,
-                                        }
-                                        for fare in matched_fares
-                                    ],
-                                }
-                            )
-                else:
-                    # Missing on_seq or off_seq
-                    # Determine specific reason for clarity
-                    if on_seq is None and off_seq is None:
-                        reason = "Section marker before first stop (no on_seq or off_seq available)"
-                    elif off_seq is None:
-                        reason = "Section marker at terminus (no subsequent stop for off_seq)"
-                    elif on_seq is None:
-                        reason = "Section marker before first stop (no preceding stop for on_seq)"
-                    else:
-                        reason = f"Cannot determine fare boundary: on_seq={on_seq}, off_seq={off_seq}"
-                    
-                    unresolved_fares.append(
-                        {
-                            "route_id": route_id,
-                            "section_seq": section_seq,
-                            "on_seq": on_seq,
-                            "off_seq": off_seq,
-                            "reason": reason,
-                        }
-                    )
+        full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset)
         
         routes_info.append(
             {
