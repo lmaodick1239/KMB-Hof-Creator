@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
-from .models import FareDataset, RouteFareList, RouteView, TerminusRecord, generate_busstop_uuid
+from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
 from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry
 from .textures.common import safe_normalize_output_name
-from .audio import _resolve_audio_filename, _load_audio_segment
+from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
 
 @dataclass(frozen=True)
@@ -270,6 +270,32 @@ def _resolve_fares_for_stop_occurrence(
     return (-1.0, dir1_fare) if _bound_class(dir1_fare_bound) == "inbound" else (dir1_fare, -1.0)
 
 
+def _audio_seconds(
+    filename: str,
+    audio_root: Path | None,
+    field_name: str,
+    stop: StopRecord,
+    unresolved: list[UnresolvedField],
+) -> int:
+    if not audio_root or not filename:
+        return 0
+    try:
+        _, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+    except AudioValidationError as exc:
+        reason = str(exc)
+    else:
+        if int(duration):
+            return int(duration)
+        reason = f"Audio file not found: {filename}"
+    unresolved.append(UnresolvedField(
+        field_name=field_name,
+        context=f"stop {stop.stop_id} ({stop.name_en})",
+        reason=reason,
+        suggested_value="0"
+    ))
+    return 0
+
+
 def build_hof_from_route(
     route_view: RouteView,
     opposite_view: RouteView | None = None,
@@ -517,46 +543,9 @@ def build_hof_from_route(
             warnings.append(f"Stop {stop_id} not found in dataset")
             continue
 
-        # Derive audio durations if audio_root provided
-        chi_seconds = 0
-        eng_seconds = 0
-        man_seconds = 0
-
-        if audio_root and stop.audio_tc:
-            tc_path = _resolve_audio_filename(stop.audio_tc, audio_root)
-            _, duration = _load_audio_segment(tc_path)
-            chi_seconds = int(duration)
-            if chi_seconds == 0 and stop.audio_tc:
-                unresolved.append(UnresolvedField(
-                    field_name="ChiSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_tc}",
-                    suggested_value="0"
-                ))
-
-        if audio_root and stop.audio_en:
-            en_path = _resolve_audio_filename(stop.audio_en, audio_root)
-            _, duration = _load_audio_segment(en_path)
-            eng_seconds = int(duration)
-            if eng_seconds == 0 and stop.audio_en:
-                unresolved.append(UnresolvedField(
-                    field_name="EngSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_en}",
-                    suggested_value="0"
-                ))
-
-        if audio_root and stop.audio_pth:
-            pth_path = _resolve_audio_filename(stop.audio_pth, audio_root)
-            _, pth_duration = _load_audio_segment(pth_path)
-            man_seconds = int(pth_duration)
-            if man_seconds == 0 and stop.audio_pth:
-                unresolved.append(UnresolvedField(
-                    field_name="ManSeconds",
-                    context=f"stop {stop.stop_id} ({stop.name_en})",
-                    reason=f"Audio file not found: {stop.audio_pth}",
-                    suggested_value="0"
-                ))
+        chi_seconds = _audio_seconds(stop.audio_tc, audio_root, "ChiSeconds", stop, unresolved)
+        eng_seconds = _audio_seconds(stop.audio_en, audio_root, "EngSeconds", stop, unresolved)
+        man_seconds = _audio_seconds(stop.audio_pth, audio_root, "ManSeconds", stop, unresolved)
 
         # Resolve fares for this specific occurrence using the helper
         outbound_fare, inbound_fare = _resolve_fares_for_stop_occurrence(

@@ -2951,3 +2951,78 @@ def test_reviewed_full_fare_fills_only_unresolved_slot_and_keeps_resolved_direct
 
     assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, 9.5)
     assert not any(field.field_name == "full_fare" for field in result.unresolved)
+
+
+def _wav(path, ms=2000):
+    from pydub import AudioSegment
+
+    AudioSegment.silent(duration=ms).export(str(path), format="wav")
+
+
+def _audio_view(stops, control_stops=()):
+    sequences = tuple(
+        SequenceRecord("101", "Y", "bus", n, s.stop_id, record_kind="stop")
+        for n, s in enumerate(stops, start=1)
+    )
+    return RouteView(selection=RouteSelection("101", "Y", "bus"), stops=tuple(stops),
+                     sequences=sequences, control_stops=tuple(control_stops))
+
+
+def test_invalid_audio_degrades_only_its_field(tmp_path):
+    _wav(tmp_path / "en.wav")
+    _wav(tmp_path / "tc2.wav")
+    view = _audio_view((
+        StopRecord("S1", name_en="One", audio_tc="../escape.wav", audio_en="en.wav"),
+        StopRecord("S2", name_en="Two", audio_tc="tc2.wav", audio_en="en.wav"),
+    ))
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert (by_name["One"].ChiSeconds, by_name["One"].EngSeconds) == (0, 2)
+    assert (by_name["Two"].ChiSeconds, by_name["Two"].EngSeconds) == (2, 2)
+    audio_unresolved = [u for u in result.unresolved if u.field_name.endswith("Seconds")]
+    assert [(u.field_name, u.context) for u in audio_unresolved] == [("ChiSeconds", "stop S1 (One)")]
+    assert "../escape.wav" in audio_unresolved[0].reason
+    assert len(result.hof.infosystem) == 1
+
+
+def test_unexpected_audio_errors_are_not_swallowed(tmp_path, monkeypatch):
+    import app.kmb_hof.hof_builder as builder
+
+    def boom(filename, root):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(builder, "_resolve_audio_filename", boom)
+    view = _audio_view((StopRecord("S1", name_en="One", audio_tc="a.wav"),))
+
+    with pytest.raises(RuntimeError):
+        build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+
+def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
+    _wav(tmp_path / "ctl.wav")
+    view = _audio_view(
+        (StopRecord("S1", name_en="One"),),
+        control_stops=(
+            StopRecord("BLANK00001", audio_tc="ctl.wav"),
+            StopRecord("ATTEN10010", name_en="Attention", audio_tc="/abs/bad.wav", audio_en="ctl.wav"),
+        ),
+    )
+    view = RouteView(
+        selection=view.selection,
+        stops=view.stops,
+        sequences=view.sequences + (
+            SequenceRecord("101", "Y", "bus", 999, "BLANK00001", record_kind="annotation"),
+            SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
+        ),
+        control_stops=view.control_stops,
+    )
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["BLANK00001"].ChiSeconds == 2
+    assert by_name["_BLANK00001"].ChiSeconds == 2
+    assert (by_name["Attention"].ChiSeconds, by_name["Attention"].EngSeconds) == (0, 2)
+    assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
