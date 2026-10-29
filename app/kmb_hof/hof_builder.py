@@ -157,13 +157,13 @@ def _find_fare_price(
     return None
 
 
-def _get_full_fare(route_id: str, fare_dataset: FareDataset | None, bound: str = "") -> float | None:
+def _get_full_fare(route_id: str, fare_dataset: FareDataset | None, bound: str) -> float | None:
     """
     Get full fare for route from FareDataset.
 
     Returns None if no match found or fare_dataset not provided.
     """
-    if fare_dataset is None:
+    if fare_dataset is None or _bound_class(bound) == "unknown":
         return None
 
     route_fare = find_route_fare(fare_dataset, route_id, bound)
@@ -222,10 +222,6 @@ def _last_served_sequence(view: RouteView) -> int:
     return max((seq.sequence for seq in view.sequences if seq.record_kind == "stop"), default=1)
 
 
-def _first_served_sequence(view: RouteView) -> int:
-    return min((seq.sequence for seq in view.sequences if seq.record_kind == "stop"), default=1)
-
-
 def _own_direction_fare(
     route_id: str,
     stop_id: str,
@@ -271,19 +267,7 @@ def _resolve_fares_for_stop_occurrence(
         )
         return dir1_fare, dir2_fare
 
-    direction = _bound_class(dir1_fare_bound)
-    if direction == "unknown" or dir1_seq is None:
-        return -1.0, -1.0
-    other = _find_fare_price(
-        route_id,
-        1 if direction == "outbound" else 2,
-        _first_served_sequence(dir1_view),
-        dir1_seq,
-        fare_dataset,
-        dir1_fare_bound,
-    )
-    other = -1.0 if other is None else other
-    return (dir1_fare, other) if direction == "outbound" else (other, dir1_fare)
+    return (-1.0, dir1_fare) if _bound_class(dir1_fare_bound) == "inbound" else (dir1_fare, -1.0)
 
 
 def build_hof_from_route(
@@ -852,13 +836,22 @@ def build_hof_from_route(
     route_id = route_view.selection.route
 
     # Try to get full fare as fallback for DDU prices
-    dir1_full_fare = _get_full_fare(route_id, fare_dataset, dir1_fare_bound)
-    dir2_full_fare = (
-        _get_full_fare(route_id, fare_dataset, dir2_fare_bound) if dir2_view is not None else dir1_full_fare
-    )
+    if dir2_view is not None:
+        own_prices = {
+            "outbound": _get_full_fare(route_id, fare_dataset, dir1_fare_bound),
+            "inbound": _get_full_fare(route_id, fare_dataset, dir2_fare_bound),
+        }
+    else:
+        slot = "inbound" if _bound_class(dir1_fare_bound) == "inbound" else "outbound"
+        own_prices = {"outbound": None, "inbound": None, slot: _get_full_fare(route_id, fare_dataset, dir1_fare_bound)}
+    owned_slots = tuple(own_prices) if dir2_view is not None else (slot,)
     reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
     if reviewed_full_fare is not None:
-        dir1_full_fare = dir2_full_fare = reviewed_full_fare
+        own_prices = {
+            name: reviewed_full_fare if name in owned_slots and price is None else price
+            for name, price in own_prices.items()
+        }
+    outbound_full_fare, inbound_full_fare = own_prices["outbound"], own_prices["inbound"]
 
     dir1_count = len(dir1_view.section_boundaries)
     if dir2_view is not None:
@@ -875,13 +868,13 @@ def build_hof_from_route(
         RTNO=route_id,
         Outbound_dir=outbound_dir,
         Inbound_dir=inbound_dir,
-        Outbound_price=dir1_full_fare if dir1_full_fare else -1.0,
-        Inbound_price=dir2_full_fare if dir2_full_fare else -1.0,
+        Outbound_price=outbound_full_fare if outbound_full_fare else -1.0,
+        Inbound_price=inbound_full_fare if inbound_full_fare else -1.0,
         sectiontimes_Y=sectiontimes_y,
         sectiontimes_Z=sectiontimes_z
     )
 
-    if dir1_full_fare is None or dir2_full_fare is None:
+    if any(own_prices[slot] is None for slot in owned_slots):
         unresolved.append(UnresolvedField(
             field_name="full_fare",
             context=f"route {route_id}",

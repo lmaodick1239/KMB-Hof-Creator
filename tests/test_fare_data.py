@@ -936,3 +936,12 @@ def test_route_fare_list_selection_unclassified_bound_needs_unique_stop_ids():
 
     circular = RouteFareList((_entry("O"), _entry("I")), "")
     assert find_route_fare_list_entry(circular, "101", "101-堅尼地城", stop_ids=("S1", "S2", "S3")) is None
+
+
+def test_find_route_fare_single_record_fallback_rejects_opposite_route_seq():
+    dataset = FareDataset(routes=(RouteFareRecord(route_id="88X", route_seq=1, full_fare="18.0"),))
+
+    assert find_route_fare(dataset, "88X", "O").full_fare == "18.0"
+    assert find_route_fare(dataset, "88X", "I") is None
+    legacy = FareDataset(routes=(RouteFareRecord(route_id="88X", full_fare="18.0"),))
+    assert find_route_fare(legacy, "88X", "I").full_fare == "18.0"

@@ -137,5 +137,5 @@ def test_repeated_stop_id_fare_by_occurrence():
     first_inbound = first_occurrence[0].Inbound_sectionfare
     second_inbound = second_occurrence[0].Inbound_sectionfare
     # First occurrence is origin (seq 1→1 doesn't exist) so should be -1.0 or name fallback
-    # Second occurrence should have fare from 1→3 = 3.0
-    assert second_inbound == 3.0, f"Second occurrence should have inbound fare 3.0, got {second_inbound}"
+    # A single outbound view never fills the inbound slot
+    assert second_inbound == second_occurrence[0].name, f"Inbound slot should stay unknown, got {second_inbound}"

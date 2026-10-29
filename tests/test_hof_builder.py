@@ -64,12 +64,11 @@ def test_route_fare_list_maps_selected_direction_stops_and_preserves_ddu(sample_
     # Central (first stop) has no inbound fare - returns name
     assert stops_by_name["_Central"].Inbound_sectionfare == "_Central"
     assert stops_by_name["Central"].Inbound_sectionfare == "Central"
-    # Admiralty has exact inbound fare from FareDataset (5.4), preserved despite supplemental O-bound override
-    assert stops_by_name["_Admiralty"].Inbound_sectionfare == 5.4
-    assert stops_by_name["Admiralty"].Inbound_sectionfare == 5.4
+    assert stops_by_name["_Admiralty"].Inbound_sectionfare == "_Admiralty"
+    assert stops_by_name["Admiralty"].Inbound_sectionfare == "Admiralty"
     
     assert result.hof.ddu[0].Outbound_price == 12.0
-    assert result.hof.ddu[0].Inbound_price == 12.0
+    assert result.hof.ddu[0].Inbound_price == -1.0
 
 
 def test_route_fare_list_I_bound_only_populates_inbound_fares(sample_route_view):
@@ -797,7 +796,7 @@ def test_ddu_prices_from_fare_dataset(sample_route_view, sample_termini, sample_
     
     # Full fare should be used for DDU prices
     assert result.hof.ddu[0].Outbound_price == 12.0
-    assert result.hof.ddu[0].Inbound_price == 12.0
+    assert result.hof.ddu[0].Inbound_price == -1.0
 
 
 def test_no_unresolved_full_fare_when_fare_dataset_provided(sample_route_view, sample_termini, sample_fare_dataset):
@@ -822,7 +821,7 @@ def test_reviewed_full_fare_resolves_ddu_without_fare_dataset(sample_route_view,
     )
 
     assert result.hof.ddu[0].Outbound_price == 9.5
-    assert result.hof.ddu[0].Inbound_price == 9.5
+    assert result.hof.ddu[0].Inbound_price == -1.0
     assert not any(field.field_name == "full_fare" for field in result.unresolved)
 
 
@@ -1182,13 +1181,13 @@ def test_stopreporter_section_fares_from_exact_fare_records():
     
     # Stop 2 (seq 2): outbound 2→3=$8.2, inbound 1→2=$5.4
     assert result.hof.stopreporter[2].Outbound_sectionfare == 8.2   # _Stop 2 (autoskip)
-    assert result.hof.stopreporter[2].Inbound_sectionfare == 5.4
+    assert result.hof.stopreporter[2].Inbound_sectionfare == "_Stop 2"
     assert result.hof.stopreporter[3].Outbound_sectionfare == 8.2   # Stop 2 (ordinary)
-    assert result.hof.stopreporter[3].Inbound_sectionfare == 5.4
+    assert result.hof.stopreporter[3].Inbound_sectionfare == "Stop 2"
     
-    # Stop 3 (seq 3): outbound N/A (destination), inbound 1→3=$12.0
-    assert result.hof.stopreporter[4].Inbound_sectionfare == 12.0   # _Stop 3 (autoskip)
-    assert result.hof.stopreporter[5].Inbound_sectionfare == 12.0   # Stop 3 (ordinary)
+    # Stop 3 (seq 3): no outbound fare (destination); a Y view never fills the inbound slot
+    assert result.hof.stopreporter[4].Inbound_sectionfare == "_Stop 3"
+    assert result.hof.stopreporter[5].Inbound_sectionfare == "Stop 3"
 
 
 def test_stopreporter_unresolved_section_fares_when_no_match():
@@ -1333,14 +1332,14 @@ def test_stopreporter_section_fares_partial_matches():
     # Stop 2 (seq=2): outbound 2→3 (no match), inbound 1→2=$5.4
     assert stops_by_name["_Stop 2"].Outbound_sectionfare == "_Stop 2"
     assert stops_by_name["Stop 2"].Outbound_sectionfare == "Stop 2"
-    assert stops_by_name["_Stop 2"].Inbound_sectionfare == 5.4
-    assert stops_by_name["Stop 2"].Inbound_sectionfare == 5.4
+    assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
+    assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
     
     # Stop 3 (seq=3): outbound 3→3 (no match), inbound 1→3=$12.0
     assert stops_by_name["_Stop 3"].Outbound_sectionfare == "_Stop 3"
     assert stops_by_name["Stop 3"].Outbound_sectionfare == "Stop 3"
-    assert stops_by_name["_Stop 3"].Inbound_sectionfare == 12.0
-    assert stops_by_name["Stop 3"].Inbound_sectionfare == 12.0
+    assert stops_by_name["_Stop 3"].Inbound_sectionfare == "_Stop 3"
+    assert stops_by_name["Stop 3"].Inbound_sectionfare == "Stop 3"
 
 
 def test_stopreporter_section_fares_with_non_contiguous_sequences():
@@ -1392,10 +1391,10 @@ def test_stopreporter_section_fares_with_non_contiguous_sequences():
     assert stops_by_name["Stop 1"].Outbound_sectionfare == 15.0
     assert stops_by_name["_Stop 5"].Outbound_sectionfare == 10.0  # 5→10
     assert stops_by_name["Stop 5"].Outbound_sectionfare == 10.0
-    assert stops_by_name["_Stop 5"].Inbound_sectionfare == 7.0    # 1→5
-    assert stops_by_name["Stop 5"].Inbound_sectionfare == 7.0
-    assert stops_by_name["_Stop 10"].Inbound_sectionfare == 15.0   # 1→10
-    assert stops_by_name["Stop 10"].Inbound_sectionfare == 15.0
+    assert stops_by_name["_Stop 5"].Inbound_sectionfare == "_Stop 5"
+    assert stops_by_name["Stop 5"].Inbound_sectionfare == "Stop 5"
+    assert stops_by_name["_Stop 10"].Inbound_sectionfare == "_Stop 10"
+    assert stops_by_name["Stop 10"].Inbound_sectionfare == "Stop 10"
 
 
 def test_stopreporter_section_fares_ignore_section_markers():
@@ -1443,8 +1442,8 @@ def test_stopreporter_section_fares_ignore_section_markers():
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     assert stops_by_name["_Stop 1"].Outbound_sectionfare == 6.0
     assert stops_by_name["Stop 1"].Outbound_sectionfare == 6.0
-    assert stops_by_name["_Stop 2"].Inbound_sectionfare == 6.0
-    assert stops_by_name["Stop 2"].Inbound_sectionfare == 6.0
+    assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
+    assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
 
 
 def test_runtime_identity_preserves_hof_special_characters():
@@ -2301,8 +2300,8 @@ def test_exact_fare_distinct_outbound_inbound_at_interior_stops():
     assert stops_by_name["Third"].Outbound_sectionfare == "Third"
     
     # Inbound: first_seq (10) to on_seq
-    assert stops_by_name["_Second"].Inbound_sectionfare == 8.1
-    assert stops_by_name["Second"].Inbound_sectionfare == 8.1
+    assert stops_by_name["_Second"].Inbound_sectionfare == "_Second"
+    assert stops_by_name["Second"].Inbound_sectionfare == "Second"
     # First stop has no inbound fare (origin) - HOF.py returns stop name as fallback
     assert stops_by_name["_First"].Inbound_sectionfare == "_First"
     assert stops_by_name["First"].Inbound_sectionfare == "First"
@@ -2463,8 +2462,8 @@ def test_supplemental_preserves_exact_fare_on_non_owned_direction():
     assert stops_by_name["Alpha"].Outbound_sectionfare == 99.1
     assert stops_by_name["Beta"].Outbound_sectionfare == 88.2
     
-    # Inbound: exact FareDataset value preserved (not reset to HOF.py fallback)
-    assert stops_by_name["Beta"].Inbound_sectionfare == 7.3
+    # Single outbound view never fills the inbound slot
+    assert stops_by_name["Beta"].Inbound_sectionfare == "Beta"
     # First stop has no inbound fare - uses HOF.py fallback
     assert stops_by_name["Alpha"].Inbound_sectionfare == "Alpha"
 
@@ -2611,6 +2610,8 @@ def test_exact_fare_multiple_route_seq_records_distinct_by_bound():
     # Should use Z-bound record (route_seq=2) fares, not Y-bound (route_seq=1)
     assert stops_by_name["Alpha"].Inbound_sectionfare == 99.9
     assert stops_by_name["Beta"].Inbound_sectionfare == 88.8
+    assert stops_by_name["Alpha"].Outbound_sectionfare == "Alpha"
+    assert stops_by_name["Beta"].Outbound_sectionfare == "Beta"
 
 
 def test_exact_fare_announcement_sequences_excluded_from_endpoints():
@@ -2655,7 +2656,7 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
     # Regular stops should have correct fares based on seq 10-30 endpoints, not 0
     assert stops_by_name["Start"].Outbound_sectionfare == 9.5
     assert stops_by_name["Middle"].Outbound_sectionfare == 5.0
-    assert stops_by_name["Middle"].Inbound_sectionfare == 4.5
+    assert stops_by_name["Middle"].Inbound_sectionfare == "Middle"
     
     # Announcement stops should not affect fare lookups
     # They get synthetic records but no fare lookups attempted for them
@@ -2912,3 +2913,41 @@ def test_ambiguous_government_direction_stays_unknown_without_clearing_other_dir
     )
 
     assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, -1.0)
+
+
+def test_single_inbound_view_fills_only_its_own_section_and_price_slots():
+    result = build_hof_from_route(
+        route_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=_directional_fare_dataset(),
+    )
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["Mid"].Inbound_sectionfare == 4.0
+    assert all(r.Outbound_sectionfare == r.name for r in result.hof.stopreporter)
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, 12.0)
+
+
+def test_paired_unclassified_bounds_with_single_government_record_stay_unknown():
+    dataset = FareDataset(routes=(RouteFareRecord(route_id="101", full_fare="10.0"),))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("下", ("S3", "S2", "S1")),
+        opposite_view=_fare_view("上", ("S1", "S2", "S3")),
+        fare_dataset=dataset,
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (-1.0, -1.0)
+
+
+def test_reviewed_full_fare_fills_only_unresolved_slot_and_keeps_resolved_direction():
+    dataset = FareDataset(routes=(RouteFareRecord(route_id="101", route_seq=1, full_fare="10.0"),))
+
+    result = build_hof_from_route(
+        route_view=_fare_view("O", ("S1", "S2", "S3")),
+        opposite_view=_fare_view("I", ("S3", "S2", "S1")),
+        fare_dataset=dataset,
+        reviewed_hof_values={"full_fare": "9.5"},
+    )
+
+    assert (result.hof.ddu[0].Outbound_price, result.hof.ddu[0].Inbound_price) == (10.0, 9.5)
+    assert not any(field.field_name == "full_fare" for field in result.unresolved)

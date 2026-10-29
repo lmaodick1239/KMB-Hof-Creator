@@ -132,6 +132,8 @@ class GenerationOptions:
     asset_root: Path
     project_root: Path
     reviewed_hof_values: Mapping[str, str] = field(default_factory=dict)
+    """Manually reviewed HOF values. A single-route run reads a plain ``full_fare``;
+    multi-route runs read only ``full_fare@<route>_<type>_<sorted bounds>`` and ignore the plain key."""
 
 
 @dataclass(frozen=True)

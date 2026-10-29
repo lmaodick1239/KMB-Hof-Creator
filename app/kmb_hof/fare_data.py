@@ -403,7 +403,7 @@ def find_route_fare(
 
             # No match with expected route_seq
             # Legacy fallback: only if entire dataset has exactly one record
-            if len(fare_dataset.routes) == 1 and len(route_id_matches) == 1:
+            if len(fare_dataset.routes) == 1 and len(route_id_matches) == 1 and route_id_matches[0].route_seq == 0:
                 return route_id_matches[0]
 
             # Multi-record dataset but requested route_seq not found - return None
