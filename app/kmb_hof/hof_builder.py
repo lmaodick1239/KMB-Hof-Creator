@@ -46,15 +46,6 @@ def _hof_display(text: str) -> str:
 PHTH_NAME = "_PleaseHoldTheHandrail_HKBTS_KMB"
 
 
-def stop_identities(stop: StopRecord) -> list[tuple[Literal["autoskip", "ordinary"], naming.NamingRecord]]:
-    """The stop's HOF identities in list order: the autoskip twin (only if marked), then the ordinary one."""
-    ordinary = naming.stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id)
-    if not stop.autoskip:
-        return [("ordinary", ordinary)]
-    twin = naming.stop_identity(stop.name_en, stop.name_tc, autoskip=True, fallback_id=stop.stop_id)
-    return [("autoskip", twin), ("ordinary", ordinary)]
-
-
 def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
     """Route, type, and actual bounds of the views being built."""
     selection = dir1_view.selection
@@ -484,19 +475,6 @@ def build_hof_from_route(
                         dir2_stop_seqs[seq.stop_id] = []
                     dir2_stop_seqs[seq.stop_id].append(seq.sequence)
 
-        served_stop_ids = {
-            seq.stop_id
-            for view in (dir1_view, dir2_view) if view is not None
-            for seq in view.sequences if seq.record_kind == "stop"
-        }
-
-        def stop_display(stop: StopRecord) -> str:
-            if stop.name_en.strip():
-                return naming.stop_identity(stop.name_en, stop.name_tc).display_name
-            return naming.hof_display(
-                stop.name_tc or (stop.stop_id if stop.stop_id in served_stop_ids else "")
-            )
-
         # Build occurrence list: each physical stop occurrence gets its own entry
         all_stop_ids = set(dir1_stop_seqs.keys()) | set(dir2_stop_seqs.keys())
 
@@ -577,9 +555,8 @@ def build_hof_from_route(
                 dir2_fare_bound=dir2_fare_bound,
             )
 
-            eng_display = stop_display(stop)
-
-            for kind, identity in stop_identities(stop):
+            for kind, identity in naming.stop_identities(stop):
+                eng_display = identity.display_name
                 hof.add_stopreporter(
                     name=identity.name,
                     EngDisplay=eng_display,
@@ -684,10 +661,10 @@ def build_hof_from_route(
                     continue
                 stop = view_stop_lookup.get(seq.stop_id)
                 if stop:
-                    eng_display = stop_display(stop)
                     dir1_seq, dir2_seq = occurrence_pairs[(2 if is_dir2 else 1, seq.stop_id, seq.sequence)]
 
-                    for kind, identity in stop_identities(stop):
+                    for kind, identity in naming.stop_identities(stop):
+                        eng_display = identity.display_name
                         if kind == "ordinary" and include_phth and stop.audio_pth:
                             # PHTH entry precedes the ordinary entry (Issue #2)
                             stop_names.append(PHTH_NAME)

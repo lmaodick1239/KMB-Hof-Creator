@@ -83,7 +83,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Origin",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -91,7 +92,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Midpoint",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -99,7 +101,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Terminal",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences_o = (
@@ -139,7 +142,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Return Alpha",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S011",
@@ -147,7 +151,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Return Beta",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S012",
@@ -155,7 +160,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Return Gamma",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S013",
@@ -163,7 +169,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Return Delta",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S014",
@@ -171,7 +178,8 @@ def test_run_generation_multi_asymmetric_paired_views(
             name_en="Return Epsilon",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences_i = (
@@ -480,7 +488,8 @@ def test_run_generation_one_view_missing_direction_unresolved(
             name_en="First",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -488,7 +497,8 @@ def test_run_generation_one_view_missing_direction_unresolved(
             name_en="Second",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -496,7 +506,8 @@ def test_run_generation_one_view_missing_direction_unresolved(
             name_en="Third",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences = (
@@ -637,8 +648,9 @@ def test_run_generation_one_view_missing_direction_unresolved(
     assert ddu.sectiontimes_Z == -1
 
 
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
 def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
-    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch
+    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch, autoskip
 ):
     from types import SimpleNamespace
 
@@ -693,8 +705,8 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
         return RouteView(
             selection=RouteSelection("101", "O", "1"),
             stops=(
-                StopRecord("S001", name_tc="甲>乙", name_en="Origin|Gate", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=True),
-                StopRecord("S002", name_tc="終", name_en="Tai Po Centre", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=True),
+                StopRecord("S001", name_tc="甲>乙", name_en="Origin|Gate", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=autoskip),
+                StopRecord("S002", name_tc="終", name_en="Tai Po Centre", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=autoskip),
             ),
             sequences=(
                 SequenceRecord("101", "O", "1", 0, "S001101W", record_kind="announcement"),
@@ -741,8 +753,10 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
         assert (dpip / family / f"{trip_key}.png").exists()
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     stems = {p.stem for p in sound.iterdir()}
-    # Spec 3.3: stem == HOF name; Origin has one "|" in name_tc -> pagecode "!"
-    assert stems == {"!Origin Gate", "Tai Po Centre", "_!Origin Gate", "_Tai Po Centre"}
+    # Spec 3.3: stem == HOF name; Origin has one ">" in name_tc -> pagecode "!"
+    # Spec 4: the default (unmarked) run writes one file per stop and no "_" twins.
+    plain = {"!Origin Gate", "Tai Po Centre"}
+    assert stems == plain | ({"_" + n for n in plain} if autoskip else set())
     hof_names = {s.name for s in build_hof_from_route(view()).hof.stopreporter}
     assert stems <= hof_names
 

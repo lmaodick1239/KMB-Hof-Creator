@@ -1091,37 +1091,23 @@ def test_stop_name_fallback_to_stop_id():
     assert result.hof.stopreporter[1].name == "S001"   # Ordinary
 
 
-def test_eng_display_fallback_chain():
-    """Test EngDisplay fallback: name_en -> name_tc -> stop_id."""
-    # Test 1: name_en present
-    stops1 = (StopRecord(stop_id="S001", name_tc="中環", name_en="Central"),)
-    route_view1 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops1,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),)
-    )
-    result1 = build_hof_from_route(route_view1, termini=())
-    assert result1.hof.stopreporter[0].EngDisplay == "Central"
-    
-    # Test 2: name_en empty, name_tc present
-    stops2 = (StopRecord(stop_id="S002", name_tc="中環", name_en=""),)
-    route_view2 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops2,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S002", record_kind="stop"),)
-    )
-    result2 = build_hof_from_route(route_view2, termini=())
-    assert result2.hof.stopreporter[0].EngDisplay == "中環"
-    
-    # Test 3: Both empty, use stop_id
-    stops3 = (StopRecord(stop_id="S003", name_tc="", name_en=""),)
-    route_view3 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops3,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S003", record_kind="stop"),)
-    )
-    result3 = build_hof_from_route(route_view3, termini=())
-    assert result3.hof.stopreporter[0].EngDisplay == "S003"
+def test_eng_display_is_always_the_identity_display_name():
+    """Spec 10 (blank row) / 3.2: EngDisplay is name_en's display form and is "" when name_en is blank.
+
+    The HOF name falls back to the stop id, but name_tc and the stop id never reach EngDisplay.
+    """
+    def build(stop):
+        view = RouteView(
+            selection=RouteSelection("101R", "Y", "bus"),
+            stops=(stop,),
+            sequences=(SequenceRecord("101R", "Y", "bus", 1, stop.stop_id, record_kind="stop"),),
+        )
+        record, = build_hof_from_route(view, termini=()).hof.stopreporter
+        return record.name, record.EngDisplay
+
+    assert build(StopRecord(stop_id="S001", name_tc="中環", name_en="Central")) == ("Central", "Central")
+    assert build(StopRecord(stop_id="S002", name_tc="中環", name_en="")) == ("S002", "")
+    assert build(StopRecord(stop_id="S003", name_tc="", name_en="")) == ("S003", "")
 
 
 def test_unresolved_result_is_frozen():
@@ -2686,15 +2672,16 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
     # They get synthetic records but no fare lookups attempted for them
 
 
-def test_blank_and_control_rows_stay_in_hof_stoprecords():
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
+def test_blank_and_control_rows_stay_in_hof_stoprecords(autoskip):
     from app.kmb_hof.models import Dataset
     from app.kmb_hof.route_data import RouteDataService
 
     stops = (
-        StopRecord("S001", name_en="One", name_tc="一", autoskip=True),
-        StopRecord("BLANK00001", autoskip=True),
-        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意", autoskip=True),
-        StopRecord("S002", name_en="Two", name_tc="二", autoskip=True),
+        StopRecord("S001", name_en="One", name_tc="一", autoskip=autoskip),
+        StopRecord("BLANK00001", autoskip=autoskip),
+        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意", autoskip=autoskip),
+        StopRecord("S002", name_en="Two", name_tc="二", autoskip=autoskip),
     )
     sequences = (
         SequenceRecord("101", "Y", "bus", 1, "S001"),
@@ -2709,8 +2696,8 @@ def test_blank_and_control_rows_stay_in_hof_stoprecords():
     result = build_hof_from_route(route_view=view)
 
     names = {record.name for record in result.hof.stopreporter}
-    assert {"BLANK00001", "_BLANK00001", "Attention", "_Attention"} <= names
-    assert {"One", "_One", "Two", "_Two"} <= names
+    plain = {"One", "Two", "BLANK00001", "Attention"}
+    assert names == plain | ({"_" + n for n in plain} if autoskip else set())
 
 
 def _directional_view(route, bound, stop_ids, route_type="bus", names=None):
@@ -3105,9 +3092,10 @@ def test_failure_after_marks_rolls_back_the_shared_hof_and_reraises(monkeypatch,
     _assert_lists_resolve(hof, hof.infosystem[1])
 
 
-def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path):
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
+def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path, autoskip):
     _wav(tmp_path / "ctl.wav")
-    view = _audio_view((StopRecord("S1", name_en="One", autoskip=True), StopRecord("S9", autoskip=True)))
+    view = _audio_view((StopRecord("S1", name_en="One", autoskip=autoskip), StopRecord("S9", autoskip=autoskip)))
     view = RouteView(
         selection=view.selection,
         stops=view.stops,
@@ -3116,16 +3104,20 @@ def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_i
             SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
         ),
         control_stops=(
-            StopRecord("BLANK00001", audio_tc="ctl.wav", autoskip=True),
-            StopRecord("ATTEN10010", audio_en="ctl.wav", autoskip=True),
+            StopRecord("BLANK00001", audio_tc="ctl.wav", autoskip=autoskip),
+            StopRecord("ATTEN10010", audio_en="ctl.wav", autoskip=autoskip),
         ),
     )
 
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    for name in ("BLANK00001", "_BLANK00001", "ATTEN10010", "_ATTEN10010"):
-        assert by_name[name].EngDisplay == ""
+    plain = {"One", "S9", "BLANK00001", "ATTEN10010"}
+    assert set(by_name) == plain | ({"_" + n for n in plain} if autoskip else set())
+    for name in ("BLANK00001", "ATTEN10010", "_BLANK00001", "_ATTEN10010"):
+        if name in by_name:
+            assert by_name[name].EngDisplay == ""
     assert (by_name["BLANK00001"].ChiSeconds, by_name["ATTEN10010"].EngSeconds) == (2, 2)
-    assert by_name["S9"].EngDisplay == by_name["_S9"].EngDisplay == "S9"
+    # Spec 10 blank row: an unnamed stop keeps the stop id as its name, and EngDisplay is ""
+    assert by_name["S9"].EngDisplay == ""
     _assert_lists_resolve(result.hof, result.hof.infosystem[0])

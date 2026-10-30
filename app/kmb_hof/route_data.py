@@ -4,7 +4,7 @@ from typing import Literal
 
 from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord
 from .fare_data import find_route_fare
-from .naming import route_code
+from .naming import terminus_code
 
 
 def _build_section_boundaries(
@@ -217,7 +217,7 @@ class RouteDataService:
             name_en = terminal_stop_record.name_en
             termini.append(
                 TerminusRecord(
-                    code=f"{selection.route}-{route_code(name_en)}",
+                    code=terminus_code(selection.route, name_en),
                     route=selection.route,
                     destination=name_en,
                     welcome_display=name_en,

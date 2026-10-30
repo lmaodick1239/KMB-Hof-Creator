@@ -89,7 +89,8 @@ def sample_stops():
             name_pth="Zhonghuan Matou",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -98,7 +99,8 @@ def sample_stops():
             name_pth="Jinzhong Zhan",
             audio_tc="canton.mp3",
             audio_en="english.mp3",
-            audio_pth="mandarin.mp3", autoskip=True
+            audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
 
@@ -366,7 +368,8 @@ def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeyp
         name_pth="Zhonghuan Matou",
         audio_tc="canton.mp3",
         audio_en="english.mp3",
-        audio_pth="mandarin.mp3", autoskip=True
+        audio_pth="mandarin.mp3",
+        autoskip=True,
     )
     route_view = RouteView(
         selection=RouteSelection(route="101", bound="O", route_type="1"),

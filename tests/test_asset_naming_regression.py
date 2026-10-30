@@ -84,7 +84,8 @@ class TestHOFRuntimeNameMatching:
             stop_id="S001",
             name_tc="中環碼頭",
             name_en="Central Ferry Pier",
-            name_pth="Zhonghuan Matou", autoskip=True
+            name_pth="Zhonghuan Matou",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -111,7 +112,8 @@ class TestHOFRuntimeNameMatching:
             stop_id="S002",
             name_tc="金鐘站",
             name_en="Admiralty@Line 2",
-            name_pth="Jinzhong Zhan", autoskip=True
+            name_pth="Jinzhong Zhan",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -123,7 +125,7 @@ class TestHOFRuntimeNameMatching:
         
         hof_result = build_hof_from_route(route_view)
         
-        # Runtime names preserve @ (nameentostopreporter logic)
+        # Spec 3.1: markers fold to spaces in the HOF name
         names = {s.name for s in hof_result.hof.stopreporter}
         assert "_Admiralty Line 2" in names  # Autoskip variant
         assert "Admiralty Line 2" in names   # Ordinary variant
@@ -139,7 +141,8 @@ class TestHOFRuntimeNameMatching:
             stop_id="S003",
             name_tc="中環碼頭",
             name_en="中環碼頭",  # Chinese-only in name_en
-            name_pth="Zhonghuan Matou", autoskip=True
+            name_pth="Zhonghuan Matou",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -200,12 +203,12 @@ class TestExportPlanNormalization:
             StopRecord(
                 stop_id="S001",
                 name_tc="中環碼頭",
-                name_en="Central Ferry Pier", autoskip=True
+                name_en="Central Ferry Pier",
             ),
             StopRecord(
                 stop_id="S002",
                 name_tc="金鐘站",
-                name_en="中環碼頭",  # Chinese-only, autoskip=True
+                name_en="中環碼頭",  # Chinese-only
             ),
         )
         

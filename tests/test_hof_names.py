@@ -6,7 +6,7 @@ import pytest
 
 from app.kmb_hof import generation, naming
 from app.kmb_hof.export_plan import get_trip_key
-from app.kmb_hof.hof_builder import HOFBuilderError, _validate_infosystem_references, build_hof_from_route
+from app.kmb_hof.hof_builder import PHTH_NAME, HOFBuilderError, _validate_infosystem_references, build_hof_from_route
 from app.kmb_hof.models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord
 from app.kmb_hof.route_data import RouteDataService
 
@@ -175,3 +175,33 @@ def test_served_hof_stop_names_emits_the_twin_only_for_autoskip_stops():
     names = [(stop.stop_id, name) for stop, name in generation._served_hof_stop_names(_view(stops))]
 
     assert names == [("S001", "PLAIN"), ("S002", "_TWINNED"), ("S002", "TWINNED")]
+
+
+@pytest.mark.parametrize(
+    ("autoskip", "expected"),
+    [
+        (False, ["ONE", PHTH_NAME, "TWO", "THREE"]),
+        (True, ["_ONE", "ONE", "_TWO", PHTH_NAME, "TWO", "_THREE", "THREE"]),
+    ],
+    ids=["default-unmarked", "autoskip"],
+)
+def test_infosystem_list_order_with_phth(autoskip, expected):
+    """PHTH sits directly before the ordinary entry of the stop that needs it; unmarked stops have no twin."""
+    stops = [
+        StopRecord("S001", name_en="ONE", autoskip=autoskip),
+        StopRecord("S002", name_en="TWO", audio_pth="phth.mp3", autoskip=autoskip),
+        StopRecord("S003", name_en="THREE", autoskip=autoskip),
+    ]
+
+    hof = build_hof_from_route(_view(stops), termini=()).hof
+
+    assert hof.infosystem[0].busstop_list1_class._busstops == expected
+
+
+def test_terminus_code_and_welcome_name_share_one_derivation_with_the_trip_key():
+    """I3: RouteDataService's code, naming.terminus_code and get_trip_key agree, so ~ + trip key == welcome_name."""
+    view = _real_view()
+    code = naming.terminus_code("38", "PING TIN|BUS TERMINUS")
+
+    assert view.termini[0].code == code == "38-PIT"
+    assert naming.welcome_name("38", code) == "~" + get_trip_key(view) == "~38_PIT"

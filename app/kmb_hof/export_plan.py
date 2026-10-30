@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView, StopRecord
-from app.kmb_hof.naming import build_naming_record, route_code, thank_you_name, trip_key, welcome_name
+from app.kmb_hof.naming import build_naming_record, terminus_code, thank_you_name, trip_key, welcome_name
 from app.kmb_hof.route_data import terminal_stop
 
 
@@ -195,7 +195,8 @@ def get_trip_key(route_view: RouteView) -> str | None:
     terminal = get_terminal_stop(route_view)
     if terminal is None or not terminal.name_en:
         return None
-    return trip_key(route_view.selection.route, route_code(terminal.name_en))
+    route = route_view.selection.route
+    return trip_key(route, terminus_code(route, terminal.name_en))
 
 
 def get_dpip_stop_name(route_view: RouteView) -> str | None:

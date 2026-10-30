@@ -16,6 +16,10 @@ Key distinctions (grammar: NAMING_DESIGN_SPEC section 3):
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from .models import StopRecord
 
 
 @dataclass(frozen=True)
@@ -290,6 +294,11 @@ def route_code(name_en: str) -> str:
     return words[0][:3] if words else "STOP"
 
 
+def terminus_code(route: str, terminal_name_en: str) -> str:
+    """``TerminusRecord.code``: ``<route>-<route_code(terminal name_en)>`` (spec section 5)."""
+    return f"{route}-{route_code(terminal_name_en)}"
+
+
 def trip_key(route: str, code: str) -> str:
     """The one ``<route>_<code>`` derivation (spec section 5, invariant I3).
 
@@ -313,6 +322,19 @@ def welcome_name(route: str, code: str) -> str:
 def thank_you_name(route: str, code: str) -> str:
     """HOF thank-you identity ``#<trip_key>``; ``code`` is a ``TerminusRecord.code``."""
     return "#" + trip_key(route, code)
+
+
+def stop_identities(stop: "StopRecord") -> list[tuple[Literal["autoskip", "ordinary"], NamingRecord]]:
+    """A stop's HOF identities in list order (spec section 4).
+
+    The ordinary identity always exists; the autoskip twin ``_<...>`` precedes it
+    only when ``stop.autoskip``. Both carry the same ``display_name``.
+    """
+    ordinary = stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id)
+    if not stop.autoskip:
+        return [("ordinary", ordinary)]
+    twin = stop_identity(stop.name_en, stop.name_tc, autoskip=True, fallback_id=stop.stop_id)
+    return [("autoskip", twin), ("ordinary", ordinary)]
 
 
 def build_naming_record(

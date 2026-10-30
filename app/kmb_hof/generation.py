@@ -16,7 +16,7 @@ from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
 from . import naming
 from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
-from .hof_builder import UnresolvedHOFResult, build_hof_from_route, stop_identities
+from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
     GenerationItemResult,
@@ -87,7 +87,7 @@ def _served_hof_stop_names(
         stop = stops.get(sequence.stop_id)
         if stop is None:
             continue
-        for _, identity in stop_identities(stop):
+        for _, identity in naming.stop_identities(stop):
             name = identity.name
             key = (stop.stop_id, name)
             if key not in seen:
@@ -435,7 +435,11 @@ def _run_dpip_8word_family(
     if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
         trip_key = get_trip_key(route_view)
-        welcome_stem = f"~{trip_key}" if trip_key else f"~{route_view.selection.route}"
+        terminal = get_terminal_stop(route_view)
+        welcome_stem = (
+            naming.welcome_name(route_view.selection.route, naming.terminus_code(route_view.selection.route, terminal.name_en))
+            if trip_key and terminal else f"~{route_view.selection.route}"
+        )
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
