@@ -9,11 +9,8 @@ Tests ensure:
 import pytest
 from pathlib import Path
 
-from app.kmb_hof.textures.common import (
-    normalize_output_name,
-    safe_normalize_output_name,
-    InvalidNameError,
-)
+from app.kmb_hof.textures.common import safe_normalize_output_name
+from app.kmb_hof.naming import stop_identity
 from app.kmb_hof.export_plan import (
     RuntimeAsset,
     build_project_export_plan,
@@ -37,15 +34,15 @@ class TestSafeNormalization:
         result = safe_normalize_output_name("Central Ferry Pier", "S001")
         assert result == "Central Ferry Pier"
 
-    def test_ascii_with_markers_normalizes(self):
-        """Text with markers should normalize, removing special chars."""
+    def test_ascii_with_markers_is_verbatim(self):
+        """Spec 3.3: the wrapper is asset_stem, so an identity is kept verbatim (@ is not unsafe)."""
         result = safe_normalize_output_name("Admiralty@Line 2", "S002")
-        assert result == "Admiralty Line 2"
+        assert result == "Admiralty@Line 2"
 
-    def test_non_ascii_only_falls_back_to_stop_id(self):
-        """Non-ASCII-only text should fall back to stop_id."""
+    def test_non_ascii_text_is_kept(self):
+        """Spec 3.3: only empty, '..' and reserved names fall back, so Chinese is kept."""
         result = safe_normalize_output_name("中環碼頭", "S003")
-        assert result == "S003"
+        assert result == "中環碼頭"
 
     def test_empty_text_falls_back(self):
         """Empty text should fall back to stop_id."""
@@ -57,22 +54,20 @@ class TestSafeNormalization:
         result = safe_normalize_output_name("   ", "S005")
         assert result == "S005"
 
-    def test_special_chars_only_falls_back(self):
-        """Text with only special characters should fall back to stop_id."""
+    def test_unsafe_chars_only_become_underscores(self):
+        """Spec 3.3: | becomes _; @ and ~ are left alone (identities fold them upstream)."""
         result = safe_normalize_output_name("@@@|||~~~", "S006")
-        assert result == "S006"
+        assert result == "@@@___~~~"
 
     def test_reserved_name_falls_back(self):
         """Windows reserved names should fall back to stop_id."""
         result = safe_normalize_output_name("CON", "S007")
         assert result == "S007"
 
-    def test_mixed_ascii_chinese_extracts_ascii(self):
-        """Mixed text should extract ASCII portion if valid."""
-        # This should extract "Central" after normalization
+    def test_mixed_ascii_chinese_is_kept(self):
+        """Spec 3.3: no ASCII extraction; the name is the stem."""
         result = safe_normalize_output_name("中環 Central", "S008")
-        # After removing Chinese chars, only "Central" remains
-        assert result == "Central"
+        assert result == "中環 Central"
 
 
 class TestHOFRuntimeNameMatching:
@@ -85,6 +80,7 @@ class TestHOFRuntimeNameMatching:
             name_tc="中環碼頭",
             name_en="Central Ferry Pier",
             name_pth="Zhonghuan Matou",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -112,6 +108,7 @@ class TestHOFRuntimeNameMatching:
             name_tc="金鐘站",
             name_en="Admiralty@Line 2",
             name_pth="Jinzhong Zhan",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -123,13 +120,14 @@ class TestHOFRuntimeNameMatching:
         
         hof_result = build_hof_from_route(route_view)
         
-        # Runtime names preserve @ (nameentostopreporter logic)
+        # Spec 3.1: markers fold to spaces in the HOF name
         names = {s.name for s in hof_result.hof.stopreporter}
-        assert "_Admiralty@Line 2" in names  # Autoskip variant
-        assert "Admiralty@Line 2" in names   # Ordinary variant
-        
+        assert "_Admiralty Line 2" in names  # Autoskip variant
+        assert "Admiralty Line 2" in names   # Ordinary variant
+        assert not any("@" in n for n in names)  # spec 3.1: markers fold to spaces in the name
+
         # EngDisplay preserves @ markers from source
-        ordinary_stop = [s for s in hof_result.hof.stopreporter if s.name == "Admiralty@Line 2"][0]
+        ordinary_stop = [s for s in hof_result.hof.stopreporter if s.name == "Admiralty Line 2"][0]
         assert ordinary_stop.EngDisplay == "Admiralty@Line 2"
 
     def test_hof_name_chinese_only_uses_stop_id(self):
@@ -139,6 +137,7 @@ class TestHOFRuntimeNameMatching:
             name_tc="中環碼頭",
             name_en="中環碼頭",  # Chinese-only in name_en
             name_pth="Zhonghuan Matou",
+            autoskip=True,
         )
         
         route_view = RouteView(
@@ -181,11 +180,12 @@ class TestRuntimeAssetPathFamilies:
 
     def test_led_families_with_normalized_names(self):
         """LED families should use normalized names consistently."""
-        normalized = safe_normalize_output_name("Admiralty@Line 2", "S002")
+        normalized = stop_identity("Admiralty@Line 2", "金鐘站", fallback_id="S002").asset_stem
         
         mon_path = runtime_asset_path("mon", normalized, Path("/staging"))
         six_mon_path = runtime_asset_path("6mon", normalized, Path("/staging"))
         
+        assert normalized == "Admiralty Line 2"
         assert "Admiralty Line 2.bmp" in str(mon_path)
         assert "Admiralty Line 2.bmp" in str(six_mon_path)
 
@@ -234,19 +234,19 @@ class TestExportPlanNormalization:
         asset1 = next(a for a in route_plan.assets if a.stop_id == "S001")
         assert asset1.runtime_name == "Central Ferry Pier"
         
-        # S002 should fall back to stop_id (Chinese-only)
+        # Spec 3.3: the stem is the identity verbatim; only an empty name, "..", or a
+        # reserved device name falls back to stop_id, so a Chinese name_en is kept.
         asset2 = next(a for a in route_plan.assets if a.stop_id == "S002")
-        assert asset2.runtime_name == "S002"
+        assert asset2.runtime_name == "中環碼頭"
 
 
 class TestNonASCIIEdgeCases:
     """Test edge cases for non-ASCII text handling."""
 
     def test_mixed_chinese_english_with_spaces(self):
-        """Mixed Chinese and English should extract ASCII part."""
+        """Spec 3.3: mixed Chinese and English is kept verbatim."""
         result = safe_normalize_output_name("中環 Central 碼頭", "S001")
-        # After removing Chinese and special chars, should get "Central"
-        assert result == "Central"
+        assert result == "中環 Central 碼頭"
 
     def test_numbers_preserved_in_normalization(self):
         """Numbers should be preserved during normalization."""
@@ -258,11 +258,11 @@ class TestNonASCIIEdgeCases:
         result = safe_normalize_output_name("../../../etc/passwd", "S001")
         assert result == "S001"
 
-    def test_very_long_chinese_text_falls_back(self):
-        """Very long Chinese-only text should fall back gracefully."""
+    def test_very_long_chinese_text_is_kept(self):
+        """Spec 3.3 has no length or script rule, so long Chinese text is the stem."""
         long_chinese = "中" * 500
         result = safe_normalize_output_name(long_chinese, "STOP123")
-        assert result == "STOP123"
+        assert result == long_chinese
 
 
 class TestScratchpadMarkerLeakage:
@@ -288,41 +288,35 @@ class TestScratchpadMarkerLeakage:
         
     def test_led_asset_stems_filesystem_safe(self):
         """LED asset filenames should be filesystem-safe without markers."""
-        # LED assets use asset_stem which should remove markers
-        result = safe_normalize_output_name("Central|Ferry@Pier", "S001")
+        # LED assets use the stop identity's asset_stem, which folds markers upstream
+        result = stop_identity("Central|Ferry@Pier", "中環|碼頭", fallback_id="S001").asset_stem
         assert "@" not in result
         assert "|" not in result
-        assert result == "Central Ferry Pier"
+        assert result == "!Central Ferry Pier!"
         
-    def test_route_level_names_preserve_tilde_prefix(self):
-        """Route-level ~route_code names should preserve the ~ prefix."""
-        from app.kmb_hof.export_plan import get_route_dpip_name
-        
-        stop = StopRecord(
-            stop_id="FUT001",
-            name_tc="富泰",
-            name_en="Fu Tai",
-            name_pth="Fu Tai",
+    def test_route_level_names_have_no_tilde_prefix(self):
+        """The trip key is ``<route>_<code>`` with no ``~``; the DPIP stop name equals it."""
+        from app.kmb_hof.export_plan import get_dpip_stop_name, get_trip_key
+
+        stops = (
+            StopRecord(stop_id="FUT000", name_tc="起", name_en="Origin"),
+            StopRecord(stop_id="FUT001", name_tc="富泰", name_en="Fu Tai", name_pth="Fu Tai"),
         )
-        
-        # Need a G-suffixed stop_id for get_route_dpip_name to work
         route_view = RouteView(
             selection=RouteSelection("307P", "O", "bus"),
-            stops=(stop,),
+            stops=stops,
             sequences=(
-                SequenceRecord("307P", "O", "bus", 1, "FUT001"),
-                SequenceRecord("307P", "O", "bus", 99, "FUT001G", start="FUT001"),
+                SequenceRecord("307P", "O", "bus", 1, "FUT000"),
+                SequenceRecord("307P", "O", "bus", 2, "FUT001"),
+                SequenceRecord("307P", "O", "bus", 99, "FUT001G", start="FUT001", record_kind="announcement"),
             ),
             termini=(),
         )
-        
-        dpip_name = get_route_dpip_name(route_view)
-        # Route-level names should preserve ~ prefix
-        assert dpip_name is not None
-        assert dpip_name.startswith("~307P_")
-        assert "~" in dpip_name
-        from app.kmb_hof.export_plan import get_dpip_stop_name
-        assert get_dpip_stop_name(route_view) == dpip_name[1:]
+
+        trip_key = get_trip_key(route_view)
+        assert trip_key == "307P_FUT"
+        assert "~" not in trip_key
+        assert get_dpip_stop_name(route_view) == trip_key
 
 
 def _stem_view(stops):
@@ -339,8 +333,8 @@ def _stem_view(stops):
 
 def _trip_view(origin_en):
     stops = (
-        StopRecord("S001", name_tc="起", name_en=origin_en),
-        StopRecord("S002", name_tc="終", name_en="Tai Po Centre"),
+        StopRecord("S001", name_tc="起", name_en=origin_en, autoskip=True),
+        StopRecord("S002", name_tc="終", name_en="Tai Po Centre", autoskip=True),
     )
     return RouteView(
         selection=RouteSelection("101", "O", "1"),
@@ -373,17 +367,17 @@ class TestRuntimeAssetStems:
         from app.kmb_hof import generation
 
         stems = self._capture_audio(monkeypatch)
-        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate")])
+        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate", autoskip=True)])
         generation._run_audio_family(view, tmp_path, tmp_path)
-        assert stems == ["_Pier@Gate", "Pier@Gate"]
+        assert stems == ["_Pier Gate", "Pier Gate"]
 
     def test_one_audio_output_per_semantic_identity(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
 
         stems = self._capture_audio(monkeypatch)
         view = _stem_view([
-            StopRecord("S001", name_tc="一", name_en="Pier"),
-            StopRecord("S002", name_tc="二", name_en="Pier"),
+            StopRecord("S001", name_tc="一", name_en="Pier", autoskip=True),
+            StopRecord("S002", name_tc="二", name_en="Pier", autoskip=True),
         ])
         generation._run_audio_family(view, tmp_path, tmp_path)
         assert stems == ["_Pier", "Pier"]
@@ -404,6 +398,34 @@ class TestRuntimeAssetStems:
             generation._run_dpip_8word_family(_trip_view(origin), object(), object(), tmp_path)
             welcomes.append(stems[0])
         assert welcomes == ["~101_TPC", "~101_TPC"]
+
+    def test_welcome_stem_is_tilde_trip_key(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+        from app.kmb_hof.export_plan import get_trip_key
+
+        stems = []
+
+        def spy(*args, **kwargs):
+            stems.append(kwargs["output_stem"])
+            return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+        monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+        view = _trip_view("Origin")
+        generation._run_dpip_8word_family(view, object(), object(), tmp_path)
+        assert stems[0] == f"~{get_trip_key(view)}" == "~101_TPC"
+
+    def test_long_route_destination_uses_terminal_chinese_and_english(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        seen = {}
+
+        def spy(**kwargs):
+            seen.update(kwargs)
+            return generation.DPIPLongItemResult(output_path=kwargs["target_path"], status="complete")
+
+        monkeypatch.setattr(generation, "generate_dpip_long_route", spy)
+        generation._run_dpip_long_route_family(_trip_view("Origin"), object(), object(), tmp_path)
+        assert (seen["destination_tc"], seen["destination_en"]) == ("終", "Tai Po Centre")
 
     def test_long_families_share_one_trip_key(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
@@ -438,7 +460,7 @@ class TestRuntimeAssetStems:
         rail = Path(__file__).parent / "fixtures" / "test_assets" / "templates" / "rail.png"
         fonts = SimpleNamespace(ms_jhenghei_bold=tmp_path / "missing.ttf")
         templates = SimpleNamespace(dpip_rail=rail)
-        view = _stem_view([StopRecord("S001", name_tc="", name_en="Pier")])
+        view = _stem_view([StopRecord("S001", name_tc="", name_en="Pier", autoskip=True)])
         results = generation._run_dpip_8word_family(view, fonts, templates, tmp_path)
         assert [r.status for r in results] == ["complete", "complete"]
         assert all(r.output_paths[0].read_bytes() == rail.read_bytes() for r in results)
@@ -457,14 +479,15 @@ class TestStemCollisionsAndTripKeys:
 
         monkeypatch.setattr(generation, "assemble_audio", fake)
         view = _stem_view([
-            StopRecord("S001", name_tc="一", name_en="Pier:Gate"),
-            StopRecord("S002", name_tc="二", name_en="Pier Gate"),
+            StopRecord("S001", name_tc="一", name_en="CON"),
+            StopRecord("S002", name_tc="二", name_en="S001"),
         ])
         results = generation._run_audio_family(view, tmp_path, tmp_path)
-        assert stems == ["_Pier Gate", "Pier Gate"]
-        assert [r.status for r in results] == ["complete", "complete"]
+        # A reserved name falls back to its stop id (spec 3.3), which here is another stop's identity
+        assert stems == ["S001"]
+        assert [r.status for r in results] == ["complete"]
         conflicts = generation._stem_conflicts(view)
-        assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:Pier Gate")]
+        assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:S001")]
         assert "S001" in conflicts[0].warnings[0] and "S002" in conflicts[0].warnings[0]
 
     def test_8word_emits_autoskip_and_ordinary_stems(self, tmp_path, monkeypatch):
@@ -477,35 +500,35 @@ class TestStemCollisionsAndTripKeys:
             return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
 
         monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
-        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate")])
+        view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate", autoskip=True)])
         generation._run_dpip_8word_family(view, object(), object(), tmp_path)
-        assert stems == ["_Pier@Gate", "Pier@Gate"]
+        assert stems == ["_Pier Gate", "Pier Gate"]
 
-    def test_trip_key_is_the_hof_welcome_name(self):
-        from app.kmb_hof import naming
-        from app.kmb_hof.export_plan import get_dpip_stop_name
-        from app.kmb_hof.models import TerminusRecord
+    def test_trip_key_is_route_and_terminal_code(self):
+        from app.kmb_hof.export_plan import get_dpip_stop_name, get_trip_key
 
         view = _trip_view("Origin")
-        view = RouteView(
-            selection=view.selection, stops=view.stops, sequences=view.sequences,
-            termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
-        )
-        assert naming.welcome_name("101", "101-O") == "~101_101-O"
-        assert get_dpip_stop_name(view) == "101_101-O"
+        assert get_trip_key(view) == "101_TPC"
+        assert get_dpip_stop_name(view) == "101_TPC"
 
     def test_circular_route_bounds_get_distinct_trip_keys(self):
         from app.kmb_hof.export_plan import get_dpip_stop_name
-        from app.kmb_hof.models import TerminusRecord
 
-        def view(bound):
-            base = _trip_view("Origin")
+        def view(bound, terminal_en):
+            stops = (
+                StopRecord("S001", name_tc="起", name_en="Origin"),
+                StopRecord("S002", name_tc="終", name_en=terminal_en),
+            )
             return RouteView(
-                selection=RouteSelection("285A", bound, "1"), stops=base.stops, sequences=base.sequences,
-                termini=(TerminusRecord(code=f"285A-{bound}", route="285A", destination=bound),),
+                selection=RouteSelection("285A", bound, "1"), stops=stops,
+                sequences=(
+                    SequenceRecord("285A", bound, "1", 1, "S001", record_kind="stop"),
+                    SequenceRecord("285A", bound, "1", 2, "S002", record_kind="stop"),
+                ),
             )
 
-        assert get_dpip_stop_name(view("火炭駿洋")) != get_dpip_stop_name(view("駿洋火炭"))
+        assert get_dpip_stop_name(view("火炭駿洋", "FO TAN|CHUN YEUNG")) == "285A_FTCY"
+        assert get_dpip_stop_name(view("駿洋火炭", "CHUN YEUNG|FO TAN")) == "285A_CYFT"
 
     def test_shared_trip_key_across_views_is_reported(self):
         from app.kmb_hof import generation
@@ -525,24 +548,21 @@ class TestStemCollisionsAndTripKeys:
         assert generation._trip_key_conflicts((first,)) == {}
 
 
-    def test_trip_key_uses_hof_bound_alias_ownership(self):
-        from app.kmb_hof import naming
-        from app.kmb_hof.export_plan import get_trip_key
-        from app.kmb_hof.hof_builder import build_hof_from_route
+    def test_terminus_ownership_follows_bound_alias_not_code(self):
+        from app.kmb_hof.fare_data import terminus_owned_by
         from app.kmb_hof.models import TerminusRecord
 
         base = _trip_view("Origin")
         view = RouteView(
             selection=RouteSelection("101", "I", "1"), stops=base.stops, sequences=base.sequences,
-            termini=(
-                TerminusRecord(code="101-O", route="101", destination="O"),
-                TerminusRecord(code="101-2", route="101", destination="2"),
-            ),
         )
-        key = get_trip_key(view)
-        assert key == naming.welcome_name("101", "101-2")
-        hof_names = {s.name for s in build_hof_from_route(view, termini=view.termini).hof.stopreporter}
-        assert key in hof_names
+        # legacy records (no bound): the code suffix decides, aliases included
+        assert terminus_owned_by(TerminusRecord(code="101-2", route="101", destination="2"), view)
+        assert not terminus_owned_by(TerminusRecord(code="101-O", route="101", destination="O"), view)
+        # new records: the explicit bound decides, whatever the code looks like
+        assert terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="2"), view)
+        assert terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="I"), view)
+        assert not terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="O"), view)
 
     def test_unowned_termini_do_not_collide(self):
         from app.kmb_hof import generation, naming
@@ -626,6 +646,6 @@ class TestStemCollisionsAndTripKeys:
         assert [(i.family, i.status, i.item_key) for i in report.items if i.family == "dpip_trip_key"] == [
             ("dpip_trip_key", "failed", "101_O_2")
         ]
-        assert calls["8word"].count("~101_101-O") == 1
+        assert calls["8word"].count("~101_TPC") == 1
         assert len(calls["route"]) == 1
         assert len(calls["3stop"]) == 2

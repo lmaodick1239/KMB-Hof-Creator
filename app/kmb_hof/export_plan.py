@@ -8,10 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from app.kmb_hof.fare_data import terminus_owned_by
-from app.kmb_hof.models import RouteView
-from app.kmb_hof.naming import asset_stem, build_naming_record, welcome_name
-from app.kmb_hof.textures.common import normalize_output_name, safe_normalize_output_name
+from app.kmb_hof.models import RouteView, StopRecord
+from app.kmb_hof.naming import asset_stem, stop_identity, terminus_code, thank_you_name, trip_key, welcome_name
+from app.kmb_hof.route_data import terminal_stop
 
 
 # Asset family type for OMSI runtime paths
@@ -121,16 +120,10 @@ def build_project_export_plan(
                 )
                 continue
             
-            # Build naming record using shared naming module
-            naming = build_naming_record(
-                name_en=stop.name_en,
-                name_tc=stop.name_tc,
-                fallback_id=stop.stop_id,
-            )
-            
             # RuntimeAsset.runtime_name is the asset path stem (filesystem-safe)
+            identity = stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id)
             asset = RuntimeAsset(
-                runtime_name=naming.asset_stem,
+                runtime_name=identity.asset_stem,
                 display_value=stop.name_en,
                 stop_id=stop.stop_id,
             )
@@ -139,31 +132,31 @@ def build_project_export_plan(
         # Build welcome and thank-you assets from termini
         for terminus in route_view.termini:
             # Welcome record: ~<route>_<terminus-code>
-            welcome_name = f"~{terminus.route}_{terminus.code}"
+            welcome_id = asset_stem(welcome_name(terminus.route, terminus.code))
             if terminus.welcome_display and terminus.welcome_display.strip():
                 welcome_asset = RuntimeAsset(
-                    runtime_name=welcome_name,
+                    runtime_name=welcome_id,
                     display_value=terminus.welcome_display,
                     stop_id=None,
                 )
                 assets.append(welcome_asset)
             else:
                 route_unresolved.append(
-                    f"Missing welcome_display for terminus {terminus.code} (runtime name: {welcome_name})"
+                    f"Missing welcome_display for terminus {terminus.code} (runtime name: {welcome_id})"
                 )
             
             # Thank-you record: #<route>_<terminus-code>
-            thank_you_name = f"#{terminus.route}_{terminus.code}"
+            thank_you_id = asset_stem(thank_you_name(terminus.route, terminus.code))
             if terminus.thank_you_display and terminus.thank_you_display.strip():
                 thank_you_asset = RuntimeAsset(
-                    runtime_name=thank_you_name,
+                    runtime_name=thank_you_id,
                     display_value=terminus.thank_you_display,
                     stop_id=None,
                 )
                 assets.append(thank_you_asset)
             else:
                 route_unresolved.append(
-                    f"Missing thank_you_display for terminus {terminus.code} (runtime name: {thank_you_name})"
+                    f"Missing thank_you_display for terminus {terminus.code} (runtime name: {thank_you_id})"
                 )
         
         route_plan = RouteExportPlan(
@@ -186,21 +179,34 @@ def build_project_export_plan(
     )
 
 
+def get_terminal_stop(route_view: RouteView) -> StopRecord | None:
+    """The view's terminal stop (``route_data.terminal_stop`` over the view's own stops)."""
+    return terminal_stop(route_view.sequences, {s.stop_id: s for s in route_view.stops})
+
+
 def get_trip_key(route_view: RouteView) -> str | None:
-    """Per-trip key: the view's own terminus welcome name, else the route/terminal name."""
-    terminus = next((t for t in route_view.termini if terminus_owned_by(t, route_view)), None)
-    if terminus:
-        return asset_stem(welcome_name(terminus.route, terminus.code), "")
-    return get_route_dpip_name(route_view)
+    """Per-trip key ``<route>_<route_code(terminal name_en)>``, or None without a terminal stop.
+
+    When ``disambiguate_termini`` gave the view's terminus a numeric suffix
+    (``31M-KFS`` -> ``31M-KFS1``) the key carries it too, so trip assets follow the HOF names.
+    """
+    terminal = get_terminal_stop(route_view)
+    if terminal is None or not terminal.name_en:
+        return None
+    route = route_view.selection.route
+    code = terminus_code(route, terminal.name_en)
+    for terminus in route_view.termini:
+        if terminus.code.startswith(code) and terminus.code[len(code):].isdigit():
+            code = terminus.code
+            break
+    return trip_key(route, code)
 
 
 def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """Get the per-trip DPIP_stop_name used as the 3_stop_mon/LONG_* key.
 
-    The key is the HOF welcome identity of the view's own terminus
-    (``<route>_<terminus code>``, leading ``~``/``!`` stripped as OMSI's
-    ``$cutBegin`` does), independent of the welcome text. Views without
-    termini use the route/terminal name, then the first ordinary stop's asset stem.
+    This is ``get_trip_key``. Views without a terminal stop use the first
+    ordinary stop's asset stem.
 
     Args:
         route_view: RouteView containing sequences and stops
@@ -208,9 +214,9 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     Returns:
         Trip identity key, or None if unavailable
     """
-    trip_key = get_trip_key(route_view)
-    if trip_key:
-        return trip_key[1:] if trip_key[0] in "~!" else trip_key
+    key = get_trip_key(route_view)
+    if key:
+        return asset_stem(key) or None
 
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),
@@ -226,12 +232,7 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     if not first_stop or not first_stop.name_en:
         return None
 
-    naming = build_naming_record(
-        name_en=first_stop.name_en,
-        name_tc=first_stop.name_tc,
-        fallback_id=first_stop.stop_id,
-    )
-    return naming.asset_stem
+    return stop_identity(first_stop.name_en, first_stop.name_tc, fallback_id=first_stop.stop_id).asset_stem
 
 
 def _announcement_base_stop_id(stop_id: str) -> str | None:
@@ -262,59 +263,6 @@ def get_welcome_stop(route_view: RouteView) -> tuple[str, str] | None:
     if not stop:
         return None
     return stop.name_tc, stop.name_en
-
-
-_TERMINUS_SUFFIXES = (
-    "BUS TERMINUS",
-    "BUS TERM",
-    "BUS",
-    "B T",
-    "B/T",
-    "BT",
-    "TERMINUS",
-)
-
-
-def _strip_terminus_suffix(name_en: str) -> str:
-    """Drop trailing terminus wording so it never contributes to the code."""
-    text = normalize_output_name(name_en)
-    for _ in range(len(_TERMINUS_SUFFIXES)):
-        upper = text.upper()
-        for suffix in _TERMINUS_SUFFIXES:
-            if upper.endswith(suffix):
-                text = text[: len(text) - len(suffix)].strip()
-                break
-        else:
-            break
-    return text
-
-
-def _route_code_from_name(name_en: str) -> str:
-    words = [word for word in _strip_terminus_suffix(name_en).split() if word]
-    if len(words) >= 3:
-        return "".join(word[0] for word in words).upper()
-    if len(words) == 2:
-        return f"{words[0][:2]}{words[1][0]}".upper()
-    return (words[0][:3] if words else "STOP").upper()
-
-
-def get_route_dpip_name(route_view: RouteView) -> str | None:
-    """Build the route-specific DPIP name, e.g. ``~307P_FUT``."""
-    terminal = next(
-        (seq for seq in reversed(route_view.sequences)
-         if seq.record_kind in ("stop", "announcement") and seq.stop_id.endswith("G")),
-        None,
-    )
-    if not terminal:
-        return None
-    base_id = terminal.start or _announcement_base_stop_id(terminal.stop_id)
-    candidates = [base_id] if base_id else []
-    if terminal.stop_id.endswith(("W", "G")):
-        candidates.append(terminal.stop_id[:-(len(route_view.selection.route) + 1)])
-    stop = next((s for s in route_view.stops if s.stop_id in candidates), None)
-    if not stop or not stop.name_en:
-        return None
-    return f"~{route_view.selection.route}_{_route_code_from_name(stop.name_en)}"
 
 
 def runtime_asset_path(

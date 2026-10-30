@@ -10,10 +10,10 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
-from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_owned_by
-from .textures.common import safe_normalize_output_name
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound, terminus_owned_by
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
+from .route_data import TerminusIdentityError, disambiguate_termini
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -41,6 +41,9 @@ class HOFBuilderError(Exception):
 def _hof_display(text: str) -> str:
     """Use HOF's @ separator for scrolling display segments."""
     return naming.hof_display(text)
+
+
+PHTH_NAME = "_PleaseHoldTheHandrail_HKBTS_KMB"
 
 
 def _salt_scope(dir1_view: RouteView, dir2_view: RouteView | None) -> str:
@@ -388,6 +391,11 @@ def build_hof_from_route(
         dir1_view = route_view
         dir2_view = None
 
+    try:
+        termini = disambiguate_termini(termini)
+    except TerminusIdentityError as exc:
+        raise HOFBuilderError(str(exc)) from exc
+
     salt_scope = _salt_scope(dir1_view, dir2_view)
 
     # Create or reuse HOF object
@@ -413,14 +421,11 @@ def build_hof_from_route(
 
         # Add terminus records
         for terminus_rec in termini:
-            # Extract direction from code (e.g., "101R-Y" or "101R-Z")
+            # Gorba direction comes from the terminus bound (below); Hanover has none
             direction = None
             if display_system == "Gorba":
-                # For Gorba, try to extract direction from code
-                if "-" in terminus_rec.code:
-                    parts = terminus_rec.code.split("-", 1)
-                    if len(parts) == 2 and parts[1] in ("Y", "Z", "1", "2"):
-                        direction = 1 if parts[1] in ("Y", "1") else 2
+                # For Gorba, the direction follows the terminus bound
+                direction = {"outbound": 1, "inbound": 2}.get(_bound_class(terminus_bound(terminus_rec)))
 
             # Add terminus through public API
             if display_system == "Gorba":
@@ -475,17 +480,6 @@ def build_hof_from_route(
                         dir2_stop_seqs[seq.stop_id] = []
                     dir2_stop_seqs[seq.stop_id].append(seq.sequence)
 
-        served_stop_ids = {
-            seq.stop_id
-            for view in (dir1_view, dir2_view) if view is not None
-            for seq in view.sequences if seq.record_kind == "stop"
-        }
-
-        def stop_display(stop: StopRecord) -> str:
-            return naming.hof_display(
-                stop.name_en or stop.name_tc or (stop.stop_id if stop.stop_id in served_stop_ids else "")
-            )
-
         # Build occurrence list: each physical stop occurrence gets its own entry
         all_stop_ids = set(dir1_stop_seqs.keys()) | set(dir2_stop_seqs.keys())
 
@@ -516,7 +510,7 @@ def build_hof_from_route(
 
         # Add shared PHTH stopreporter record if required (Issue #2)
         if phth_required:
-            phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
+            phth_name = PHTH_NAME
             phth_display = "PLEASE HOLD THE@HANDRAIL"
             phth_uuid = generate_busstop_uuid(
                 name=phth_name,
@@ -540,7 +534,7 @@ def build_hof_from_route(
                 )
 
         # Add stopreporter records for each sequence occurrence
-        # Create both autoskip (_name) and ordinary (name) variants for each occurrence
+        # One ordinary identity per occurrence, plus the autoskip twin only when stop.autoskip
         for stop_id, dir1_seq, dir2_seq in stop_occurrences:
             stop = stop_lookup.get(stop_id)
             if stop is None:
@@ -566,54 +560,34 @@ def build_hof_from_route(
                 dir2_fare_bound=dir2_fare_bound,
             )
 
-            # Use naming module for lossless HOF runtime identity (Task 4)
-            source_name = naming.source_name(stop.name_en, stop.stop_id)
-            runtime_name = naming.runtime_name(source_name)
-            eng_display = stop_display(stop)
+            for kind, identity in naming.stop_identities(stop):
+                eng_display = identity.display_name
+                hof.add_stopreporter(
+                    name=identity.name,
+                    EngDisplay=eng_display,
+                    ChiSeconds=chi_seconds,
+                    EngSeconds=eng_seconds,
+                    ManSeconds=man_seconds,
+                    Outbound_sectionfare=outbound_fare,
+                    Inbound_sectionfare=inbound_fare,
+                    comment="",
+                    provided_id=generate_busstop_uuid(
+                        name=identity.name,
+                        eng_display=eng_display,
+                        salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
+                    )
+                )
 
-            # Create autoskip variant first: _<name>
-            autoskip_name = f"_{runtime_name}"
-            autoskip_uuid = generate_busstop_uuid(
-                name=autoskip_name,
-                eng_display=eng_display,
-                salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
-            )
-
-            hof.add_stopreporter(
-                name=autoskip_name,
-                EngDisplay=eng_display,
-                ChiSeconds=chi_seconds,
-                EngSeconds=eng_seconds,
-                ManSeconds=man_seconds,
-                Outbound_sectionfare=outbound_fare,
-                Inbound_sectionfare=inbound_fare,
-                comment="",
-                provided_id=autoskip_uuid
-            )
-
-            # Create ordinary variant: <name>
-            ordinary_uuid = generate_busstop_uuid(
-                name=runtime_name,
-                eng_display=eng_display,
-                salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
-            )
-
-            hof.add_stopreporter(
-                name=runtime_name,
-                EngDisplay=eng_display,
-                ChiSeconds=chi_seconds,
-                EngSeconds=eng_seconds,
-                ManSeconds=man_seconds,
-                Outbound_sectionfare=outbound_fare,
-                Inbound_sectionfare=inbound_fare,
-                comment="",
-                provided_id=ordinary_uuid
-            )
-
-        # Add synthetic welcome/thank-you stopreporter records for each terminus
+        # Add synthetic welcome/thank-you stopreporter records for each terminus.
+        # A terminus whose identity another already produced has identical text
+        # (disambiguate_termini guarantees it), so its records are skipped.
+        trip_names_added: set[str] = set()
         for terminus_rec in termini:
             route_code = terminus_rec.route
             terminus_code = terminus_rec.code
+            if naming.welcome_name(route_code, terminus_code) in trip_names_added:
+                continue
+            trip_names_added.add(naming.welcome_name(route_code, terminus_code))
 
             # Welcome record: ~<route>_<terminus-code>
             welcome_name = naming.welcome_name(route_code, terminus_code)
@@ -648,7 +622,7 @@ def build_hof_from_route(
             )
 
             # Thank-you record: #<route>_<terminus-code>
-            thankyou_name = f"#{route_code}_{terminus_code}"
+            thankyou_name = naming.thank_you_name(route_code, terminus_code)
             thankyou_display = _hof_display(terminus_rec.thank_you_display)
 
             if not thankyou_display:
@@ -698,38 +672,20 @@ def build_hof_from_route(
                     continue
                 stop = view_stop_lookup.get(seq.stop_id)
                 if stop:
-                    # Use naming module for lossless runtime identity (Task 4)
-                    source_name = naming.source_name(stop.name_en, stop.stop_id)
-                    runtime_name = naming.runtime_name(source_name)
-                    eng_display = stop_display(stop)
-
                     dir1_seq, dir2_seq = occurrence_pairs[(2 if is_dir2 else 1, seq.stop_id, seq.sequence)]
 
-                    # Autoskip entry: _<name> - use occurrence-specific UUID
-                    autoskip_name = f"_{runtime_name}"
-                    stop_names.append(autoskip_name)
-                    # Generate the UUID the same way as stopreporter creation
-                    autoskip_uuid = generate_busstop_uuid(
-                        name=autoskip_name,
-                        eng_display=eng_display,
-                        salt=_stop_salt(salt_scope, stop.stop_id, "autoskip", dir1_seq, dir2_seq)
-                    )
-                    stop_ids.append(autoskip_uuid)
-
-                    # PHTH entry if required (Issue #2)
-                    if include_phth and stop.audio_pth:
-                        phth_name = "_PleaseHoldTheHandrail_HKBTS_KMB"
-                        stop_names.append(phth_name)
-                        stop_ids.append(name_to_busstopid[phth_name])
-
-                    # Ordinary entry: <name> - use occurrence-specific UUID
-                    stop_names.append(runtime_name)
-                    ordinary_uuid = generate_busstop_uuid(
-                        name=runtime_name,
-                        eng_display=eng_display,
-                        salt=_stop_salt(salt_scope, stop.stop_id, "ordinary", dir1_seq, dir2_seq)
-                    )
-                    stop_ids.append(ordinary_uuid)
+                    for kind, identity in naming.stop_identities(stop):
+                        eng_display = identity.display_name
+                        if kind == "ordinary" and include_phth and stop.audio_pth:
+                            # PHTH entry precedes the ordinary entry (Issue #2)
+                            stop_names.append(PHTH_NAME)
+                            stop_ids.append(name_to_busstopid[PHTH_NAME])
+                        stop_names.append(identity.name)
+                        stop_ids.append(generate_busstop_uuid(
+                            name=identity.name,
+                            eng_display=eng_display,
+                            salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
+                        ))
 
             return stop_names, stop_ids
 
@@ -740,7 +696,7 @@ def build_hof_from_route(
         for terminus_rec in termini:
             if terminus_owned_by(terminus_rec, dir1_view):
                 welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
-                thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
+                thankyou_name = naming.thank_you_name(terminus_rec.route, terminus_rec.code)
                 stop_names_dir1.insert(0, welcome_name)
                 stop_ids_dir1.insert(0, name_to_busstopid[welcome_name])
                 stop_names_dir1.append(thankyou_name)
@@ -754,7 +710,7 @@ def build_hof_from_route(
             for terminus_rec in termini:
                 if terminus_owned_by(terminus_rec, dir2_view):
                     welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
-                    thankyou_name = f"#{terminus_rec.route}_{terminus_rec.code}"
+                    thankyou_name = naming.thank_you_name(terminus_rec.route, terminus_rec.code)
                     stop_names_dir2.insert(0, welcome_name)
                     stop_ids_dir2.insert(0, name_to_busstopid[welcome_name])
                     stop_names_dir2.append(thankyou_name)

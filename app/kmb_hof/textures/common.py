@@ -5,15 +5,16 @@ and output helpers for LED and DPIP texture generation.
 """
 
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from PIL import ImageFont
 
+from app.kmb_hof.naming import asset_stem as naming_asset_stem
 from app.kmb_hof.naming import clean_en as naming_clean_en
 from app.kmb_hof.naming import clean_tc as naming_clean_tc
+from app.kmb_hof.naming import stop_identity
 
 
 class TextureError(Exception):
@@ -141,75 +142,22 @@ def check_template_assets(asset_root: Path) -> TemplateAssets:
 
 
 def normalize_output_name(text: str) -> str:
-    """Normalize English text into safe output filename stem.
-    
-    Converts marker separators (@, |, ~) and non-alphanumeric to spaces,
-    collapses whitespace, strips edges. Rejects empty, unsafe, or reserved names.
-    Shared by audio and texture generators.
-    
-    Args:
-        text: English stop/route name
-        
-    Returns:
-        Normalized filename stem
-        
-    Raises:
-        InvalidNameError: If result is empty, unsafe, or reserved
+    """Deprecated: use ``naming.asset_stem``.
+
+    Thin wrapper that returns ``naming.asset_stem(text)`` and raises
+    ``InvalidNameError`` when it yields no stem (empty or blank, contains
+    ``..``, or a Windows reserved device name). ``text`` must already be a HOF
+    identity (``naming.stop_identity(...).name``); it is not marker-folded.
     """
-    if not text or not text.strip():
-        raise InvalidNameError("Empty text cannot be normalized")
-    
-    # Check for path traversal BEFORE normalization
-    if ".." in text:
-        raise InvalidNameError(f"Unsafe filename: '{text}'")
-    
-    # Convert marker separators (@, |, ~) and non-alphanumeric to spaces
-    normalized = re.sub(r'[@|~]', ' ', text)
-    normalized = re.sub(r'[^a-zA-Z0-9\s]', ' ', normalized)
-    
-    # Collapse multiple spaces to single space
-    normalized = re.sub(r'\s+', ' ', normalized)
-    
-    # Strip leading/trailing whitespace
-    normalized = normalized.strip()
-    
-    if not normalized:
-        raise InvalidNameError(f"Normalized text is empty: '{text}'")
-    
-    # Check for reserved names (Windows)
-    reserved_names = {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
-    }
-    
-    if normalized.upper() in reserved_names:
-        raise InvalidNameError(f"Reserved filename: '{normalized}'")
-    
-    return normalized
+    stem = naming_asset_stem(text)
+    if not stem:
+        raise InvalidNameError(f"Invalid output name: '{text}'")
+    return stem
 
 
 def safe_normalize_output_name(text: str, fallback_id: str) -> str:
-    """Safely normalize text with fallback to stop_id for non-ASCII-only or invalid text.
-    
-    Handles cases where normalize_output_name() would fail or return empty:
-    - Non-ASCII-only text (e.g., Chinese-only stop names)
-    - Text that becomes empty after stripping non-alphanumeric characters
-    - Unsafe or reserved names
-    
-    Args:
-        text: English stop/route name to normalize
-        fallback_id: Fallback identifier (typically stop_id) to use if normalization fails
-        
-    Returns:
-        Normalized filename stem or fallback_id if normalization fails
-    """
-    try:
-        result = normalize_output_name(text)
-        return result
-    except InvalidNameError:
-        # Normalization failed - use fallback
-        return fallback_id
+    """Deprecated: use ``naming.asset_stem``. Returns ``fallback_id`` for an invalid name."""
+    return naming_asset_stem(text, fallback_id)
 
 
 def normalize_dpip_chinese(text: str) -> str:
@@ -233,26 +181,15 @@ def build_generator_input(
     name_tc: str,
     name_en: str,
 ) -> TextureGeneratorInput:
-    """Build generator input from stop record.
-    
-    Args:
-        stop_id: Stop identifier
-        name_tc: Chinese stop name
-        name_en: English stop name
-        
-    Returns:
-        TextureGeneratorInput with normalized output name
-        
-    Raises:
-        InvalidNameError: If English name normalization fails
+    """Build generator input from a stop's names.
+
+    ``output_name_stem`` is ``naming.stop_identity(...).asset_stem``, the same
+    stem generation writes for the stop's ordinary identity.
     """
-    # Use English name as base, fallback to stop_id
-    base_name = name_en if name_en.strip() else stop_id
-    output_stem = normalize_output_name(base_name)
-    
+    identity = stop_identity(name_en, name_tc, fallback_id=stop_id)
     return TextureGeneratorInput(
-        base_name=base_name,
+        base_name=identity.source_name,
         name_tc=name_tc,
         name_en=name_en,
-        output_name_stem=output_stem,
+        output_name_stem=identity.asset_stem,
     )

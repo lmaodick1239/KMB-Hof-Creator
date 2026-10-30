@@ -16,7 +16,7 @@ import pytest
 
 from app.kmb_hof.export_plan import (
     get_dpip_stop_name,
-    get_route_dpip_name,
+    get_trip_key,
     get_welcome_stop,
     runtime_asset_path,
 )
@@ -124,31 +124,28 @@ def route_view_with_leading_annotation():
 
 
 def test_get_dpip_stop_name_returns_first_sequence_stop(sample_route_view):
-    """Test DPIP_stop_name is derived from first stop sequence entry."""
+    """DPIP_stop_name is the trip key of the terminal stop (Wan Chai Ferry Pier)."""
     dpip_stop_name = get_dpip_stop_name(sample_route_view)
-    
-    # Should return normalized name of first stop in sequence (S001)
-    assert dpip_stop_name == "Central Ferry Pier"
+
+    assert dpip_stop_name == "31_WCFP"
 
 
 def test_get_dpip_stop_name_skips_leading_section(route_view_with_leading_section):
-    """Test DPIP_stop_name skips leading section record and uses first stop."""
+    """A leading section record does not affect the terminal-stop trip key."""
     dpip_stop_name = get_dpip_stop_name(route_view_with_leading_section)
-    
-    # Should skip section record and return first actual stop (S001)
-    assert dpip_stop_name == "Central Ferry Pier"
+
+    assert dpip_stop_name == "31_ADS"
 
 
 def test_get_dpip_stop_name_skips_leading_annotation(route_view_with_leading_annotation):
-    """Test DPIP_stop_name skips leading annotation record and uses first stop."""
+    """A leading annotation record does not affect the terminal-stop trip key."""
     dpip_stop_name = get_dpip_stop_name(route_view_with_leading_annotation)
-    
-    # Should skip annotation record and return first actual stop (S001)
-    assert dpip_stop_name == "Admiralty Station"
+
+    assert dpip_stop_name == "31_ADS"
 
 
 def test_get_dpip_stop_name_with_separator_in_name():
-    """Test DPIP_stop_name normalizes separators in stop name."""
+    """Separators in the terminal name fold to spaces before the code is built."""
     stops = (
         StopRecord(
             stop_id="S001",
@@ -171,7 +168,25 @@ def test_get_dpip_stop_name_with_separator_in_name():
     
     dpip_stop_name = get_dpip_stop_name(route_view)
     
-    assert dpip_stop_name == "Admiralty Station@Line 2"
+    assert dpip_stop_name == "31_ASL2"
+
+
+def test_get_dpip_stop_name_falls_back_to_first_stop_stem_without_terminal_name():
+    """No usable terminal name_en: fall back to the first ordinary stop's identity stem."""
+    route_view = RouteView(
+        selection=RouteSelection("31", "O", "bus"),
+        stops=(
+            StopRecord(stop_id="S001", name_tc="金鐘站", name_en="Admiralty Station"),
+            StopRecord(stop_id="S002", name_tc="終", name_en=""),
+        ),
+        sequences=(
+            SequenceRecord("31", "O", "bus", 1, "S001", record_kind="stop"),
+            SequenceRecord("31", "O", "bus", 2, "S002", record_kind="stop"),
+        ),
+    )
+
+    assert get_trip_key(route_view) is None
+    assert get_dpip_stop_name(route_view) == "Admiralty Station"
 
 
 def test_get_dpip_stop_name_empty_sequences():
@@ -245,7 +260,7 @@ def test_3_stop_mon_path_uses_dpip_stop_name_as_directory(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "3_stop_mon/Central Ferry Pier/01.png"
+        "3_stop_mon/31_WCFP/01.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -290,7 +305,7 @@ def test_long_5_stop_path_uses_dpip_stop_name_as_directory(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_5_stop/Central Ferry Pier/01.png"
+        "LONG_5_stop/31_WCFP/01.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -333,7 +348,7 @@ def test_long_route_path_uses_dpip_stop_name(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_route/Central Ferry Pier.png"
+        "LONG_route/31_WCFP.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -351,7 +366,7 @@ def test_long_base_color_path_uses_dpip_stop_name(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_base_color/Central Ferry Pier.png"
+        "LONG_base_color/31_WCFP.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -370,7 +385,7 @@ def test_long_base_color_path_with_page_suffix(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_base_color/Central Ferry Pier_2.png"
+        "LONG_base_color/31_WCFP_2.png"
     )
     assert path_page2.relative_to(project_root) == expected
 
@@ -388,7 +403,7 @@ def test_long_stop_list_path_uses_dpip_stop_name(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_stop_list/Central Ferry Pier.png"
+        "LONG_stop_list/31_WCFP.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -407,7 +422,7 @@ def test_long_stop_list_path_with_page_suffix(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_stop_list/Central Ferry Pier_2.png"
+        "LONG_stop_list/31_WCFP_2.png"
     )
     assert path_page2.relative_to(project_root) == expected
 
@@ -425,7 +440,7 @@ def test_long_dot_path_uses_dpip_stop_name(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_dot/Central Ferry Pier.png"
+        "LONG_dot/31_WCFP.png"
     )
     assert path.relative_to(project_root) == expected
 
@@ -444,7 +459,7 @@ def test_long_dot_path_with_page_suffix(sample_route_view):
     
     expected = Path(
         "GX7767Electronics/GX7767_GPSHoilun/DPIP_data_Microsoft_JhengHei/"
-        "LONG_dot/Central Ferry Pier_2.png"
+        "LONG_dot/31_WCFP_2.png"
     )
     assert path_page2.relative_to(project_root) == expected
 
@@ -487,57 +502,67 @@ def test_welcome_stop_supports_live_route_suffix_ids():
     assert get_welcome_stop(route_view) == ("觀塘總站", "KWUN TONG TERMINUS")
 
 
-def test_route_dpip_name_uses_terminal_base_stop_and_route():
+def test_trip_key_uses_terminal_stop_and_route():
     route_view = RouteView(
         selection=RouteSelection("307P", "富蝶總站", "正常"),
-        stops=(StopRecord("FU07T10000", "富蝶總站", "FU TIP B/T"),),
+        stops=(
+            StopRecord("CA01T11501", "起", "Origin"),
+            StopRecord("FU07T10000", "富蝶總站", "FU TIP B/T"),
+        ),
         sequences=(
-            SequenceRecord("307P", "富蝶總站", "正常", 0, "CA01T11501307PW", record_kind="stop"),
+            SequenceRecord("307P", "富蝶總站", "正常", 0, "CA01T11501307PW", record_kind="announcement"),
             SequenceRecord("307P", "富蝶總站", "正常", 1, "CA01T11501", record_kind="stop"),
-            SequenceRecord("307P", "富蝶總站", "正常", 2, "FU07T10000307PG", record_kind="stop"),
+            SequenceRecord("307P", "富蝶總站", "正常", 2, "FU07T10000", record_kind="stop"),
+            SequenceRecord("307P", "富蝶總站", "正常", 3, "FU07T10000307PG", record_kind="announcement"),
         ),
     )
 
-    assert get_route_dpip_name(route_view) == "~307P_FUT"
+    assert get_trip_key(route_view) == "307P_FUT"
 
 
-def test_route_dpip_name_uses_three_word_initials():
-    route_view = RouteView(
+def _terminal_view(name_en):
+    return RouteView(
         selection=RouteSelection("X1", "A", "normal"),
-        stops=(StopRecord("S123456789", name_en="Central Ferry Pier"),),
-        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G"),),
+        stops=(StopRecord("S123456789", name_en=name_en),),
+        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789", record_kind="stop"),),
     )
-    assert get_route_dpip_name(route_view) == "~X1_CFP"
+
+
+def test_trip_key_uses_three_word_initials():
+    assert get_trip_key(_terminal_view("Central Ferry Pier")) == "X1_CFP"
 
 
 @pytest.mark.parametrize(
     ("name_en", "expected"),
     [
-        ("KWUN TONG|YUE MAN SQ. B/T", "KTYMS"),
+        ("PING TIN|BUS TERMINUS", "PIT"),
         ("KENNEDY TOWN|BUS TERMINUS", "KET"),
-        ("FUNG SHING ST.|BUS TERMINUS", "FSS"),
+        ("KWUN TONG|YUE MAN SQ. B/T", "KTYMS"),
         ("ISLAND RESORT|BUS TERMINUS", "ISR"),
+        ("SIU SAI WAN|ISLAND RESORT", "SSWIR"),
+        ("CHEUNG WAN EST", "CWE"),
+        ("FUNG SHING ST.|BUS TERMINUS", "FSS"),
         ("FU TIP B/T", "FUT"),
         ("Central Ferry Pier", "CFP"),
+        ("OMNIBUS", "OMN"),
     ],
 )
 def test_route_code_ignores_terminus_wording(name_en, expected):
-    """Terminus wording never contributes letters to the route code."""
-    route_view = RouteView(
-        selection=RouteSelection("X1", "A", "normal"),
-        stops=(StopRecord("S123456789", name_en=name_en),),
-        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G", start="S123456789"),),
-    )
-    assert get_route_dpip_name(route_view) == f"~X1_{expected}"
+    """Spec section 5 code table; terminus wording never contributes letters."""
+    assert get_trip_key(_terminal_view(name_en)) == f"X1_{expected}"
 
 
 def test_route_code_falls_back_when_name_is_only_terminus_wording():
-    route_view = RouteView(
+    assert get_trip_key(_terminal_view("BUS TERMINUS")) == "X1_STOP"
+
+
+def test_trip_key_is_none_without_terminal_stop():
+    view = RouteView(
         selection=RouteSelection("X1", "A", "normal"),
-        stops=(StopRecord("S123456789", name_en="BUS TERMINUS"),),
-        sequences=(SequenceRecord("X1", "A", "normal", 1, "S123456789G", start="S123456789"),),
+        stops=(StopRecord("S1", name_en="Only Announced"),),
+        sequences=(SequenceRecord("X1", "A", "normal", 1, "S1G", record_kind="announcement"),),
     )
-    assert get_route_dpip_name(route_view) == "~X1_STOP"
+    assert get_trip_key(view) is None
 
 
 def _announcement_view(first_en="Origin"):
@@ -557,8 +582,8 @@ def _announcement_view(first_en="Origin"):
     )
 
 
-def test_route_dpip_name_uses_announcement_terminal():
-    assert get_route_dpip_name(_announcement_view()) == "~101_TPC"
+def test_trip_key_ignores_announcement_rows():
+    assert get_trip_key(_announcement_view()) == "101_TPC"
 
 
 def test_dpip_stop_name_is_trip_identity_not_welcome_text():

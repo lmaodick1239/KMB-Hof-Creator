@@ -20,6 +20,21 @@ from .common import (
 from ..models import RouteView, StopRecord
 
 
+LONG_MAX_STOPS = 100
+LONG_STOPS_PER_PAGE = 41
+
+
+def long_page_count(served: int) -> int:
+    """Pages the long-color, long-dot and long-stop-list generators write for ``served`` stops.
+
+    41 stops per page, at most 3. With no stops or more than ``LONG_MAX_STOPS``
+    they write one failed page-1 item instead, so this returns 1 there.
+    """
+    if served > LONG_MAX_STOPS:
+        return 1
+    return max(1, -(-served // LONG_STOPS_PER_PAGE))
+
+
 class DPIPLongGenerationError(TextureError):
     """Raised when DPIP long generation fails."""
 
@@ -69,11 +84,10 @@ def generate_dpip_long_route(
     destination_tc: str,
     destination_en: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> DPIPLongItemResult:
     """Generate long-route DPIP PNG file.
     
@@ -84,8 +98,7 @@ def generate_dpip_long_route(
         route_text: Route number/identifier
         destination_tc: Chinese destination name
         destination_en: English destination name
-        output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for output (from export planner)
@@ -96,17 +109,8 @@ def generate_dpip_long_route(
     if fonts is None or templates is None:
         raise DPIPLongGenerationError("fonts and templates are required")
     
-    # Determine output path
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        output_path = target_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise DPIPLongGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{output_stem}.png"
+    output_path = target_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Handle empty inputs
     if not route_text or not route_text.strip():
@@ -213,7 +217,7 @@ def generate_dpip_long_color(
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # Enforce maximum 100 served stops
-    if len(served_stops) > 100:
+    if len(served_stops) > LONG_MAX_STOPS:
         output_path = output_dir / f"{output_stem}.png"
         return [DPIPLongItemResult(
             output_path=output_path,
@@ -247,21 +251,10 @@ def generate_dpip_long_color(
         
         # Save pages based on stop count
         results = []
-        output_path = output_dir / f"{output_stem}.png"
-        img_base.save(str(output_path))
-        results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
-        
-        # Page 2 for > 41 stops
-        if len(served_stops) > 41:
-            output_path_2 = output_dir / f"{output_stem}_2.png"
-            img_base.save(str(output_path_2))
-            results.append(DPIPLongItemResult(output_path=output_path_2, status="complete"))
-        
-        # Page 3 for > 82 stops
-        if len(served_stops) > 82:
-            output_path_3 = output_dir / f"{output_stem}_3.png"
-            img_base.save(str(output_path_3))
-            results.append(DPIPLongItemResult(output_path=output_path_3, status="complete"))
+        for page in range(1, long_page_count(len(served_stops)) + 1):
+            output_path = output_dir / (f"{output_stem}.png" if page == 1 else f"{output_stem}_{page}.png")
+            img_base.save(str(output_path))
+            results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
         
         return results
         
@@ -299,7 +292,7 @@ def generate_dpip_long_dot(
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # Enforce maximum 100 served stops
-    if len(served_stops) > 100:
+    if len(served_stops) > LONG_MAX_STOPS:
         output_path = output_dir / f"{output_stem}.png"
         return [DPIPLongItemResult(
             output_path=output_path,
@@ -336,21 +329,10 @@ def generate_dpip_long_dot(
         
         # Save pages based on stop count
         results = []
-        output_path = output_dir / f"{output_stem}.png"
-        img_base.save(str(output_path))
-        results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
-        
-        # Page 2 for > 41 stops
-        if len(served_stops) > 41:
-            output_path_2 = output_dir / f"{output_stem}_2.png"
-            img_base.save(str(output_path_2))
-            results.append(DPIPLongItemResult(output_path=output_path_2, status="complete"))
-        
-        # Page 3 for > 82 stops
-        if len(served_stops) > 82:
-            output_path_3 = output_dir / f"{output_stem}_3.png"
-            img_base.save(str(output_path_3))
-            results.append(DPIPLongItemResult(output_path=output_path_3, status="complete"))
+        for page in range(1, long_page_count(len(served_stops)) + 1):
+            output_path = output_dir / (f"{output_stem}.png" if page == 1 else f"{output_stem}_{page}.png")
+            img_base.save(str(output_path))
+            results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
         
         return results
         
@@ -406,7 +388,7 @@ def generate_dpip_long_stop_list(
         use_numbered_pages = False
     
     # Enforce maximum 100 served stops
-    if len(served_stops) > 100:
+    if len(served_stops) > LONG_MAX_STOPS:
         if use_numbered_pages:
             output_path = base_dir / "01.png"
         else:
@@ -439,16 +421,10 @@ def generate_dpip_long_stop_list(
         ]
         
         # Split stops into pages (41 stops per page)
-        page_stops = []
-        if len(served_stops) > 82:
-            page_stops.append(served_stops[0:41])
-            page_stops.append(served_stops[41:82])
-            page_stops.append(served_stops[82:])
-        elif len(served_stops) > 41:
-            page_stops.append(served_stops[0:41])
-            page_stops.append(served_stops[41:])
-        else:
-            page_stops.append(served_stops)
+        page_stops = [
+            served_stops[i * LONG_STOPS_PER_PAGE:(i + 1) * LONG_STOPS_PER_PAGE]
+            for i in range(long_page_count(len(served_stops)))
+        ]
         
         font_path = str(fonts.ms_jhenghei_bold)
         results = []

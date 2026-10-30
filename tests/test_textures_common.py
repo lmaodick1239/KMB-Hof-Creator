@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.kmb_hof import naming
 from app.kmb_hof.textures.common import (
     AssetValidationError,
     InvalidNameError,
@@ -12,6 +13,7 @@ from app.kmb_hof.textures.common import (
     check_font_assets,
     check_template_assets,
     normalize_output_name,
+    safe_normalize_output_name,
 )
 
 
@@ -20,79 +22,35 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures" / "test_assets"
 
 
 def test_normalize_output_name_basic():
-    """Test basic output name normalization."""
-    result = normalize_output_name("Central Station")
-    assert result == "Central Station"
+    """The deprecated wrapper returns the identity verbatim (spec 3.3)."""
+    assert normalize_output_name("Central Station") == "Central Station"
 
 
-def test_normalize_output_name_marker_separators():
-    """Test normalization removes marker separators."""
-    result = normalize_output_name("Central@Station|North~East")
-    assert result == "Central Station North East"
+def test_normalize_output_name_is_asset_stem():
+    """The wrapper is naming.asset_stem; it keeps leading codes and the tail."""
+    for name in ("_!KWUN TONG TOWN CENTRE", "!!A B C!", "~31_PIT", "A/B", "Central/Station-East"):
+        assert normalize_output_name(name) == naming.asset_stem(name)
+    assert normalize_output_name("_!KWUN TONG TOWN CENTRE") == "_!KWUN TONG TOWN CENTRE"
 
 
-def test_normalize_output_name_english_omsi_markers():
-    assert normalize_output_name("Central|Station~East") == "Central Station East"
+def test_normalize_output_name_replaces_unsafe_characters():
+    """Spec 3.3: / \\ : * ? " < > | and control chars become _; nothing else changes."""
+    assert normalize_output_name("Central/Station-East") == "Central_Station-East"
+    assert normalize_output_name('a\\b:c*d?e"f<g>h|i\x07j') == "a_b_c_d_e_f_g_h_i_j"
+    assert normalize_output_name("Central    Station") == "Central    Station"
+    assert normalize_output_name("  Central Station  ") == "  Central Station  "
 
 
-def test_normalize_output_name_special_chars():
-    """Test normalization removes special characters."""
-    result = normalize_output_name("Central/Station-East")
-    assert result == "Central Station East"
+@pytest.mark.parametrize("text", ["", "   ", "CON", "COM1", "con", "Central/../Station"])
+def test_normalize_output_name_rejects_invalid(text):
+    """Empty, blank, reserved device names and '..' yield no stem and raise."""
+    with pytest.raises(InvalidNameError, match="Invalid output name"):
+        normalize_output_name(text)
 
 
-def test_normalize_output_name_collapse_whitespace():
-    """Test normalization collapses repeated whitespace."""
-    result = normalize_output_name("Central    Station")
-    assert result == "Central Station"
-
-
-def test_normalize_output_name_strip_edges():
-    """Test normalization strips leading/trailing spaces."""
-    result = normalize_output_name("  Central Station  ")
-    assert result == "Central Station"
-
-
-def test_normalize_output_name_empty():
-    """Test empty string raises error."""
-    with pytest.raises(InvalidNameError, match="Empty text"):
-        normalize_output_name("")
-
-
-def test_normalize_output_name_whitespace_only():
-    """Test whitespace-only string raises error."""
-    with pytest.raises(InvalidNameError, match="Empty text"):
-        normalize_output_name("   ")
-
-
-def test_normalize_output_name_becomes_empty():
-    """Test string that normalizes to empty raises error."""
-    with pytest.raises(InvalidNameError, match="Normalized text is empty"):
-        normalize_output_name("@|~")
-
-
-def test_normalize_output_name_reserved_con():
-    """Test reserved name CON raises error."""
-    with pytest.raises(InvalidNameError, match="Reserved filename"):
-        normalize_output_name("CON")
-
-
-def test_normalize_output_name_reserved_com1():
-    """Test reserved name COM1 raises error."""
-    with pytest.raises(InvalidNameError, match="Reserved filename"):
-        normalize_output_name("COM1")
-
-
-def test_normalize_output_name_reserved_case_insensitive():
-    """Test reserved names are case-insensitive."""
-    with pytest.raises(InvalidNameError, match="Reserved filename"):
-        normalize_output_name("con")
-
-
-def test_normalize_output_name_traversal():
-    """Test path traversal rejected."""
-    with pytest.raises(InvalidNameError, match="Unsafe filename"):
-        normalize_output_name("Central/../Station")
+@pytest.mark.parametrize("text", ["", "   ", "CON", "con", "Central/../Station", "../../etc/passwd"])
+def test_safe_normalize_output_name_falls_back(text):
+    assert safe_normalize_output_name(text, "S001") == "S001"
 
 
 def test_check_font_assets_missing():
@@ -161,12 +119,20 @@ def test_build_generator_input_empty_english_fallback():
     assert result.output_name_stem == "S001"
 
 
-def test_build_generator_input_normalizes_markers():
-    """Test generator input normalizes marker separators."""
+def test_build_generator_input_stem_is_stop_identity_stem():
+    """output_name_stem is stop_identity(...).asset_stem: page code, folded readable, tail."""
     result = build_generator_input(
         stop_id="S001",
-        name_tc="中環@西環",
-        name_en="Central@Western",
+        name_tc="中環|西環",
+        name_en="Central|Western",
     )
-    
-    assert result.output_name_stem == "Central Western"
+
+    assert result.output_name_stem == "!Central Western"
+    assert result.output_name_stem == naming.stop_identity("Central|Western", "中環|西環").asset_stem
+
+
+def test_build_generator_input_markers_never_reach_stem():
+    result = build_generator_input("S001", "中環@西環@北角", "Central@Western>North")
+
+    assert result.output_name_stem == "!!Central Western North!"
+    assert not set("@|~") & set(result.output_name_stem)

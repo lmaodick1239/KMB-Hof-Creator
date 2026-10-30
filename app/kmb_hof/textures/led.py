@@ -146,6 +146,32 @@ def _build_6w_pages(chi: str, page_count: int, w8w6_different: bool) -> list[str
     return _normalize_pages(segments, page_count)
 
 
+def led_pages(stop_name: str, chi_text: str, six_word: bool) -> list[str]:
+    """Page texts the LED generators render for one stop (index 0 is page 1)."""
+    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
+    build = _build_6w_pages if six_word else _build_8w_pages
+    return build(chi_text, page_count, w8w6_different)
+
+
+def led_written_pages(stop_name: str, chi_text: str, six_word: bool) -> list[int]:
+    """1-based page numbers the LED generators write: page 1 always, later pages only when not blank.
+
+    Page 1 is what the runtime looks up by identity, so a blank page 1 is an error
+    (``generate_led*_item`` raises), never a silent skip.
+    """
+    pages = led_pages(stop_name, chi_text, six_word)
+    return [1] + [n for n, text in enumerate(pages, 1) if n > 1 and text.strip()]
+
+
+def _led_pages_or_raise(stop_name: str, chi_text: str, six_word: bool) -> list[str]:
+    pages = led_pages(stop_name, chi_text, six_word)
+    if not pages[0].strip():
+        raise LEDGenerationError(
+            f"No page 1 text for {'6' if six_word else '8'}-word LED: Chinese name {chi_text!r} is blank"
+        )
+    return pages
+
+
 def _render_led_bmp(
     word: str,
     out_path: Path,
@@ -201,19 +227,17 @@ def generate_led8_item(
     stop_name: str,
     chi_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> list[LEDItemResult]:
     """Generate 8-word LED BMP files for one stop.
     
     Args:
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
-        output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -227,20 +251,10 @@ def generate_led8_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
-    pages = _build_8w_pages(chi_text, page_count, w8w6_different)
+    pages = _led_pages_or_raise(stop_name, chi_text, six_word=False)
     
-    # Determine base path for output
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        base_path = target_path
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise LEDGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        base_path = output_dir / f"{output_stem}.bmp"
+    base_path = target_path
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     
     font = ImageFont.truetype(str(fonts.new_kailun_mingliu), size=16)
     
@@ -281,19 +295,17 @@ def generate_led6_item(
     stop_name: str,
     chi_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> list[LEDItemResult]:
     """Generate 6-word LED BMP files for one stop.
     
     Args:
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
-        output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -307,20 +319,10 @@ def generate_led6_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
-    pages = _build_6w_pages(chi_text, page_count, w8w6_different)
+    pages = _led_pages_or_raise(stop_name, chi_text, six_word=True)
     
-    # Determine base path for output
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        base_path = target_path
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise LEDGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        base_path = output_dir / f"{output_stem}.bmp"
+    base_path = target_path
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     
     font = ImageFont.truetype(str(fonts.new_kailun_mingliu), size=16)
     

@@ -84,6 +84,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -92,6 +93,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -100,6 +102,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences_o = (
@@ -140,6 +143,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S011",
@@ -148,6 +152,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S012",
@@ -156,6 +161,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S013",
@@ -164,6 +170,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S014",
@@ -172,6 +179,7 @@ def test_run_generation_multi_asymmetric_paired_views(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences_i = (
@@ -481,6 +489,7 @@ def test_run_generation_one_view_missing_direction_unresolved(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -489,6 +498,7 @@ def test_run_generation_one_view_missing_direction_unresolved(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -497,6 +507,7 @@ def test_run_generation_one_view_missing_direction_unresolved(
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
     sequences = (
@@ -637,8 +648,9 @@ def test_run_generation_one_view_missing_direction_unresolved(
     assert ddu.sectiontimes_Z == -1
 
 
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
 def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
-    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch
+    temp_project_dir, temp_audio_dir, temp_asset_dir, monkeypatch, autoskip
 ):
     from types import SimpleNamespace
 
@@ -646,6 +658,8 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
 
     from app.kmb_hof import generation
     from app.kmb_hof.textures.common import check_template_assets
+    from app.kmb_hof.textures.dpip_basic import dpip_8word_pages
+    from app.kmb_hof.textures.led import led_pages
 
     fixtures = Path(__file__).parent / "fixtures" / "test_assets"
     templates = check_template_assets(fixtures)
@@ -660,7 +674,13 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     def item(path):
         return generation.DPIPItemResult(output_path=write(path), status="complete")
 
-    monkeypatch.setattr(generation, "generate_dpip_8word_item", lambda **kw: [item(kw["target_path"])])
+    def pages(base, count):
+        return [base if n == 1 else base.with_name(f"{base.stem}_{n}{base.suffix}") for n in range(1, count + 1)]
+
+    monkeypatch.setattr(
+        generation, "generate_dpip_8word_item",
+        lambda **kw: [item(p) for p in pages(kw["target_path"], len(dpip_8word_pages(kw["stop_name"], kw["chi_text"])))],
+    )
     monkeypatch.setattr(
         generation, "generate_dpip_3stop_item",
         lambda **kw: item(kw["target_dir"] / f"{kw['page_index']:02d}.png"),
@@ -686,15 +706,19 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     for name in ("led8", "led6"):
         monkeypatch.setattr(
             generation, f"generate_{name}_item",
-            lambda target_path, **kw: [SimpleNamespace(output_path=write(target_path, (8, 8)), status="complete", warnings=())],
+            lambda target_path, stop_name, chi_text, name=name, **kw: [
+                SimpleNamespace(output_path=write(p, (8, 8)), status="complete", warnings=())
+                for p, text in zip(pages(target_path, 3), led_pages(stop_name, chi_text, name == "led6"))
+                if text.strip() or p == target_path
+            ],
         )
 
     def view():
         return RouteView(
             selection=RouteSelection("101", "O", "1"),
             stops=(
-                StopRecord("S001", name_tc="甲>乙", name_en="Origin|Gate", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
-                StopRecord("S002", name_tc="終", name_en="Tai Po Centre", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3"),
+                StopRecord("S001", name_tc="甲>乙", name_en="Origin|Gate", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=autoskip),
+                StopRecord("S002", name_tc="終", name_en="Tai Po Centre", audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=autoskip),
             ),
             sequences=(
                 SequenceRecord("101", "O", "1", 0, "S001101W", record_kind="announcement"),
@@ -741,7 +765,10 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
         assert (dpip / family / f"{trip_key}.png").exists()
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     stems = {p.stem for p in sound.iterdir()}
-    assert stems == {"Origin@Gate", "Tai Po Centre", "_Origin@Gate", "_Tai Po Centre"}
+    # Spec 3.3: stem == HOF name; Origin has one ">" in name_tc -> pagecode "!"
+    # Spec 4: the default (unmarked) run writes one file per stop and no "_" twins.
+    plain = {"!Origin Gate", "Tai Po Centre"}
+    assert stems == plain | ({"_" + n for n in plain} if autoskip else set())
     hof_names = {s.name for s in build_hof_from_route(view()).hof.stopreporter}
     assert stems <= hof_names
 
@@ -790,7 +817,7 @@ def test_run_generation_multi_reports_shared_trip_key(
 def _paired_fare_scenario(outbound_price):
     """Paired 101: outbound has priced sections, inbound has no fare records."""
     def stop(stop_id, name):
-        return StopRecord(stop_id, name_tc=name, name_en=name, audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3")
+        return StopRecord(stop_id, name_tc=name, name_en=name, audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=True)
 
     view_o = RouteView(
         selection=RouteSelection("101", "O", "1"),

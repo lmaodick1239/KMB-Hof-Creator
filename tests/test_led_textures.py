@@ -181,7 +181,7 @@ def test_generate_led8_item_requires_licensed_fonts():
                 stop_name="Central",
                 chi_text="中環",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.bmp",
                 fonts=fonts,
                 templates=templates,
             )
@@ -205,7 +205,7 @@ def test_generate_led6_item_requires_licensed_fonts():
                 stop_name="Central",
                 chi_text="中環",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.bmp",
                 fonts=fonts,
                 templates=templates,
             )
@@ -331,7 +331,7 @@ def _led_view(name_tc):
 
     return RouteView(
         selection=RouteSelection("31", "O", "bus"),
-        stops=(StopRecord("S001", name_tc=name_tc, name_en="Pier"),),
+        stops=(StopRecord("S001", name_tc=name_tc, name_en="Pier", autoskip=True),),
         sequences=(SequenceRecord("31", "O", "bus", 1, "S001", record_kind="stop"),),
     )
 
@@ -356,12 +356,14 @@ def test_led_call_boundary_encodes_page_count(runner, name_tc, expected, tmp_pat
     assert [(c["stop_name"], c["chi_text"]) for c in calls] == [expected] * 2
 
 
+@pytest.mark.parametrize("name_tc", ["", "~"], ids=["empty", "tilde-only"])
 @pytest.mark.parametrize("runner", ["_run_led8_family", "_run_led6_family"])
-def test_led_blank_stop_emits_no_texture(runner, tmp_path, monkeypatch):
+def test_led_blank_page_one_fails_explicitly_with_a_reason(runner, name_tc, tmp_path):
+    """A blank (or ~-only) name has no page 1 text: the generator fails with a reason, never skips silently."""
     from app.kmb_hof import generation
 
-    calls = []
-    name = "generate_led8_item" if "led8" in runner else "generate_led6_item"
-    monkeypatch.setattr(generation, name, lambda **kw: calls.append(kw) or [])
-    assert getattr(generation, runner)(_led_view(""), object(), object(), tmp_path) == []
-    assert calls == []
+    results = getattr(generation, runner)(_led_view(name_tc), object(), object(), tmp_path)
+    assert [r.status for r in results] == ["failed", "failed"]  # autoskip twin and ordinary identity
+    assert all("No page 1 text" in r.warnings[0] and "blank" in r.warnings[0] for r in results)
+    assert all(len(r.output_paths) == 1 and not r.output_paths[0].exists() for r in results)
+    assert not any(tmp_path.rglob("*.bmp"))

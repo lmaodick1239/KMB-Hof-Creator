@@ -61,9 +61,11 @@ def test_route_selection_derives_hof_terminus_from_announcement_records():
     )
 
     assert len(view.termini) == 1
+    assert view.termini[0].code == "101-TER"
     assert view.termini[0].destination == "Terminal"
     assert view.termini[0].welcome_display == "Terminal"
     assert view.termini[0].thank_you_display == "Terminal"
+    assert view.termini[0].bound == "Terminal"
 
 
 def test_numeric_sequence_ordering():
@@ -804,3 +806,23 @@ def test_control_stop_records_are_kept_apart_from_display_stops():
 
     assert [s.stop_id for s in view.stops] == ["S001"]
     assert [s.stop_id for s in view.control_stops] == ["BLANK00001", "ATTEN10010"]
+
+
+def test_terminus_fields_are_english_and_use_route_code():
+    """Spec section 6: code, destination and displays come from the terminal name_en, never the bound."""
+    stops = (
+        StopRecord("ORIGIN", name_tc="起點", name_en="Origin"),
+        StopRecord("TERMINAL", name_tc="坪田", name_en="PING TIN|BUS TERMINUS"),
+    )
+    sequences = (
+        SequenceRecord("38", "O", "1", 1, "ORIGIN"),
+        SequenceRecord("38", "O", "1", 2, "TERMINAL"),
+    )
+
+    view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(RouteSelection("38", "O", "1"))
+
+    (terminus,) = view.termini
+    assert terminus.code == "38-PIT"
+    assert terminus.destination == "PING TIN|BUS TERMINUS"
+    assert terminus.welcome_display == terminus.thank_you_display == "PING TIN|BUS TERMINUS"
+    assert terminus.bound == "O"

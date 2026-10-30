@@ -90,6 +90,7 @@ def sample_stops():
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -99,6 +100,7 @@ def sample_stops():
             audio_tc="canton.mp3",
             audio_en="english.mp3",
             audio_pth="mandarin.mp3",
+            autoskip=True,
         ),
     )
 
@@ -367,6 +369,7 @@ def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeyp
         audio_tc="canton.mp3",
         audio_en="english.mp3",
         audio_pth="mandarin.mp3",
+        autoskip=True,
     )
     route_view = RouteView(
         selection=RouteSelection(route="101", bound="O", route_type="1"),
@@ -386,7 +389,8 @@ def test_dpip_8word_family_calls_generator_with_real_signature(tmp_path, monkeyp
     assert [r.status for r in results] == ["complete"] * 3
     assert [c["eng_text"] for c in calls] == ["Central Ferry Pier"] * 3
     assert [c["chi_text"] for c in calls] == ["中環碼頭"] * 3
-    assert [c["output_stem"] for c in calls[1:]] == ["_Central Ferry Pier", "Central Ferry Pier"]
+    # name_tc "中環~碼頭" has one "~" -> pagecode "~" (spec 3.1); stem == HOF name (spec 3.3)
+    assert [c["output_stem"] for c in calls[1:]] == ["_~Central Ferry Pier", "~Central Ferry Pier"]
 
 
 def test_run_generation_disabled_family(
@@ -1723,7 +1727,7 @@ def test_control_rows_reach_audio_family_but_not_display_families(tmp_path, monk
 def _pair_view(route, bound, route_type, stop_id):
     return RouteView(
         selection=RouteSelection(route=route, bound=bound, route_type=route_type),
-        stops=(StopRecord(stop_id=stop_id, name_en=stop_id),),
+        stops=(StopRecord(stop_id=stop_id, name_en=stop_id, autoskip=True),),
         sequences=(SequenceRecord(route, bound, route_type, 1, stop_id, record_kind="stop"),),
     )
 

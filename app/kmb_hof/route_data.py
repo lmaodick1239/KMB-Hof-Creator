@@ -1,9 +1,11 @@
 """Route selection, sequence classification, and served-stop filtering."""
 
-from typing import Literal
+from dataclasses import replace
+from typing import Literal, Sequence
 
 from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord
-from .fare_data import find_route_fare
+from .fare_data import bound_class, find_route_fare, terminus_bound
+from .naming import hof_display, terminus_code, trip_key
 
 
 def _build_section_boundaries(
@@ -65,12 +67,84 @@ def _build_section_boundaries(
     return tuple(boundaries)
 
 
+def terminal_stop(
+    sequences: tuple[SequenceRecord, ...] | list[SequenceRecord],
+    stops_by_id: dict[str, StopRecord],
+) -> StopRecord | None:
+    """The route's terminal stop: the last ``stop`` sequence row, if its record is known.
+
+    ``sequences`` must be in display (sequence-number) order. This is the one
+    terminal-stop rule; the terminus code and the trip key both use it.
+    """
+    terminal = next((seq for seq in reversed(sequences) if seq.record_kind == "stop"), None)
+    return stops_by_id.get(terminal.stop_id) if terminal else None
+
+
 class RouteDataError(Exception):
     """Base exception for route data operations."""
 
 
 class RouteDataValidationError(RouteDataError):
     """Raised when route data is invalid."""
+
+
+class TerminusIdentityError(RouteDataError):
+    """Raised when two termini share a trip identity and no numeric suffix can tell them apart."""
+
+
+def _terminus_displays(terminus: TerminusRecord) -> tuple[str, str]:
+    return (hof_display(terminus.welcome_display.strip()), hof_display(terminus.thank_you_display.strip()))
+
+
+def disambiguate_termini(termini: Sequence[TerminusRecord]) -> tuple[TerminusRecord, ...]:
+    """Give termini that share a trip identity distinct codes (spec section 5).
+
+    Termini are grouped by ``trip_key``. A group whose welcome/thank-you displays
+    are all identical is left alone (the duplicate record is skipped downstream).
+    Otherwise each distinct display pair gets a numeric suffix on ``code``
+    (``31M-KFS`` -> ``31M-KFS1``, ``31M-KFS2``), numbered by bound order so the
+    result does not depend on list order. Records that share a display share a
+    suffix. Idempotent: suffixed codes are already unique. ``bound`` is made
+    explicit so the code suffix never changes which direction owns the record.
+
+    Raises:
+        TerminusIdentityError: a trip identity is still shared by different displays.
+    """
+    items = list(termini)
+    groups: dict[str, list[int]] = {}
+    for index, terminus in enumerate(items):
+        groups.setdefault(trip_key(terminus.route, terminus.code), []).append(index)
+
+    for indexes in groups.values():
+        ordered = sorted(
+            indexes,
+            key=lambda i: (
+                ("outbound", "inbound", "unknown").index(bound_class(terminus_bound(items[i]))),
+                terminus_bound(items[i]),
+            ),
+        )
+        variants: list[tuple[str, str]] = []
+        for i in ordered:
+            display = _terminus_displays(items[i])
+            if display not in variants:
+                variants.append(display)
+        if len(variants) == 1:
+            continue
+        for i in indexes:
+            original = items[i]
+            number = variants.index(_terminus_displays(original)) + 1
+            items[i] = replace(original, code=f"{original.code}{number}", bound=terminus_bound(original))
+
+    owners: dict[str, TerminusRecord] = {}
+    for terminus in items:
+        key = trip_key(terminus.route, terminus.code)
+        owner = owners.setdefault(key, terminus)
+        if _terminus_displays(owner) != _terminus_displays(terminus):
+            raise TerminusIdentityError(
+                f"Termini '{owner.destination}' and '{terminus.destination}' share trip identity '{key}' "
+                "with different welcome/thank-you text and cannot be disambiguated"
+            )
+    return tuple(items)
 
 
 def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section", "annotation", "announcement"]:
@@ -198,19 +272,17 @@ class RouteDataService:
         classified_sequences = sorted(source_order_sequences, key=lambda s: s.sequence)
 
         termini: list[TerminusRecord] = []
-        terminal = next(
-            (seq for seq in reversed(classified_sequences) if seq.record_kind == "stop"),
-            None,
-        )
-        terminal_stop = self._stop_lookup.get(terminal.stop_id) if terminal else None
-        if terminal_stop is not None and terminal_stop.name_en:
+        terminal_stop_record = terminal_stop(classified_sequences, self._stop_lookup)
+        if terminal_stop_record is not None and terminal_stop_record.name_en:
+            name_en = terminal_stop_record.name_en
             termini.append(
                 TerminusRecord(
-                    code=f"{selection.route}-{selection.bound}",
+                    code=terminus_code(selection.route, name_en),
                     route=selection.route,
-                    destination=selection.bound,
-                    welcome_display=terminal_stop.name_en,
-                    thank_you_display=terminal_stop.name_en,
+                    destination=name_en,
+                    welcome_display=name_en,
+                    thank_you_display=name_en,
+                    bound=selection.bound,
                 )
             )
         

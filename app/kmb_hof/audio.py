@@ -5,7 +5,6 @@ assembles three-language WAV files with precise timing matching legacy try.py be
 """
 
 import os
-import re
 import shutil
 import tempfile
 import urllib.error
@@ -15,7 +14,6 @@ from pathlib import Path
 from typing import Literal
 
 from pydub import AudioSegment
-from .textures.common import normalize_output_name
 
 
 class AudioError(Exception):
@@ -46,31 +44,6 @@ class AudioAssemblyResult:
 def _check_ffmpeg_available() -> bool:
     """Check if FFmpeg is available on PATH."""
     return shutil.which("ffmpeg") is not None
-
-
-def _normalize_english_filename(text: str) -> str:
-    """Normalize English text into safe filename stem.
-    
-    Converts non-alphanumeric to spaces, collapses whitespace, strips edges.
-    Rejects empty, unsafe, or reserved names.
-    
-    Args:
-        text: English stop name
-        
-    Returns:
-        Normalized filename stem
-        
-    Raises:
-        AudioValidationError: If result is empty, unsafe, or reserved
-    """
-    if not text or not text.strip():
-        raise AudioValidationError("Empty English text cannot be normalized")
-    
-    try:
-        return normalize_output_name(text)
-    except Exception as exc:
-        message = str(exc).replace("Normalized text is empty", "Normalized English text is empty")
-        raise AudioValidationError(message) from exc
 
 
 def _resolve_audio_filename(
@@ -211,10 +184,8 @@ def assemble_audio(
     english_file: str,
     mandarin_file: str,
     audio_root: Path,
-    output_dir: Path | None = None,
-    english_stem: str | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> AudioAssemblyResult:
     """Assemble three-language audio file with legacy timing.
     
@@ -231,8 +202,6 @@ def assemble_audio(
         english_file: English audio filename from workbook
         mandarin_file: Mandarin audio filename from workbook
         audio_root: Audio root directory
-        output_dir: Output directory for WAV (deprecated, use target_path)
-        english_stem: Normalized English filename stem (deprecated, use target_path)
         target_path: Complete target path for output WAV file (from export planner)
         
     Returns:
@@ -245,21 +214,8 @@ def assemble_audio(
     if not _check_ffmpeg_available():
         raise AudioValidationError("FFmpeg not found on PATH")
     
-    # Determine output path
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        output_path = target_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and english_stem
-        if output_dir is None or english_stem is None:
-            raise AudioValidationError(
-                "Either target_path or both output_dir and english_stem must be provided"
-            )
-        # Validate and normalize stem
-        normalized_stem = _normalize_english_filename(english_stem)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{normalized_stem}.wav"
+    output_path = target_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Resolve filenames
     canton_path = _resolve_audio_filename(cantonese_file, audio_root)

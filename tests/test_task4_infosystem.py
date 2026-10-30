@@ -16,8 +16,8 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     """Verify each direction's infosystem contains autoskip, PHTH (conditional), ordinary in exact order."""
     # Setup: Two stops, one with PHTH audio
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First", name_pth="", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", audio_pth=None),
-        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", name_pth="", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", name_pth="", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", audio_pth=None, autoskip=True),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", name_pth="", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -41,22 +41,22 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     ids = infosys.busstop_list1_class.bustops_withid
     
     # Expected order:
-    # Welcome (~101R_101R-O)
+    # Welcome (~101R_O)
     # Autoskip S001 (_First)
     # Ordinary S001 (First)
     # Autoskip S002 (_Second)
     # PHTH (_PleaseHoldTheHandrail_HKBTS_KMB)
     # Ordinary S002 (Second)
-    # Thank-you (#101R_101R-O)
+    # Thank-you (#101R_O)
     
     assert len(names) == len(ids), f"Names and IDs must be parallel lists: {len(names)} names vs {len(ids)} ids"
-    assert names[0] == "~101R_101R-O", f"First entry should be welcome, got: {names[0]}"
+    assert names[0] == "~101R_O", f"First entry should be welcome, got: {names[0]}"
     assert names[1] == "_First", f"Second entry should be autoskip for S001, got: {names[1]}"
     assert names[2] == "First", f"Third entry should be ordinary for S001, got: {names[2]}"
     assert names[3] == "_Second", f"Fourth entry should be autoskip for S002, got: {names[3]}"
     assert names[4] == "_PleaseHoldTheHandrail_HKBTS_KMB", f"Fifth entry should be PHTH, got: {names[4]}"
     assert names[5] == "Second", f"Sixth entry should be ordinary for S002, got: {names[5]}"
-    assert names[6] == "#101R_101R-O", f"Seventh entry should be thank-you, got: {names[6]}"
+    assert names[6] == "#101R_O", f"Seventh entry should be thank-you, got: {names[6]}"
     
     # Verify IDs resolve to correct stopreporter records
     stopreporter_by_id = {s.busstopID: s for s in result.hof.stopreporter}
@@ -76,8 +76,8 @@ def test_repeated_stop_occurrences_remain_distinct():
     """Verify repeated stop IDs in same direction get distinct stopreporter entries with unique IDs."""
     # Loop route: S001 → S002 → S001
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First"),
-        StopRecord(stop_id="S002", name_tc="第二", name_en="Second"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", autoskip=True),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -165,16 +165,16 @@ def test_welcome_thankyou_only_match_their_direction():
     names_dir2 = infosys.busstop_list2_class._busstops
     
     # Direction 1 (O) should have O-bound terminus entries
-    assert "~101R_101R-O" in names_dir1, f"Dir1 should have outbound welcome, got: {names_dir1}"
-    assert "#101R_101R-O" in names_dir1, f"Dir1 should have outbound thank-you, got: {names_dir1}"
-    assert "~101R_101R-I" not in names_dir1, "Dir1 should NOT have inbound welcome"
-    assert "#101R_101R-I" not in names_dir1, "Dir1 should NOT have inbound thank-you"
+    assert "~101R_O" in names_dir1, f"Dir1 should have outbound welcome, got: {names_dir1}"
+    assert "#101R_O" in names_dir1, f"Dir1 should have outbound thank-you, got: {names_dir1}"
+    assert "~101R_I" not in names_dir1, "Dir1 should NOT have inbound welcome"
+    assert "#101R_I" not in names_dir1, "Dir1 should NOT have inbound thank-you"
     
     # Direction 2 (I) should have I-bound terminus entries
-    assert "~101R_101R-I" in names_dir2, f"Dir2 should have inbound welcome, got: {names_dir2}"
-    assert "#101R_101R-I" in names_dir2, f"Dir2 should have inbound thank-you, got: {names_dir2}"
-    assert "~101R_101R-O" not in names_dir2, "Dir2 should NOT have outbound welcome"
-    assert "#101R_101R-O" not in names_dir2, "Dir2 should NOT have outbound thank-you"
+    assert "~101R_I" in names_dir2, f"Dir2 should have inbound welcome, got: {names_dir2}"
+    assert "#101R_I" in names_dir2, f"Dir2 should have inbound thank-you, got: {names_dir2}"
+    assert "~101R_O" not in names_dir2, "Dir2 should NOT have outbound welcome"
+    assert "#101R_O" not in names_dir2, "Dir2 should NOT have outbound thank-you"
 
 
 def test_shared_phth_registered_once():
@@ -275,7 +275,7 @@ def test_each_direction_uses_own_ordered_sequences():
 def test_hof_display_preserves_at_markers():
     """Verify HOF display text preserves @ markers and converts | and > to @."""
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First|Station>North"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First|Station>North", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -294,8 +294,8 @@ def test_hof_display_preserves_at_markers():
     # But EngDisplay should preserve @
     first_ordinary = [s for s in result.hof.stopreporter if "First" in s.name and not s.name.startswith("_")][0]
     
-    # Runtime name normalizes | > to @ and pads two markers to three
-    assert first_ordinary.name == "First@Station@North@", f"Expected runtime name 'First@Station@North@', got '{first_ordinary.name}'"
-    
-    # Display should convert | and > to @: "First@Station@North"  
-    assert first_ordinary.EngDisplay == "First@Station@North", f"Expected display 'First@Station@North', got '{first_ordinary.EngDisplay}'"
+    # Spec 3.1: name is the readable form (markers as spaces) plus tail "!" because the padded display has 3 @
+    assert first_ordinary.name == "First Station North!", f"Expected 'First Station North!', got '{first_ordinary.name}'"
+
+    # Spec 3.2: | and > fold to @; two @ are padded to three
+    assert first_ordinary.EngDisplay == "First@Station@North@", f"Expected display 'First@Station@North@', got '{first_ordinary.EngDisplay}'"

@@ -52,7 +52,7 @@ def test_generate_dpip_long_route_empty_route_text():
             destination_tc="中環",
             destination_en="Central",
             output_stem="test",
-            output_dir=output_dir,
+            target_path=output_dir / "test.png",
             fonts=fonts,
             templates=templates,
         )
@@ -73,7 +73,7 @@ def test_generate_dpip_long_route_empty_destination():
             destination_tc="",
             destination_en="",
             output_stem="test",
-            output_dir=output_dir,
+            target_path=output_dir / "test.png",
             fonts=fonts,
             templates=templates,
         )

@@ -31,7 +31,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="central_tc.mp3",
             audio_en="central_en.mp3",
-            audio_pth=""
+            audio_pth="",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -40,7 +41,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="admiralty_tc.mp3",
             audio_en="admiralty_en.mp3",
-            audio_pth=""
+            audio_pth="",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -49,7 +51,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="wanchai_tc.mp3",
             audio_en="wanchai_en.mp3",
-            audio_pth=""
+            audio_pth="",
+            autoskip=True,
         ),
     )
 
@@ -96,7 +99,7 @@ def sample_fare_dataset() -> FareDataset:
 
 
 def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dataset):
-    """Test that workbook name_en with @ is preserved in EngDisplay but converted to space in runtime name."""
+    """Workbook name_en with @ is kept in EngDisplay and folded to a single space in the HOF name (spec 3.1)."""
     result = build_hof_from_route(
         route_view=sample_route_view,
         termini=sample_route_view.termini,
@@ -104,23 +107,20 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
         display_system="Hanover"
     )
 
-    # Runtime name uses nameentostopreporter: existing @ is preserved
+    # Spec 3.1/3.2: name has the marker folded to a single space; EngDisplay keeps the source @
     wan_chai_stop = [s for s in result.hof.stopreporter if "Wan Chai" in s.name and not s.name.startswith("_")]
     assert len(wan_chai_stop) == 1, f"Expected one stop, found {len(wan_chai_stop)}"
     wan_chai_stop = wan_chai_stop[0]
-    
-    # Verify runtime name preserves @
-    assert wan_chai_stop.name == "Wan Chai @ Test", f"Expected 'Wan Chai @ Test', got '{wan_chai_stop.name}'"
-    
-    # EngDisplay preserves @ markers from source
-    assert "@" in wan_chai_stop.EngDisplay, f"Expected @ in EngDisplay, got '{wan_chai_stop.EngDisplay}'"
+
+    assert wan_chai_stop.name == "Wan Chai Test", f"Expected 'Wan Chai Test', got '{wan_chai_stop.name}'"
+    assert "@" not in wan_chai_stop.name
     assert wan_chai_stop.EngDisplay == "Wan Chai @ Test"
 
 
 def test_synthetic_terminus_names_use_tilde_and_hash():
     """Test that synthetic terminus names use ~route_terminus-code and #route_terminus-code."""
     # Create route with terminus that has empty displays
-    stops = (StopRecord(stop_id="S001", name_en="Test Stop"),)
+    stops = (StopRecord(stop_id="S001", name_en="Test Stop", autoskip=True),)
     sequences = (SequenceRecord("999", "Y", "bus", 1, "S001", record_kind="stop"),)
     termini = (
         TerminusRecord(
@@ -155,12 +155,12 @@ def test_synthetic_terminus_names_use_tilde_and_hash():
     thankyou_rec = [s for s in result.hof.stopreporter if s.name.startswith("#")][0]
 
     # Verify synthetic names follow pattern ~<route>_<terminus-code> and #<route>_<terminus-code>
-    assert welcome_rec.name == "~999_999-Y"
-    assert thankyou_rec.name == "#999_999-Y"
+    assert welcome_rec.name == "~999_Y"
+    assert thankyou_rec.name == "#999_Y"
 
     # When workbook display is empty, synthetic name is used as EngDisplay fallback
-    assert welcome_rec.EngDisplay == "~999_999-Y"
-    assert thankyou_rec.EngDisplay == "#999_999-Y"
+    assert welcome_rec.EngDisplay == "~999_Y"
+    assert thankyou_rec.EngDisplay == "#999_Y"
 
     # Should have unresolved warnings for missing displays
     welcome_unresolved = [u for u in result.unresolved if u.field_name == "welcome_display"]
@@ -350,14 +350,14 @@ def test_project_level_hof_accumulates_multiple_routes():
     # Create two different routes
     route1_view = RouteView(
         selection=RouteSelection("101", "Y", "bus"),
-        stops=(StopRecord(stop_id="S001", name_en="Stop 1"),),
+        stops=(StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),),
         sequences=(SequenceRecord("101", "Y", "bus", 1, "S001", record_kind="stop"),),
         termini=(TerminusRecord("101-Y", "101", "Dest 1", welcome_display="Welcome 101", thank_you_display="Thanks 101"),)
     )
 
     route2_view = RouteView(
         selection=RouteSelection("102", "Y", "bus"),
-        stops=(StopRecord(stop_id="S002", name_en="Stop 2"),),
+        stops=(StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),),
         sequences=(SequenceRecord("102", "Y", "bus", 1, "S002", record_kind="stop"),),
         termini=(TerminusRecord("102-Y", "102", "Dest 2", welcome_display="Welcome 102", thank_you_display="Thanks 102"),)
     )
@@ -403,10 +403,10 @@ def test_project_level_hof_accumulates_multiple_routes():
     stop_names = {s.name for s in result2.hof.stopreporter}
     assert "Stop 1" in stop_names
     assert "Stop 2" in stop_names
-    assert "~101_101-Y" in stop_names
-    assert "#101_101-Y" in stop_names
-    assert "~102_102-Y" in stop_names
-    assert "#102_102-Y" in stop_names
+    assert "~101_Y" in stop_names
+    assert "#101_Y" in stop_names
+    assert "~102_Y" in stop_names
+    assert "#102_Y" in stop_names
 
 
 def test_run_generation_multi_accumulates_hof_records():
@@ -417,14 +417,14 @@ def test_run_generation_multi_accumulates_hof_records():
     # Create two routes
     route1_view = RouteView(
         selection=RouteSelection("201", "Y", "bus"),
-        stops=(StopRecord(stop_id="S201", name_en="Route 201 Stop"),),
+        stops=(StopRecord(stop_id="S201", name_en="Route 201 Stop", autoskip=True),),
         sequences=(SequenceRecord("201", "Y", "bus", 1, "S201", record_kind="stop"),),
         termini=(TerminusRecord("201-Y", "201", "Dest 201", welcome_display="Welcome 201", thank_you_display="Thanks 201"),)
     )
 
     route2_view = RouteView(
         selection=RouteSelection("202", "Y", "bus"),
-        stops=(StopRecord(stop_id="S202", name_en="Route 202 Stop"),),
+        stops=(StopRecord(stop_id="S202", name_en="Route 202 Stop", autoskip=True),),
         sequences=(SequenceRecord("202", "Y", "bus", 1, "S202", record_kind="stop"),),
         termini=(TerminusRecord("202-Y", "202", "Dest 202", welcome_display="Welcome 202", thank_you_display="Thanks 202"),)
     )

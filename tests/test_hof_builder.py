@@ -403,7 +403,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="central_tc.mp3",
             audio_en="central_en.mp3",
-            audio_pth=""
+            audio_pth="",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S002",
@@ -412,7 +413,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="admiralty_tc.mp3",
             audio_en="admiralty_en.mp3",
-            audio_pth="phth.mp3"
+            audio_pth="phth.mp3",
+            autoskip=True,
         ),
         StopRecord(
             stop_id="S003",
@@ -421,7 +423,8 @@ def sample_route_view() -> RouteView:
             name_pth="",
             audio_tc="wanchai_tc.mp3",
             audio_en="wanchai_en.mp3",
-            audio_pth=""
+            audio_pth="",
+            autoskip=True,
         ),
     )
     
@@ -568,10 +571,10 @@ def test_stopreporter_records_added_for_each_stop(sample_route_view, sample_term
 def test_terminal_announcement_stops_are_not_duplicated_with_synthetic_records():
     """Workbook W/G announcements are represented by synthetic HOF records once."""
     stops = (
-        StopRecord("ORIGIN", name_en="Origin"),
-        StopRecord("TERMINAL", name_en="Terminal"),
-        StopRecord("ORIGIN101W", name_en="WELCOME ONBOARD"),
-        StopRecord("TERMINAL101G", name_en="THANK YOU|FOR TRAVELLING"),
+        StopRecord("ORIGIN", name_en="Origin", autoskip=True),
+        StopRecord("TERMINAL", name_en="Terminal", autoskip=True),
+        StopRecord("ORIGIN101W", name_en="WELCOME ONBOARD", autoskip=True),
+        StopRecord("TERMINAL101G", name_en="THANK YOU|FOR TRAVELLING", autoskip=True),
     )
     route_view = RouteView(
         selection=RouteSelection("101", "Terminal", "正常"),
@@ -597,7 +600,7 @@ def test_terminal_announcement_stops_are_not_duplicated_with_synthetic_records()
     # Task 3: Each regular stop has autoskip + ordinary variants
     # Origin and Terminal are regular stops (seq 0 and 3 are announcements, filtered out)
     # Expected: _Origin, Origin, _Terminal, Terminal, ~synthetic, #synthetic
-    assert names == ["_Origin", "Origin", "_Terminal", "Terminal", "~101_101-Terminal", "#101_101-Terminal"]
+    assert names == ["_Origin", "Origin", "_Terminal", "Terminal", "~101_Terminal", "#101_Terminal"]
 
 
 def test_stopreporter_uses_stop_id_as_busstopid(sample_route_view, sample_termini):
@@ -694,7 +697,7 @@ def test_infosystem_stop_lists_populated(sample_route_view, sample_termini):
     assert len(stop_ids) == len(stop_list), "IDs and names must be parallel"
     
     # Verify exact sequence (only Y terminus synthetics)
-    assert stop_list[0] == "~101R_101R-Y"    # Welcome for Y terminus
+    assert stop_list[0] == "~101R_Y"    # Welcome for Y terminus
     assert stop_list[1] == "_Central"        # Central autoskip
     assert stop_list[2] == "Central"         # Central ordinary
     assert stop_list[3] == "_Admiralty"      # Admiralty autoskip
@@ -702,7 +705,7 @@ def test_infosystem_stop_lists_populated(sample_route_view, sample_termini):
     assert stop_list[5] == "Admiralty"       # Admiralty ordinary
     assert stop_list[6] == "_Wan Chai"       # Wan Chai autoskip
     assert stop_list[7] == "Wan Chai"        # Wan Chai ordinary
-    assert stop_list[8] == "#101R_101R-Y"    # Thank-you for Y terminus
+    assert stop_list[8] == "#101R_Y"    # Thank-you for Y terminus
     
     # Verify each name has a corresponding stopreporter record with same-index ID
     name_to_id = {stop.name: stop.busstopID for stop in result.hof.stopreporter}
@@ -856,7 +859,7 @@ def test_warnings_for_unknown_stops():
 def test_section_records_ignored():
     """Test that section marker records are not added to stopreporter."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Central"),
+        StopRecord(stop_id="S001", name_en="Central", autoskip=True),
     )
     
     sequences = (
@@ -884,7 +887,7 @@ def test_section_records_ignored():
 def test_annotation_records_ignored():
     """Test that annotation records are not added to stopreporter."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Central"),
+        StopRecord(stop_id="S001", name_en="Central", autoskip=True),
     )
     
     sequences = (
@@ -937,6 +940,27 @@ def test_gorba_terminus_with_direction(sample_route_view):
     assert len(result.hof.termini) == 2
     # Direction is set through Gorba-specific terminus class
     assert result.hof.termini[0].direction in (0, 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("bound", "direction"),
+    [("Y", 1), ("1", 1), ("O", 1), ("Z", 2), ("2", 2), ("I", 2)],
+)
+def test_gorba_terminus_direction_follows_bound_not_code(sample_route_view, bound, direction):
+    """New-style codes (``101R-TPC``) carry the bound in ``TerminusRecord.bound``."""
+    termini = (TerminusRecord(code="101R-TPC", route="101R", destination="Tai Po Centre", bound=bound),)
+
+    result = build_hof_from_route(route_view=sample_route_view, termini=termini, display_system="Gorba")
+
+    assert result.hof.termini[0].direction == direction
+
+
+def test_gorba_terminus_direction_unknown_bound_stays_unset(sample_route_view):
+    termini = (TerminusRecord(code="101R-TPC", route="101R", destination="Tai Po Centre", bound="火炭"),)
+
+    result = build_hof_from_route(route_view=sample_route_view, termini=termini, display_system="Gorba")
+
+    assert result.hof.termini[0].direction not in (1, 2)
 
 
 def test_hof_output_format_hanover(sample_route_view, sample_termini):
@@ -1044,7 +1068,7 @@ def test_empty_route_view():
 def test_stop_name_fallback_to_stop_id():
     """Test that stop_id is used as name when name_en is empty for both variants."""
     stops = (
-        StopRecord(stop_id="S001", name_tc="中環", name_en="", name_pth=""),
+        StopRecord(stop_id="S001", name_tc="中環", name_en="", name_pth="", autoskip=True),
     )
     
     sequences = (
@@ -1067,37 +1091,23 @@ def test_stop_name_fallback_to_stop_id():
     assert result.hof.stopreporter[1].name == "S001"   # Ordinary
 
 
-def test_eng_display_fallback_chain():
-    """Test EngDisplay fallback: name_en -> name_tc -> stop_id."""
-    # Test 1: name_en present
-    stops1 = (StopRecord(stop_id="S001", name_tc="中環", name_en="Central"),)
-    route_view1 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops1,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),)
-    )
-    result1 = build_hof_from_route(route_view1, termini=())
-    assert result1.hof.stopreporter[0].EngDisplay == "Central"
-    
-    # Test 2: name_en empty, name_tc present
-    stops2 = (StopRecord(stop_id="S002", name_tc="中環", name_en=""),)
-    route_view2 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops2,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S002", record_kind="stop"),)
-    )
-    result2 = build_hof_from_route(route_view2, termini=())
-    assert result2.hof.stopreporter[0].EngDisplay == "中環"
-    
-    # Test 3: Both empty, use stop_id
-    stops3 = (StopRecord(stop_id="S003", name_tc="", name_en=""),)
-    route_view3 = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops3,
-        sequences=(SequenceRecord("101R", "Y", "bus", 1, "S003", record_kind="stop"),)
-    )
-    result3 = build_hof_from_route(route_view3, termini=())
-    assert result3.hof.stopreporter[0].EngDisplay == "S003"
+def test_eng_display_is_always_the_identity_display_name():
+    """Spec 10 (blank row) / 3.2: EngDisplay is name_en's display form and is "" when name_en is blank.
+
+    The HOF name falls back to the stop id, but name_tc and the stop id never reach EngDisplay.
+    """
+    def build(stop):
+        view = RouteView(
+            selection=RouteSelection("101R", "Y", "bus"),
+            stops=(stop,),
+            sequences=(SequenceRecord("101R", "Y", "bus", 1, stop.stop_id, record_kind="stop"),),
+        )
+        record, = build_hof_from_route(view, termini=()).hof.stopreporter
+        return record.name, record.EngDisplay
+
+    assert build(StopRecord(stop_id="S001", name_tc="中環", name_en="Central")) == ("Central", "Central")
+    assert build(StopRecord(stop_id="S002", name_tc="中環", name_en="")) == ("S002", "")
+    assert build(StopRecord(stop_id="S003", name_tc="", name_en="")) == ("S003", "")
 
 
 def test_unresolved_result_is_frozen():
@@ -1131,9 +1141,9 @@ def test_stopreporter_section_fares_from_exact_fare_records():
     """Test that exact section fares populate from FareDataset for both autoskip and ordinary variants."""
     # Create route with 3 stops at sequences 1, 2, 3
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S002", name_en="Stop 2"),
-        StopRecord(stop_id="S003", name_en="Stop 3"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Stop 3", autoskip=True),
     )
     
     sequences = (
@@ -1193,8 +1203,8 @@ def test_stopreporter_section_fares_from_exact_fare_records():
 def test_stopreporter_unresolved_section_fares_when_no_match():
     """Test that unmatched section fares remain unresolved for both variants."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S002", name_en="Stop 2"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),
     )
     
     sequences = (
@@ -1242,8 +1252,8 @@ def test_stopreporter_unresolved_section_fares_when_no_match():
 def test_stopreporter_section_fares_unresolved_without_fare_dataset():
     """Test that section fares are -1.0 when no fare dataset provided for both variants."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S002", name_en="Stop 2"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),
     )
     
     sequences = (
@@ -1281,9 +1291,9 @@ def test_stopreporter_section_fares_unresolved_without_fare_dataset():
 def test_stopreporter_section_fares_partial_matches():
     """Test that some section fares populate while others remain unresolved."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S002", name_en="Stop 2"),
-        StopRecord(stop_id="S003", name_en="Stop 3"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Stop 3", autoskip=True),
     )
     
     sequences = (
@@ -1345,9 +1355,9 @@ def test_stopreporter_section_fares_partial_matches():
 def test_stopreporter_section_fares_with_non_contiguous_sequences():
     """Test section fares with gaps in sequence numbers."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S005", name_en="Stop 5"),
-        StopRecord(stop_id="S010", name_en="Stop 10"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S005", name_en="Stop 5", autoskip=True),
+        StopRecord(stop_id="S010", name_en="Stop 10", autoskip=True),
     )
     
     # Non-contiguous sequences: 1, 5, 10
@@ -1400,8 +1410,8 @@ def test_stopreporter_section_fares_with_non_contiguous_sequences():
 def test_stopreporter_section_fares_ignore_section_markers():
     """Test that section markers don't interfere with fare lookups."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Stop 1"),
-        StopRecord(stop_id="S002", name_en="Stop 2"),
+        StopRecord(stop_id="S001", name_en="Stop 1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Stop 2", autoskip=True),
     )
     
     # Include section marker at seq=998
@@ -1449,8 +1459,8 @@ def test_stopreporter_section_fares_ignore_section_markers():
 def test_runtime_identity_preserves_hof_special_characters():
     """Runtime stop names follow nameentostopreporter semantics: normalize | and > to @, pad two-@ names to three, preserve @, ~ and # for both variants."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Station@Platform~A#1"),
-        StopRecord(stop_id="S002", name_en="Normal Stop"),
+        StopRecord(stop_id="S001", name_en="Station@Platform~A#1", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Normal Stop", autoskip=True),
     )
     
     sequences = (
@@ -1466,10 +1476,11 @@ def test_runtime_identity_preserves_hof_special_characters():
     
     result = build_hof_from_route(route_view, termini=())
     
-    # Runtime name follows nameentostopreporter: @, ~ and # preserved
+    # Spec 3.1/3.2: ~ folds to @, two @ pad to three, readable has markers as spaces, tail "!"
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
-    assert "_Station@Platform~A#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
-    assert "Station@Platform~A#1" in stops_by_name
+    assert "_Station Platform A#1!" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
+    assert "Station Platform A#1!" in stops_by_name
+    assert stops_by_name["Station Platform A#1!"].EngDisplay == "Station@Platform@A#1@"
     assert "_Normal Stop" in stops_by_name
     assert "Normal Stop" in stops_by_name
 
@@ -1477,7 +1488,7 @@ def test_runtime_identity_preserves_hof_special_characters():
 def test_display_normalization_changes_pipe_and_arrow_only():
     """Display normalization changes | and > to @ but preserves @, ~, # for both variants. Runtime name follows nameentostopreporter."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Line A|Line B>Next@Stop~Test#1"),
+        StopRecord(stop_id="S001", name_en="Line A|Line B>Next@Stop~Test#1", autoskip=True),
     )
     
     sequences = (
@@ -1495,22 +1506,21 @@ def test_display_normalization_changes_pipe_and_arrow_only():
     # Runtime name follows nameentostopreporter: | and > → @, existing @, ~ and # preserved
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
-    # Runtime name: | > become @, existing @ ~ # preserved
-    assert "_Line A@Line B@Next@Stop~Test#1" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
-    assert "Line A@Line B@Next@Stop~Test#1" in stops_by_name
-    
-    # Display: | > → @, existing @ preserved, ~ # preserved (via hof_display which also normalizes ~, !)
-    # Actually checking the naming module: hof_display converts | > ~ ! to @
-    assert stops_by_name["_Line A@Line B@Next@Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
-    assert stops_by_name["Line A@Line B@Next@Stop~Test#1"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
+    # Spec 3.1: name is the readable form (markers as spaces) plus tail "!" (4 @ in the display)
+    assert "_Line A Line B Next Stop Test#1!" in stops_by_name, f"Available: {list(stops_by_name.keys())}"
+    assert "Line A Line B Next Stop Test#1!" in stops_by_name
+
+    # Spec 3.2: | > ~ ! fold to @, existing @ kept, # untouched
+    assert stops_by_name["_Line A Line B Next Stop Test#1!"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
+    assert stops_by_name["Line A Line B Next Stop Test#1!"].EngDisplay == "Line A@Line B@Next@Stop@Test#1"
 
 
 def test_infosystem_names_and_ids_are_parallel():
     """Infosystem stop names and IDs have equal lengths after Task 3 expansion."""
     stops = (
-        StopRecord(stop_id="S001", name_en="Central"),
-        StopRecord(stop_id="S002", name_en="Admiralty"),
-        StopRecord(stop_id="S003", name_en="Wan Chai"),
+        StopRecord(stop_id="S001", name_en="Central", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Admiralty", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Wan Chai", autoskip=True),
     )
     
     sequences = (
@@ -1879,9 +1889,9 @@ def test_asymmetric_directions_use_own_view_and_terminal_names():
     """Each direction derives list and labels from its own RouteView and terminal stop."""
     # Y direction: 3 stops, 1 section boundary
     stops_y = (
-        StopRecord(stop_id="S001", name_en="Alpha", name_tc="甲"),
-        StopRecord(stop_id="S002", name_en="Beta", name_tc="乙"),
-        StopRecord(stop_id="S003", name_en="Gamma", name_tc="丙"),
+        StopRecord(stop_id="S001", name_en="Alpha", name_tc="甲", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Beta", name_tc="乙", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Gamma", name_tc="丙", autoskip=True),
     )
     sequences_y = (
         SequenceRecord("202", "Y", "bus", 1, "S001", record_kind="stop"),
@@ -1900,11 +1910,11 @@ def test_asymmetric_directions_use_own_view_and_terminal_names():
     
     # Z direction: different order, 5 stops, 3 section boundaries
     stops_z = (
-        StopRecord(stop_id="S010", name_en="Omega", name_tc="末"),
-        StopRecord(stop_id="S009", name_en="Psi", name_tc="西"),
-        StopRecord(stop_id="S008", name_en="Chi", name_tc="吃"),
-        StopRecord(stop_id="S007", name_en="Phi", name_tc="飛"),
-        StopRecord(stop_id="S006", name_en="Upsilon", name_tc="宇"),
+        StopRecord(stop_id="S010", name_en="Omega", name_tc="末", autoskip=True),
+        StopRecord(stop_id="S009", name_en="Psi", name_tc="西", autoskip=True),
+        StopRecord(stop_id="S008", name_en="Chi", name_tc="吃", autoskip=True),
+        StopRecord(stop_id="S007", name_en="Phi", name_tc="飛", autoskip=True),
+        StopRecord(stop_id="S006", name_en="Upsilon", name_tc="宇", autoskip=True),
     )
     sequences_z = (
         SequenceRecord("202", "Z", "bus", 1, "S010", record_kind="stop"),
@@ -2027,9 +2037,9 @@ def test_direction_labels_fallback_to_terminus_destination():
 def test_one_view_build_does_not_fabricate_opposite_list():
     """When opposite_view is None, the unavailable direction remains unresolved even with Z terminus present."""
     stops = (
-        StopRecord(stop_id="S001", name_en="First", name_tc="首"),
-        StopRecord(stop_id="S002", name_en="Second", name_tc="次"),
-        StopRecord(stop_id="S003", name_en="Third", name_tc="三"),
+        StopRecord(stop_id="S001", name_en="First", name_tc="首", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Second", name_tc="次", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Third", name_tc="三", autoskip=True),
     )
     sequences = (
         SequenceRecord("404", "Y", "bus", 1, "S001", record_kind="stop"),
@@ -2120,13 +2130,13 @@ def test_missing_terminus_destination_reports_unresolved():
 
 def _chinese_bound_views():
     stops_a = (
-        StopRecord(stop_id="A1", name_en="Alpha"),
-        StopRecord(stop_id="A2", name_en="Beta"),
-        StopRecord(stop_id="A3", name_en="Gamma"),
+        StopRecord(stop_id="A1", name_en="Alpha", autoskip=True),
+        StopRecord(stop_id="A2", name_en="Beta", autoskip=True),
+        StopRecord(stop_id="A3", name_en="Gamma", autoskip=True),
     )
     stops_b = (
-        StopRecord(stop_id="B1", name_en="Omega"),
-        StopRecord(stop_id="B2", name_en="Psi"),
+        StopRecord(stop_id="B1", name_en="Omega", autoskip=True),
+        StopRecord(stop_id="B2", name_en="Psi", autoskip=True),
     )
     view_a = RouteView(
         selection=RouteSelection("101", "堅尼地城", "bus"),
@@ -2167,10 +2177,10 @@ def test_paired_chinese_bounds_each_list_owns_only_its_synthetic_entries():
     list1 = info.busstop_list1_class._busstops
     list2 = info.busstop_list2_class._busstops
     assert list1 == [
-        "~101_101-堅尼地城", "_Alpha", "Alpha", "_Beta", "Beta", "_Gamma", "Gamma", "#101_101-堅尼地城",
+        "~101_堅尼地城", "_Alpha", "Alpha", "_Beta", "Beta", "_Gamma", "Gamma", "#101_堅尼地城",
     ]
     assert list2 == [
-        "~101_101-觀塘裕民坊", "_Omega", "Omega", "_Psi", "Psi", "#101_101-觀塘裕民坊",
+        "~101_觀塘裕民坊", "_Omega", "Omega", "_Psi", "Psi", "#101_觀塘裕民坊",
     ]
     ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
     assert info.busstop_list1_class.bustops_withid == [ids_by_name[n] for n in list1]
@@ -2188,8 +2198,8 @@ def test_one_chinese_bound_view_owns_its_terminus_and_leaves_other_unresolved():
     view_a, _, termini = _chinese_bound_views()
     result = build_hof_from_route(view_a, termini=termini)
     info = result.hof.infosystem[0]
-    assert info.busstop_list1_class._busstops[0] == "~101_101-堅尼地城"
-    assert info.busstop_list1_class._busstops[-1] == "#101_101-堅尼地城"
+    assert info.busstop_list1_class._busstops[0] == "~101_堅尼地城"
+    assert info.busstop_list1_class._busstops[-1] == "#101_堅尼地城"
     assert info.busstop_list2_class._busstops == []
     ids_by_name = {r.name: r.busstopID for r in result.hof.stopreporter}
     assert info.busstop_list1_class.bustops_withid == [
@@ -2258,9 +2268,9 @@ def test_terminus_with_hyphenated_bound_is_owned_by_its_view():
 def test_exact_fare_distinct_outbound_inbound_at_interior_stops():
     """Exact FareDataset values appear only on correct direction at interior stops."""
     stops = (
-        StopRecord(stop_id="S001", name_en="First", name_tc="第一"),
-        StopRecord(stop_id="S002", name_en="Second", name_tc="第二"),
-        StopRecord(stop_id="S003", name_en="Third", name_tc="第三"),
+        StopRecord(stop_id="S001", name_en="First", name_tc="第一", autoskip=True),
+        StopRecord(stop_id="S002", name_en="Second", name_tc="第二", autoskip=True),
+        StopRecord(stop_id="S003", name_en="Third", name_tc="第三", autoskip=True),
     )
     sequences = (
         SequenceRecord("303", "Y", "bus", 10, "S001", record_kind="stop"),
@@ -2662,15 +2672,16 @@ def test_exact_fare_announcement_sequences_excluded_from_endpoints():
     # They get synthetic records but no fare lookups attempted for them
 
 
-def test_blank_and_control_rows_stay_in_hof_stoprecords():
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
+def test_blank_and_control_rows_stay_in_hof_stoprecords(autoskip):
     from app.kmb_hof.models import Dataset
     from app.kmb_hof.route_data import RouteDataService
 
     stops = (
-        StopRecord("S001", name_en="One", name_tc="一"),
-        StopRecord("BLANK00001"),
-        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意"),
-        StopRecord("S002", name_en="Two", name_tc="二"),
+        StopRecord("S001", name_en="One", name_tc="一", autoskip=autoskip),
+        StopRecord("BLANK00001", autoskip=autoskip),
+        StopRecord("ATTEN10010", name_en="Attention", name_tc="注意", autoskip=autoskip),
+        StopRecord("S002", name_en="Two", name_tc="二", autoskip=autoskip),
     )
     sequences = (
         SequenceRecord("101", "Y", "bus", 1, "S001"),
@@ -2685,13 +2696,13 @@ def test_blank_and_control_rows_stay_in_hof_stoprecords():
     result = build_hof_from_route(route_view=view)
 
     names = {record.name for record in result.hof.stopreporter}
-    assert {"BLANK00001", "_BLANK00001", "Attention", "_Attention"} <= names
-    assert {"One", "_One", "Two", "_Two"} <= names
+    plain = {"One", "Two", "BLANK00001", "Attention"}
+    assert names == plain | ({"_" + n for n in plain} if autoskip else set())
 
 
 def _directional_view(route, bound, stop_ids, route_type="bus", names=None):
     names = names or {}
-    stops = tuple(StopRecord(sid, name_en=names.get(sid, sid)) for sid in dict.fromkeys(stop_ids))
+    stops = tuple(StopRecord(sid, name_en=names.get(sid, sid), autoskip=True) for sid in dict.fromkeys(stop_ids))
     sequences = tuple(
         SequenceRecord(route, bound, route_type, n, sid, record_kind="stop")
         for n, sid in enumerate(stop_ids, start=1)
@@ -3003,10 +3014,10 @@ def test_unexpected_audio_errors_are_not_swallowed(tmp_path, monkeypatch):
 def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
     _wav(tmp_path / "ctl.wav")
     view = _audio_view(
-        (StopRecord("S1", name_en="One"),),
+        (StopRecord("S1", name_en="One", autoskip=True),),
         control_stops=(
-            StopRecord("BLANK00001", audio_tc="ctl.wav"),
-            StopRecord("ATTEN10010", name_en="Attention", audio_tc="/abs/bad.wav", audio_en="ctl.wav"),
+            StopRecord("BLANK00001", audio_tc="ctl.wav", autoskip=True),
+            StopRecord("ATTEN10010", name_en="Attention", audio_tc="/abs/bad.wav", audio_en="ctl.wav", autoskip=True),
         ),
     )
     view = RouteView(
@@ -3036,7 +3047,7 @@ def test_single_z_view_label_count_price_and_lists_share_the_inbound_slot():
     assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
     assert (info.direction1, info.direction2) == ("(unresolved)", "S2")
     assert info.busstop_list1_class._busstops == []
-    assert info.busstop_list2_class._busstops == ["~101_101-Z", "_S1", "S1", "_S2", "S2", "#101_101-Z"]
+    assert info.busstop_list2_class._busstops == ["~101_Z", "_S1", "S1", "_S2", "S2", "#101_Z"]
     _assert_lists_resolve(result.hof, info)
 
 
@@ -3052,7 +3063,7 @@ def test_single_chinese_bound_view_with_inbound_feed_entry_uses_inbound_slot_eve
     assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
     assert (info.direction1, info.direction2) == ("(unresolved)", "Start")
     assert info.busstop_list1_class._busstops == []
-    assert info.busstop_list2_class._busstops[0] == "~101_101-回"
+    assert info.busstop_list2_class._busstops[0] == "~101_回"
     _assert_lists_resolve(result.hof, info)
 
 
@@ -3081,9 +3092,10 @@ def test_failure_after_marks_rolls_back_the_shared_hof_and_reraises(monkeypatch,
     _assert_lists_resolve(hof, hof.infosystem[1])
 
 
-def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path):
+@pytest.mark.parametrize("autoskip", [False, True], ids=["default-unmarked", "autoskip"])
+def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_id(tmp_path, autoskip):
     _wav(tmp_path / "ctl.wav")
-    view = _audio_view((StopRecord("S1", name_en="One"), StopRecord("S9")))
+    view = _audio_view((StopRecord("S1", name_en="One", autoskip=autoskip), StopRecord("S9", autoskip=autoskip)))
     view = RouteView(
         selection=view.selection,
         stops=view.stops,
@@ -3092,16 +3104,20 @@ def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_i
             SequenceRecord("101", "Y", "bus", 999, "ATTEN10010", record_kind="annotation"),
         ),
         control_stops=(
-            StopRecord("BLANK00001", audio_tc="ctl.wav"),
-            StopRecord("ATTEN10010", audio_en="ctl.wav"),
+            StopRecord("BLANK00001", audio_tc="ctl.wav", autoskip=autoskip),
+            StopRecord("ATTEN10010", audio_en="ctl.wav", autoskip=autoskip),
         ),
     )
 
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    for name in ("BLANK00001", "_BLANK00001", "ATTEN10010", "_ATTEN10010"):
-        assert by_name[name].EngDisplay == ""
+    plain = {"One", "S9", "BLANK00001", "ATTEN10010"}
+    assert set(by_name) == plain | ({"_" + n for n in plain} if autoskip else set())
+    for name in ("BLANK00001", "ATTEN10010", "_BLANK00001", "_ATTEN10010"):
+        if name in by_name:
+            assert by_name[name].EngDisplay == ""
     assert (by_name["BLANK00001"].ChiSeconds, by_name["ATTEN10010"].EngSeconds) == (2, 2)
-    assert by_name["S9"].EngDisplay == by_name["_S9"].EngDisplay == "S9"
+    # Spec 10 blank row: an unnamed stop keeps the stop id as its name, and EngDisplay is ""
+    assert by_name["S9"].EngDisplay == ""
     _assert_lists_resolve(result.hof, result.hof.infosystem[0])
