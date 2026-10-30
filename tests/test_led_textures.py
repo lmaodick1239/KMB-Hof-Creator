@@ -331,7 +331,7 @@ def _led_view(name_tc):
 
     return RouteView(
         selection=RouteSelection("31", "O", "bus"),
-        stops=(StopRecord("S001", name_tc=name_tc, name_en="Pier"),),
+        stops=(StopRecord("S001", name_tc=name_tc, name_en="Pier", autoskip=True),),
         sequences=(SequenceRecord("31", "O", "bus", 1, "S001", record_kind="stop"),),
     )
 

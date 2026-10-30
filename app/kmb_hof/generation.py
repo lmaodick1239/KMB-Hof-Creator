@@ -16,7 +16,7 @@ from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
 from . import naming
 from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
-from .hof_builder import UnresolvedHOFResult, build_hof_from_route
+from .hof_builder import UnresolvedHOFResult, build_hof_from_route, stop_identities
 from .models import (
     FareDataset,
     GenerationItemResult,
@@ -73,7 +73,7 @@ def _unique_opposite_view(
 def _served_hof_stop_names(
     route_view: RouteView, include_controls: bool = False
 ) -> list[tuple[StopRecord, str]]:
-    """Return each served stop with the ordinary and autoskip HOF identities."""
+    """Return each served stop with its HOF identity names: ordinary, plus the autoskip twin only when ``stop.autoskip``."""
     stops = {stop.stop_id: stop for stop in route_view.stops}
     kinds = ("stop",)
     if include_controls:
@@ -87,8 +87,8 @@ def _served_hof_stop_names(
         stop = stops.get(sequence.stop_id)
         if stop is None:
             continue
-        runtime_name = naming.runtime_name(naming.source_name(stop.name_en, stop.stop_id))
-        for name in (f"_{runtime_name}", runtime_name):
+        for _, identity in stop_identities(stop):
+            name = identity.name
             key = (stop.stop_id, name)
             if key not in seen:
                 seen.add(key)

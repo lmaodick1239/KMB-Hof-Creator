@@ -157,9 +157,9 @@ def test_opposite_view_stopreporter_fare_resolution():
     
     # Create views with different fares
     outbound_stops = (
-        StopRecord(stop_id="S001", name_en="StopA", name_tc="A"),
-        StopRecord(stop_id="S002", name_en="StopB", name_tc="B"),
-        StopRecord(stop_id="S003", name_en="StopC", name_tc="C"),
+        StopRecord(stop_id="S001", name_en="StopA", name_tc="A", autoskip=True),
+        StopRecord(stop_id="S002", name_en="StopB", name_tc="B", autoskip=True),
+        StopRecord(stop_id="S003", name_en="StopC", name_tc="C", autoskip=True),
     )
     outbound_sequences = (
         SequenceRecord("303", "Y", "bus", 1, "S001", record_kind="stop"),
@@ -173,9 +173,9 @@ def test_opposite_view_stopreporter_fare_resolution():
     )
     
     inbound_stops = (
-        StopRecord(stop_id="S003", name_en="StopC", name_tc="C"),
-        StopRecord(stop_id="S002", name_en="StopB", name_tc="B"),
-        StopRecord(stop_id="S001", name_en="StopA", name_tc="A"),
+        StopRecord(stop_id="S003", name_en="StopC", name_tc="C", autoskip=True),
+        StopRecord(stop_id="S002", name_en="StopB", name_tc="B", autoskip=True),
+        StopRecord(stop_id="S001", name_en="StopA", name_tc="A", autoskip=True),
     )
     inbound_sequences = (
         SequenceRecord("303", "Z", "bus", 1, "S003", record_kind="stop"),
@@ -234,8 +234,8 @@ def test_terminus_synthetic_filtering_by_direction():
     
     # Create paired views
     outbound_stops = (
-        StopRecord(stop_id="S001", name_en="North", name_tc="北"),
-        StopRecord(stop_id="S002", name_en="South", name_tc="南"),
+        StopRecord(stop_id="S001", name_en="North", name_tc="北", autoskip=True),
+        StopRecord(stop_id="S002", name_en="South", name_tc="南", autoskip=True),
     )
     outbound_sequences = (
         SequenceRecord("404", "Y", "bus", 1, "S001", record_kind="stop"),
@@ -248,8 +248,8 @@ def test_terminus_synthetic_filtering_by_direction():
     )
     
     inbound_stops = (
-        StopRecord(stop_id="S002", name_en="South", name_tc="南"),
-        StopRecord(stop_id="S001", name_en="North", name_tc="北"),
+        StopRecord(stop_id="S002", name_en="South", name_tc="南", autoskip=True),
+        StopRecord(stop_id="S001", name_en="North", name_tc="北", autoskip=True),
     )
     inbound_sequences = (
         SequenceRecord("404", "Z", "bus", 1, "S002", record_kind="stop"),
@@ -277,13 +277,13 @@ def test_terminus_synthetic_filtering_by_direction():
     
     # Direction 1 should have only Y terminus synthetic entries
     dir1_synthetics = [name for name in infosys.busstop_list1_class._busstops if name.startswith('~') or name.startswith('#')]
-    assert any("404-Y" in name for name in dir1_synthetics), "Direction 1 should have Y terminus entries"
-    assert not any("404-Z" in name for name in dir1_synthetics), "Direction 1 should NOT have Z terminus entries"
+    assert any("404_Y" in name for name in dir1_synthetics), "Direction 1 should have Y terminus entries"
+    assert not any("404_Z" in name for name in dir1_synthetics), "Direction 1 should NOT have Z terminus entries"
     
     # Direction 2 should have only Z terminus synthetic entries
     dir2_synthetics = [name for name in infosys.busstop_list2_class._busstops if name.startswith('~') or name.startswith('#')]
-    assert any("404-Z" in name for name in dir2_synthetics), "Direction 2 should have Z terminus entries"
-    assert not any("404-Y" in name for name in dir2_synthetics), "Direction 2 should NOT have Y terminus entries"
+    assert any("404_Z" in name for name in dir2_synthetics), "Direction 2 should have Z terminus entries"
+    assert not any("404_Y" in name for name in dir2_synthetics), "Direction 2 should NOT have Y terminus entries"
     
     # Each direction should have exactly 2 synthetic entries (welcome and thank-you)
     assert len(dir1_synthetics) == 2, f"Direction 1 should have exactly 2 synthetics, got {len(dir1_synthetics)}: {dir1_synthetics}"

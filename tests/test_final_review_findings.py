@@ -86,9 +86,9 @@ def test_repeated_stop_id_fare_by_occurrence():
 
     # Route with repeated stop S1 at sequence 1 and 3
     stops = (
-        StopRecord(stop_id="S1", name_en="Repeated Stop"),
-        StopRecord(stop_id="S2", name_en="Middle Stop"),
-        StopRecord(stop_id="S3", name_en="End Stop"),
+        StopRecord(stop_id="S1", name_en="Repeated Stop", autoskip=True),
+        StopRecord(stop_id="S2", name_en="Middle Stop", autoskip=True),
+        StopRecord(stop_id="S3", name_en="End Stop", autoskip=True),
     )
     sequences = (
         SequenceRecord("303", "Y", "bus", 1, "S1", record_kind="stop"),

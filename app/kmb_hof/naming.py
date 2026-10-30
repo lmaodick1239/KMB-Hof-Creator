@@ -290,9 +290,29 @@ def route_code(name_en: str) -> str:
     return words[0][:3] if words else "STOP"
 
 
+def trip_key(route: str, code: str) -> str:
+    """The one ``<route>_<code>`` derivation (spec section 5, invariant I3).
+
+    ``code`` is either a bare ``route_code`` or a ``TerminusRecord.code``
+    (``<route>-<code>``); a leading ``<route>-`` is stripped.
+
+    Examples:
+        >>> trip_key("38", "PIT")
+        '38_PIT'
+        >>> trip_key("38", "38-PIT")
+        '38_PIT'
+    """
+    return f"{route}_{code.removeprefix(f'{route}-')}"
+
+
 def welcome_name(route: str, code: str) -> str:
-    """HOF welcome identity and per-trip texture key for a route terminus."""
-    return f"~{route}_{code}"
+    """HOF welcome identity ``~<trip_key>``; ``code`` is a ``TerminusRecord.code``."""
+    return "~" + trip_key(route, code)
+
+
+def thank_you_name(route: str, code: str) -> str:
+    """HOF thank-you identity ``#<trip_key>``; ``code`` is a ``TerminusRecord.code``."""
+    return "#" + trip_key(route, code)
 
 
 def build_naming_record(

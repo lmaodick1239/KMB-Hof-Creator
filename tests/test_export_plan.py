@@ -105,14 +105,14 @@ def test_ordinary_workbook_names_preserved():
 
 
 def test_names_with_separators_are_normalized_for_runtime_assets(sample_route_view):
-    """Filesystem names keep legal @ markers while display text stays verbatim."""
+    """Filesystem names fold @ to a space (spec 3.3) while display text stays verbatim."""
     asset = build_project_export_plan(
         route_views=(sample_route_view,),
         families={"Sound"},
         project_root=Path("/project"),
     ).route_plans[0].assets[1]
 
-    assert asset.runtime_name == "Admiralty Station@Line 2"
+    assert asset.runtime_name == "Admiralty Station Line 2"
     assert "@" in asset.display_value
 
 

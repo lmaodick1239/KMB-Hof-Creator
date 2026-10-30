@@ -19,6 +19,7 @@ class StopRecord:
     y: str = ""
     s1: str = ""
     s2: str = ""
+    autoskip: bool = False
 
 
 @dataclass(frozen=True)

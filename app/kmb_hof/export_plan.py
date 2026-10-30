@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView, StopRecord
-from app.kmb_hof.naming import build_naming_record, route_code
+from app.kmb_hof.naming import build_naming_record, route_code, thank_you_name, trip_key, welcome_name
 from app.kmb_hof.route_data import terminal_stop
 
 
@@ -138,31 +138,31 @@ def build_project_export_plan(
         # Build welcome and thank-you assets from termini
         for terminus in route_view.termini:
             # Welcome record: ~<route>_<terminus-code>
-            welcome_name = f"~{terminus.route}_{terminus.code}"
+            welcome_id = welcome_name(terminus.route, terminus.code)
             if terminus.welcome_display and terminus.welcome_display.strip():
                 welcome_asset = RuntimeAsset(
-                    runtime_name=welcome_name,
+                    runtime_name=welcome_id,
                     display_value=terminus.welcome_display,
                     stop_id=None,
                 )
                 assets.append(welcome_asset)
             else:
                 route_unresolved.append(
-                    f"Missing welcome_display for terminus {terminus.code} (runtime name: {welcome_name})"
+                    f"Missing welcome_display for terminus {terminus.code} (runtime name: {welcome_id})"
                 )
             
             # Thank-you record: #<route>_<terminus-code>
-            thank_you_name = f"#{terminus.route}_{terminus.code}"
+            thank_you_id = thank_you_name(terminus.route, terminus.code)
             if terminus.thank_you_display and terminus.thank_you_display.strip():
                 thank_you_asset = RuntimeAsset(
-                    runtime_name=thank_you_name,
+                    runtime_name=thank_you_id,
                     display_value=terminus.thank_you_display,
                     stop_id=None,
                 )
                 assets.append(thank_you_asset)
             else:
                 route_unresolved.append(
-                    f"Missing thank_you_display for terminus {terminus.code} (runtime name: {thank_you_name})"
+                    f"Missing thank_you_display for terminus {terminus.code} (runtime name: {thank_you_id})"
                 )
         
         route_plan = RouteExportPlan(
@@ -195,7 +195,7 @@ def get_trip_key(route_view: RouteView) -> str | None:
     terminal = get_terminal_stop(route_view)
     if terminal is None or not terminal.name_en:
         return None
-    return f"{route_view.selection.route}_{route_code(terminal.name_en)}"
+    return trip_key(route_view.selection.route, route_code(terminal.name_en))
 
 
 def get_dpip_stop_name(route_view: RouteView) -> str | None:

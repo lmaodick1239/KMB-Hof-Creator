@@ -24,8 +24,8 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     """Verify each direction's infosystem contains autoskip, PHTH (conditional), ordinary in exact order."""
     # Setup: Two stops, one with PHTH audio
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
-        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", autoskip=True),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", audio_pth="PTH.ogg", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -57,22 +57,22 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
     ids = infosys.busstop_list1_class.bustops_withid
     
     # Expected order:
-    # Welcome (~101R_101R-O)
+    # Welcome (~101R_O)
     # Autoskip S001 (_First)
     # Ordinary S001 (First)
     # Autoskip S002 (_Second)
     # PHTH (_PleaseHoldTheHandrail_HKBTS_KMB)
     # Ordinary S002 (Second)
-    # Thank-you (#101R_101R-O)
+    # Thank-you (#101R_O)
     
     assert len(names) == len(ids), "Names and IDs must be parallel lists"
-    assert names[0] == "~101R_101R-O", "First entry should be welcome"
+    assert names[0] == "~101R_O", "First entry should be welcome"
     assert names[1] == "_First", "Second entry should be autoskip for S001"
     assert names[2] == "First", "Third entry should be ordinary for S001"
     assert names[3] == "_Second", "Fourth entry should be autoskip for S002"
     assert names[4] == "_PleaseHoldTheHandrail_HKBTS_KMB", "Fifth entry should be PHTH"
     assert names[5] == "Second", "Sixth entry should be ordinary for S002"
-    assert names[6] == "#101R_101R-O", "Seventh entry should be thank-you"
+    assert names[6] == "#101R_O", "Seventh entry should be thank-you"
     
     # Verify IDs resolve to correct stopreporter records
     stopreporter_by_id = {s.busstopID: s for s in result.hof.stopreporter}
@@ -91,8 +91,8 @@ def test_infosystem_lists_contain_exact_order_autoskip_phth_ordinary():
 def test_infosystem_phth_only_where_required():
     """Verify PHTH entry only appears for stops with audio_pth."""
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
-        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", autoskip=True),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -187,24 +187,24 @@ def test_welcome_thankyou_only_match_their_direction():
     names_dir2 = infosys.busstop_list2_class._busstops
     
     # Direction 1 (O) should have O-bound terminus entries
-    assert "~101R_101R-O" in names_dir1, "Dir1 should have outbound welcome"
-    assert "#101R_101R-O" in names_dir1, "Dir1 should have outbound thank-you"
-    assert "~101R_101R-I" not in names_dir1, "Dir1 should NOT have inbound welcome"
-    assert "#101R_101R-I" not in names_dir1, "Dir1 should NOT have inbound thank-you"
+    assert "~101R_O" in names_dir1, "Dir1 should have outbound welcome"
+    assert "#101R_O" in names_dir1, "Dir1 should have outbound thank-you"
+    assert "~101R_I" not in names_dir1, "Dir1 should NOT have inbound welcome"
+    assert "#101R_I" not in names_dir1, "Dir1 should NOT have inbound thank-you"
     
     # Direction 2 (I) should have I-bound terminus entries
-    assert "~101R_101R-I" in names_dir2, "Dir2 should have inbound welcome"
-    assert "#101R_101R-I" in names_dir2, "Dir2 should have inbound thank-you"
-    assert "~101R_101R-O" not in names_dir2, "Dir2 should NOT have outbound welcome"
-    assert "#101R_101R-O" not in names_dir2, "Dir2 should NOT have outbound thank-you"
+    assert "~101R_I" in names_dir2, "Dir2 should have inbound welcome"
+    assert "#101R_I" in names_dir2, "Dir2 should have inbound thank-you"
+    assert "~101R_O" not in names_dir2, "Dir2 should NOT have outbound welcome"
+    assert "#101R_O" not in names_dir2, "Dir2 should NOT have outbound thank-you"
 
 
 def test_repeated_stop_occurrences_remain_distinct():
     """Verify repeated stop IDs in same direction get distinct stopreporter entries with unique IDs."""
     # Loop route: S001 → S002 → S001
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
-        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", autoskip=True),
+        StopRecord(stop_id="S002", name_tc="第二", name_en="Second", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -284,8 +284,8 @@ def test_names_and_ids_resolve_to_same_stopreporter():
 def test_lossless_hof_runtime_names_preserved():
     """Verify HOF runtime names use lossless source names (name_en or stop_id)."""
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
-        StopRecord(stop_id="S002", name_tc="", name_en="", audio_tc="02-TC.ogg", audio_en="02-EN.ogg"),  # Empty name_en
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", autoskip=True),
+        StopRecord(stop_id="S002", name_tc="", name_en="", audio_tc="02-TC.ogg", audio_en="02-EN.ogg", autoskip=True),  # Empty name_en
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -314,7 +314,7 @@ def test_lossless_hof_runtime_names_preserved():
 def test_hof_display_text_normalized_with_at_markers():
     """Verify HOF display text uses @ for separators (| and > converted to @)."""
     stops = (
-        StopRecord(stop_id="S001", name_tc="第一", name_en="First|Station>North", audio_tc="01-TC.ogg", audio_en="01-EN.ogg"),
+        StopRecord(stop_id="S001", name_tc="第一", name_en="First|Station>North", audio_tc="01-TC.ogg", audio_en="01-EN.ogg", autoskip=True),
     )
     sequences = (
         SequenceRecord("101R", "O", "bus", 1, "S001", 0, "stop"),
@@ -330,11 +330,11 @@ def test_hof_display_text_normalized_with_at_markers():
     result = build_hof_from_route(route_view=route_view, termini=termini)
     
     # Find stopreporter for S001
-    # Runtime name uses nameentostopreporter: | and > → @, two markers padded to three
-    first_ordinary = [s for s in result.hof.stopreporter if s.name == "First@Station@North@"][0]
-    
-    # Display should have @ markers (| and > converted to @, but @ preserved)
-    assert first_ordinary.EngDisplay == "First@Station@North", f"Expected 'First@Station@North', got '{first_ordinary.EngDisplay}'"
+    # Spec 3.1: name = readable form + tail "!" (padded display has 3 @)
+    first_ordinary = [s for s in result.hof.stopreporter if s.name == "First Station North!"][0]
+
+    # Spec 3.2: | and > fold to @; two @ are padded to three
+    assert first_ordinary.EngDisplay == "First@Station@North@", f"Expected 'First@Station@North@', got '{first_ordinary.EngDisplay}'"
 
 
 def test_each_direction_uses_own_ordered_sequences():
