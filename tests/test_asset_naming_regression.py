@@ -9,11 +9,8 @@ Tests ensure:
 import pytest
 from pathlib import Path
 
-from app.kmb_hof.textures.common import (
-    normalize_output_name,
-    safe_normalize_output_name,
-    InvalidNameError,
-)
+from app.kmb_hof.textures.common import safe_normalize_output_name
+from app.kmb_hof.naming import stop_identity
 from app.kmb_hof.export_plan import (
     RuntimeAsset,
     build_project_export_plan,
@@ -37,15 +34,15 @@ class TestSafeNormalization:
         result = safe_normalize_output_name("Central Ferry Pier", "S001")
         assert result == "Central Ferry Pier"
 
-    def test_ascii_with_markers_normalizes(self):
-        """Text with markers should normalize, removing special chars."""
+    def test_ascii_with_markers_is_verbatim(self):
+        """Spec 3.3: the wrapper is asset_stem, so an identity is kept verbatim (@ is not unsafe)."""
         result = safe_normalize_output_name("Admiralty@Line 2", "S002")
-        assert result == "Admiralty Line 2"
+        assert result == "Admiralty@Line 2"
 
-    def test_non_ascii_only_falls_back_to_stop_id(self):
-        """Non-ASCII-only text should fall back to stop_id."""
+    def test_non_ascii_text_is_kept(self):
+        """Spec 3.3: only empty, '..' and reserved names fall back, so Chinese is kept."""
         result = safe_normalize_output_name("中環碼頭", "S003")
-        assert result == "S003"
+        assert result == "中環碼頭"
 
     def test_empty_text_falls_back(self):
         """Empty text should fall back to stop_id."""
@@ -57,22 +54,20 @@ class TestSafeNormalization:
         result = safe_normalize_output_name("   ", "S005")
         assert result == "S005"
 
-    def test_special_chars_only_falls_back(self):
-        """Text with only special characters should fall back to stop_id."""
+    def test_unsafe_chars_only_become_underscores(self):
+        """Spec 3.3: | becomes _; @ and ~ are left alone (identities fold them upstream)."""
         result = safe_normalize_output_name("@@@|||~~~", "S006")
-        assert result == "S006"
+        assert result == "@@@___~~~"
 
     def test_reserved_name_falls_back(self):
         """Windows reserved names should fall back to stop_id."""
         result = safe_normalize_output_name("CON", "S007")
         assert result == "S007"
 
-    def test_mixed_ascii_chinese_extracts_ascii(self):
-        """Mixed text should extract ASCII portion if valid."""
-        # This should extract "Central" after normalization
+    def test_mixed_ascii_chinese_is_kept(self):
+        """Spec 3.3: no ASCII extraction; the name is the stem."""
         result = safe_normalize_output_name("中環 Central", "S008")
-        # After removing Chinese chars, only "Central" remains
-        assert result == "Central"
+        assert result == "中環 Central"
 
 
 class TestHOFRuntimeNameMatching:
@@ -185,11 +180,12 @@ class TestRuntimeAssetPathFamilies:
 
     def test_led_families_with_normalized_names(self):
         """LED families should use normalized names consistently."""
-        normalized = safe_normalize_output_name("Admiralty@Line 2", "S002")
+        normalized = stop_identity("Admiralty@Line 2", "金鐘站", fallback_id="S002").asset_stem
         
         mon_path = runtime_asset_path("mon", normalized, Path("/staging"))
         six_mon_path = runtime_asset_path("6mon", normalized, Path("/staging"))
         
+        assert normalized == "Admiralty Line 2"
         assert "Admiralty Line 2.bmp" in str(mon_path)
         assert "Admiralty Line 2.bmp" in str(six_mon_path)
 
@@ -248,10 +244,9 @@ class TestNonASCIIEdgeCases:
     """Test edge cases for non-ASCII text handling."""
 
     def test_mixed_chinese_english_with_spaces(self):
-        """Mixed Chinese and English should extract ASCII part."""
+        """Spec 3.3: mixed Chinese and English is kept verbatim."""
         result = safe_normalize_output_name("中環 Central 碼頭", "S001")
-        # After removing Chinese and special chars, should get "Central"
-        assert result == "Central"
+        assert result == "中環 Central 碼頭"
 
     def test_numbers_preserved_in_normalization(self):
         """Numbers should be preserved during normalization."""
@@ -263,11 +258,11 @@ class TestNonASCIIEdgeCases:
         result = safe_normalize_output_name("../../../etc/passwd", "S001")
         assert result == "S001"
 
-    def test_very_long_chinese_text_falls_back(self):
-        """Very long Chinese-only text should fall back gracefully."""
+    def test_very_long_chinese_text_is_kept(self):
+        """Spec 3.3 has no length or script rule, so long Chinese text is the stem."""
         long_chinese = "中" * 500
         result = safe_normalize_output_name(long_chinese, "STOP123")
-        assert result == "STOP123"
+        assert result == long_chinese
 
 
 class TestScratchpadMarkerLeakage:
@@ -293,11 +288,11 @@ class TestScratchpadMarkerLeakage:
         
     def test_led_asset_stems_filesystem_safe(self):
         """LED asset filenames should be filesystem-safe without markers."""
-        # LED assets use asset_stem which should remove markers
-        result = safe_normalize_output_name("Central|Ferry@Pier", "S001")
+        # LED assets use the stop identity's asset_stem, which folds markers upstream
+        result = stop_identity("Central|Ferry@Pier", "中環|碼頭", fallback_id="S001").asset_stem
         assert "@" not in result
         assert "|" not in result
-        assert result == "Central Ferry Pier"
+        assert result == "!Central Ferry Pier!"
         
     def test_route_level_names_have_no_tilde_prefix(self):
         """The trip key is ``<route>_<code>`` with no ``~``; the DPIP stop name equals it."""

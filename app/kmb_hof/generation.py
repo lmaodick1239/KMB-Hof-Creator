@@ -436,7 +436,7 @@ def _run_dpip_8word_family(
         welcome_tc, welcome_en = welcome
         trip_key = get_trip_key(route_view)
         terminal = get_terminal_stop(route_view)
-        welcome_stem = (
+        welcome_stem = naming.asset_stem(
             naming.welcome_name(route_view.selection.route, naming.terminus_code(route_view.selection.route, terminal.name_en))
             if trip_key and terminal else f"~{route_view.selection.route}"
         )

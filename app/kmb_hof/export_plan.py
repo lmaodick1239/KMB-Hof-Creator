@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.kmb_hof.models import RouteView, StopRecord
-from app.kmb_hof.naming import build_naming_record, terminus_code, thank_you_name, trip_key, welcome_name
+from app.kmb_hof.naming import asset_stem, stop_identity, terminus_code, thank_you_name, trip_key, welcome_name
 from app.kmb_hof.route_data import terminal_stop
 
 
@@ -120,16 +120,10 @@ def build_project_export_plan(
                 )
                 continue
             
-            # Build naming record using shared naming module
-            naming = build_naming_record(
-                name_en=stop.name_en,
-                name_tc=stop.name_tc,
-                fallback_id=stop.stop_id,
-            )
-            
             # RuntimeAsset.runtime_name is the asset path stem (filesystem-safe)
+            identity = stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id)
             asset = RuntimeAsset(
-                runtime_name=naming.asset_stem,
+                runtime_name=identity.asset_stem,
                 display_value=stop.name_en,
                 stop_id=stop.stop_id,
             )
@@ -211,9 +205,9 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     Returns:
         Trip identity key, or None if unavailable
     """
-    trip_key = get_trip_key(route_view)
-    if trip_key:
-        return trip_key
+    key = get_trip_key(route_view)
+    if key:
+        return asset_stem(key) or None
 
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),
@@ -229,12 +223,7 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     if not first_stop or not first_stop.name_en:
         return None
 
-    naming = build_naming_record(
-        name_en=first_stop.name_en,
-        name_tc=first_stop.name_tc,
-        fallback_id=first_stop.stop_id,
-    )
-    return naming.asset_stem
+    return stop_identity(first_stop.name_en, first_stop.name_tc, fallback_id=first_stop.stop_id).asset_stem
 
 
 def _announcement_base_stop_id(stop_id: str) -> str | None:

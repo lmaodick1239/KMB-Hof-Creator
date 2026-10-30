@@ -5,7 +5,6 @@ assembles three-language WAV files with precise timing matching legacy try.py be
 """
 
 import os
-import re
 import shutil
 import tempfile
 import urllib.error
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydub import AudioSegment
-from .textures.common import normalize_output_name
+from .naming import asset_stem
 
 
 class AudioError(Exception):
@@ -49,28 +48,18 @@ def _check_ffmpeg_available() -> bool:
 
 
 def _normalize_english_filename(text: str) -> str:
-    """Normalize English text into safe filename stem.
-    
-    Converts non-alphanumeric to spaces, collapses whitespace, strips edges.
-    Rejects empty, unsafe, or reserved names.
-    
-    Args:
-        text: English stop name
-        
-    Returns:
-        Normalized filename stem
-        
+    """Deprecated: use ``naming.asset_stem``.
+
+    Returns ``naming.asset_stem(text)``; ``text`` must already be a HOF identity.
+
     Raises:
-        AudioValidationError: If result is empty, unsafe, or reserved
+        AudioValidationError: If ``asset_stem`` yields no stem (empty, contains
+            ``..``, or a Windows reserved device name)
     """
-    if not text or not text.strip():
-        raise AudioValidationError("Empty English text cannot be normalized")
-    
-    try:
-        return normalize_output_name(text)
-    except Exception as exc:
-        message = str(exc).replace("Normalized text is empty", "Normalized English text is empty")
-        raise AudioValidationError(message) from exc
+    stem = asset_stem(text)
+    if not stem:
+        raise AudioValidationError(f"Invalid English filename: '{text}'")
+    return stem
 
 
 def _resolve_audio_filename(

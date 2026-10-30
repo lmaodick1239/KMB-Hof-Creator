@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydub import AudioSegment
 
+from app.kmb_hof import naming
 from app.kmb_hof.audio import (
     AudioAssemblyError,
     AudioValidationError,
@@ -49,69 +50,28 @@ def test_check_ffmpeg_unavailable(monkeypatch):
 
 
 def test_normalize_english_filename_basic():
-    """Test basic English filename normalization."""
-    result = _normalize_english_filename("Central Station")
-    assert result == "Central Station"
+    """The deprecated helper returns the identity verbatim."""
+    assert _normalize_english_filename("Central Station") == "Central Station"
 
 
-def test_normalize_english_filename_special_chars():
-    """Test normalization removes special characters."""
-    result = _normalize_english_filename("Central/Station-East")
-    assert result == "Central Station East"
+def test_normalize_english_filename_is_asset_stem():
+    """It delegates to naming.asset_stem, keeping leading codes and the tail."""
+    for name in ("_!KWUN TONG TOWN CENTRE", "!!A B C!", "~31_PIT", "Central/Station-East"):
+        assert _normalize_english_filename(name) == naming.asset_stem(name)
 
 
-def test_normalize_english_filename_collapse_whitespace():
-    """Test normalization collapses repeated whitespace."""
-    result = _normalize_english_filename("Central    Station")
-    assert result == "Central Station"
+def test_normalize_english_filename_replaces_unsafe_characters():
+    """Spec 3.3: unsafe characters become _; whitespace and other characters are untouched."""
+    assert _normalize_english_filename("Central/Station-East") == "Central_Station-East"
+    assert _normalize_english_filename("Central    Station") == "Central    Station"
+    assert _normalize_english_filename("///") == "___"
 
 
-def test_normalize_english_filename_strip_edges():
-    """Test normalization strips leading/trailing spaces."""
-    result = _normalize_english_filename("  Central Station  ")
-    assert result == "Central Station"
-
-
-def test_normalize_english_filename_empty():
-    """Test empty string raises error."""
-    with pytest.raises(AudioValidationError, match="Empty English text"):
-        _normalize_english_filename("")
-
-
-def test_normalize_english_filename_whitespace_only():
-    """Test whitespace-only string raises error."""
-    with pytest.raises(AudioValidationError, match="Empty English text"):
-        _normalize_english_filename("   ")
-
-
-def test_normalize_english_filename_becomes_empty():
-    """Test string that normalizes to empty raises error."""
-    with pytest.raises(AudioValidationError, match="Normalized English text is empty"):
-        _normalize_english_filename("///")
-
-
-def test_normalize_english_filename_reserved_con():
-    """Test reserved name CON raises error."""
-    with pytest.raises(AudioValidationError, match="Reserved filename"):
-        _normalize_english_filename("CON")
-
-
-def test_normalize_english_filename_reserved_com1():
-    """Test reserved name COM1 raises error."""
-    with pytest.raises(AudioValidationError, match="Reserved filename"):
-        _normalize_english_filename("COM1")
-
-
-def test_normalize_english_filename_reserved_case_insensitive():
-    """Test reserved names are case-insensitive."""
-    with pytest.raises(AudioValidationError, match="Reserved filename"):
-        _normalize_english_filename("con")
-
-
-def test_normalize_english_filename_traversal():
-    """Test path traversal rejected."""
-    with pytest.raises(AudioValidationError, match="Unsafe filename"):
-        _normalize_english_filename("Central/../Station")
+@pytest.mark.parametrize("text", ["", "   ", "CON", "COM1", "con", "Central/../Station"])
+def test_normalize_english_filename_rejects_invalid(text):
+    """Empty, blank, reserved device names and '..' yield no stem and raise."""
+    with pytest.raises(AudioValidationError, match="Invalid English filename"):
+        _normalize_english_filename(text)
 
 
 def test_resolve_audio_filename_empty():
@@ -564,7 +524,7 @@ def test_assemble_audio_unsafe_stem():
         audio_root = FIXTURES_DIR
         output_dir = Path(tmpdir) / "output"
         
-        with pytest.raises(AudioValidationError, match="Unsafe filename"):
+        with pytest.raises(AudioValidationError, match="Invalid English filename"):
             assemble_audio(
                 AUDIO_CANTON,
                 AUDIO_ENGLISH,
@@ -581,7 +541,7 @@ def test_assemble_audio_reserved_stem():
         audio_root = FIXTURES_DIR
         output_dir = Path(tmpdir) / "output"
         
-        with pytest.raises(AudioValidationError, match="Reserved filename"):
+        with pytest.raises(AudioValidationError, match="Invalid English filename"):
             assemble_audio(
                 AUDIO_CANTON,
                 AUDIO_ENGLISH,
