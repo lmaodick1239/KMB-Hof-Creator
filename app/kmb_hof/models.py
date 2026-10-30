@@ -73,6 +73,7 @@ class TerminusRecord:
     flip_pages: tuple[str, ...] = ()
     welcome_display: str = ""  # Workbook name_en for welcome record
     thank_you_display: str = ""  # Workbook name_en for thank-you record
+    bound: str = ""  # Selection bound that owns this terminus; empty for JSON-loaded records
 
 
 @dataclass(frozen=True)

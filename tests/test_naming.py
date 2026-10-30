@@ -508,3 +508,30 @@ def test_welcome_name_is_route_and_terminus_code():
     from app.kmb_hof.naming import welcome_name
 
     assert welcome_name("101", "101-O") == "~101_101-O"
+
+
+@pytest.mark.parametrize(
+    ("name_en", "code"),
+    [
+        ("PING TIN|BUS TERMINUS", "PIT"),
+        ("KENNEDY TOWN|BUS TERMINUS", "KET"),
+        ("KWUN TONG|YUE MAN SQ. B/T", "KTYMS"),
+        ("ISLAND RESORT|BUS TERMINUS", "ISR"),
+        ("SIU SAI WAN|ISLAND RESORT", "SSWIR"),
+        ("CHEUNG WAN EST", "CWE"),
+        ("Central Ferry Pier", "CFP"),
+        ("FU TIP B/T", "FUT"),
+        ("Pier BUS TERM", "PIE"),
+        ("Pier B T BUS", "PIE"),
+        ("Pier TERMINUS BT", "PIE"),
+        ("OMNIBUS", "OMN"),
+        ("ALBERT", "ALB"),
+        ("BUS TERMINUS", "STOP"),
+        ("", "STOP"),
+        ("  |  ", "STOP"),
+    ],
+)
+def test_route_code(name_en, code):
+    from app.kmb_hof.naming import route_code
+
+    assert route_code(name_en) == code

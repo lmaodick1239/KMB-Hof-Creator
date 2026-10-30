@@ -294,35 +294,29 @@ class TestScratchpadMarkerLeakage:
         assert "|" not in result
         assert result == "Central Ferry Pier"
         
-    def test_route_level_names_preserve_tilde_prefix(self):
-        """Route-level ~route_code names should preserve the ~ prefix."""
-        from app.kmb_hof.export_plan import get_route_dpip_name
-        
-        stop = StopRecord(
-            stop_id="FUT001",
-            name_tc="富泰",
-            name_en="Fu Tai",
-            name_pth="Fu Tai",
+    def test_route_level_names_have_no_tilde_prefix(self):
+        """The trip key is ``<route>_<code>`` with no ``~``; the DPIP stop name equals it."""
+        from app.kmb_hof.export_plan import get_dpip_stop_name, get_trip_key
+
+        stops = (
+            StopRecord(stop_id="FUT000", name_tc="起", name_en="Origin"),
+            StopRecord(stop_id="FUT001", name_tc="富泰", name_en="Fu Tai", name_pth="Fu Tai"),
         )
-        
-        # Need a G-suffixed stop_id for get_route_dpip_name to work
         route_view = RouteView(
             selection=RouteSelection("307P", "O", "bus"),
-            stops=(stop,),
+            stops=stops,
             sequences=(
-                SequenceRecord("307P", "O", "bus", 1, "FUT001"),
-                SequenceRecord("307P", "O", "bus", 99, "FUT001G", start="FUT001"),
+                SequenceRecord("307P", "O", "bus", 1, "FUT000"),
+                SequenceRecord("307P", "O", "bus", 2, "FUT001"),
+                SequenceRecord("307P", "O", "bus", 99, "FUT001G", start="FUT001", record_kind="announcement"),
             ),
             termini=(),
         )
-        
-        dpip_name = get_route_dpip_name(route_view)
-        # Route-level names should preserve ~ prefix
-        assert dpip_name is not None
-        assert dpip_name.startswith("~307P_")
-        assert "~" in dpip_name
-        from app.kmb_hof.export_plan import get_dpip_stop_name
-        assert get_dpip_stop_name(route_view) == dpip_name[1:]
+
+        trip_key = get_trip_key(route_view)
+        assert trip_key == "307P_FUT"
+        assert "~" not in trip_key
+        assert get_dpip_stop_name(route_view) == trip_key
 
 
 def _stem_view(stops):
@@ -481,31 +475,31 @@ class TestStemCollisionsAndTripKeys:
         generation._run_dpip_8word_family(view, object(), object(), tmp_path)
         assert stems == ["_Pier@Gate", "Pier@Gate"]
 
-    def test_trip_key_is_the_hof_welcome_name(self):
-        from app.kmb_hof import naming
-        from app.kmb_hof.export_plan import get_dpip_stop_name
-        from app.kmb_hof.models import TerminusRecord
+    def test_trip_key_is_route_and_terminal_code(self):
+        from app.kmb_hof.export_plan import get_dpip_stop_name, get_trip_key
 
         view = _trip_view("Origin")
-        view = RouteView(
-            selection=view.selection, stops=view.stops, sequences=view.sequences,
-            termini=(TerminusRecord(code="101-O", route="101", destination="O"),),
-        )
-        assert naming.welcome_name("101", "101-O") == "~101_101-O"
-        assert get_dpip_stop_name(view) == "101_101-O"
+        assert get_trip_key(view) == "101_TPC"
+        assert get_dpip_stop_name(view) == "101_TPC"
 
     def test_circular_route_bounds_get_distinct_trip_keys(self):
         from app.kmb_hof.export_plan import get_dpip_stop_name
-        from app.kmb_hof.models import TerminusRecord
 
-        def view(bound):
-            base = _trip_view("Origin")
+        def view(bound, terminal_en):
+            stops = (
+                StopRecord("S001", name_tc="起", name_en="Origin"),
+                StopRecord("S002", name_tc="終", name_en=terminal_en),
+            )
             return RouteView(
-                selection=RouteSelection("285A", bound, "1"), stops=base.stops, sequences=base.sequences,
-                termini=(TerminusRecord(code=f"285A-{bound}", route="285A", destination=bound),),
+                selection=RouteSelection("285A", bound, "1"), stops=stops,
+                sequences=(
+                    SequenceRecord("285A", bound, "1", 1, "S001", record_kind="stop"),
+                    SequenceRecord("285A", bound, "1", 2, "S002", record_kind="stop"),
+                ),
             )
 
-        assert get_dpip_stop_name(view("火炭駿洋")) != get_dpip_stop_name(view("駿洋火炭"))
+        assert get_dpip_stop_name(view("火炭駿洋", "FO TAN|CHUN YEUNG")) == "285A_FTCY"
+        assert get_dpip_stop_name(view("駿洋火炭", "CHUN YEUNG|FO TAN")) == "285A_CYFT"
 
     def test_shared_trip_key_across_views_is_reported(self):
         from app.kmb_hof import generation
@@ -525,24 +519,21 @@ class TestStemCollisionsAndTripKeys:
         assert generation._trip_key_conflicts((first,)) == {}
 
 
-    def test_trip_key_uses_hof_bound_alias_ownership(self):
-        from app.kmb_hof import naming
-        from app.kmb_hof.export_plan import get_trip_key
-        from app.kmb_hof.hof_builder import build_hof_from_route
+    def test_terminus_ownership_follows_bound_alias_not_code(self):
+        from app.kmb_hof.fare_data import terminus_owned_by
         from app.kmb_hof.models import TerminusRecord
 
         base = _trip_view("Origin")
         view = RouteView(
             selection=RouteSelection("101", "I", "1"), stops=base.stops, sequences=base.sequences,
-            termini=(
-                TerminusRecord(code="101-O", route="101", destination="O"),
-                TerminusRecord(code="101-2", route="101", destination="2"),
-            ),
         )
-        key = get_trip_key(view)
-        assert key == naming.welcome_name("101", "101-2")
-        hof_names = {s.name for s in build_hof_from_route(view, termini=view.termini).hof.stopreporter}
-        assert key in hof_names
+        # legacy records (no bound): the code suffix decides, aliases included
+        assert terminus_owned_by(TerminusRecord(code="101-2", route="101", destination="2"), view)
+        assert not terminus_owned_by(TerminusRecord(code="101-O", route="101", destination="O"), view)
+        # new records: the explicit bound decides, whatever the code looks like
+        assert terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="2"), view)
+        assert terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="I"), view)
+        assert not terminus_owned_by(TerminusRecord(code="101-TPC", route="101", destination="", bound="O"), view)
 
     def test_unowned_termini_do_not_collide(self):
         from app.kmb_hof import generation, naming
@@ -626,6 +617,6 @@ class TestStemCollisionsAndTripKeys:
         assert [(i.family, i.status, i.item_key) for i in report.items if i.family == "dpip_trip_key"] == [
             ("dpip_trip_key", "failed", "101_O_2")
         ]
-        assert calls["8word"].count("~101_101-O") == 1
+        assert calls["8word"].count("~101_TPC") == 1
         assert len(calls["route"]) == 1
         assert len(calls["3stop"]) == 2

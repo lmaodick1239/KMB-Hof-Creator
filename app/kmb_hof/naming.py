@@ -249,6 +249,47 @@ def asset_stem(name: str, fallback_id: str = "") -> str:
     return stem
 
 
+_TERMINUS_WORDING = (
+    ("BUS", "TERMINUS"),
+    ("BUS", "TERM"),
+    ("BUS",),
+    ("B", "T"),
+    ("BT",),
+    ("TERMINUS",),
+)
+
+
+def route_code(name_en: str) -> str:
+    """Short terminus code from a terminal stop's English name (spec section 5).
+
+    Every non-alphanumeric becomes a space (so ``B/T`` reads ``B T``); trailing
+    terminus wording is stripped repeatedly, longest first. Then three or more
+    words give their initials, two give ``w1[:2] + w2[0]``, one gives its first
+    three letters, none gives ``STOP``.
+
+    Examples:
+        >>> route_code("KWUN TONG|YUE MAN SQ. B/T")
+        'KTYMS'
+        >>> route_code("SIU SAI WAN|ISLAND RESORT")
+        'SSWIR'
+        >>> route_code("BUS TERMINUS")
+        'STOP'
+    """
+    words = re.sub(r"[\W_]+", " ", name_en).upper().split()
+    while True:
+        for wording in _TERMINUS_WORDING:
+            if len(words) >= len(wording) and tuple(words[-len(wording):]) == wording:
+                del words[-len(wording):]
+                break
+        else:
+            break
+    if len(words) >= 3:
+        return "".join(word[0] for word in words)
+    if len(words) == 2:
+        return words[0][:2] + words[1][0]
+    return words[0][:3] if words else "STOP"
+
+
 def welcome_name(route: str, code: str) -> str:
     """HOF welcome identity and per-trip texture key for a route terminus."""
     return f"~{route}_{code}"

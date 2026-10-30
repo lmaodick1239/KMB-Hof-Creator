@@ -456,7 +456,7 @@ def test_trip_runners_number_first_stop_02_and_seed_trip(family, tmp_path, monke
     )
     results = runner(view, object(), templates, tmp_path)
     assert calls == [2, 3]
-    trip = tmp_path / "GX7767Electronics" / "GX7767_GPSHoilun" / "DPIP_data_Microsoft_JhengHei" / root / "A"
+    trip = tmp_path / "GX7767Electronics" / "GX7767_GPSHoilun" / "DPIP_data_Microsoft_JhengHei" / root / "101_B"
     names = sorted(p.name for p in trip.iterdir())
     expected = ["00.png", "01.png", "02.png", "03.png", "04.png", "05.png"] if family == "3stop" else \
         ["00.png", "02.png", "03.png", "04.png", "05.png", "06.png", "07.png"]

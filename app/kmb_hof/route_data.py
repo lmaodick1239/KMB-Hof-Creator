@@ -4,6 +4,7 @@ from typing import Literal
 
 from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord
 from .fare_data import find_route_fare
+from .naming import route_code
 
 
 def _build_section_boundaries(
@@ -63,6 +64,19 @@ def _build_section_boundaries(
             boundaries.append(boundary)
     
     return tuple(boundaries)
+
+
+def terminal_stop(
+    sequences: tuple[SequenceRecord, ...] | list[SequenceRecord],
+    stops_by_id: dict[str, StopRecord],
+) -> StopRecord | None:
+    """The route's terminal stop: the last ``stop`` sequence row, if its record is known.
+
+    ``sequences`` must be in display (sequence-number) order. This is the one
+    terminal-stop rule; the terminus code and the trip key both use it.
+    """
+    terminal = next((seq for seq in reversed(sequences) if seq.record_kind == "stop"), None)
+    return stops_by_id.get(terminal.stop_id) if terminal else None
 
 
 class RouteDataError(Exception):
@@ -198,19 +212,17 @@ class RouteDataService:
         classified_sequences = sorted(source_order_sequences, key=lambda s: s.sequence)
 
         termini: list[TerminusRecord] = []
-        terminal = next(
-            (seq for seq in reversed(classified_sequences) if seq.record_kind == "stop"),
-            None,
-        )
-        terminal_stop = self._stop_lookup.get(terminal.stop_id) if terminal else None
-        if terminal_stop is not None and terminal_stop.name_en:
+        terminal_stop_record = terminal_stop(classified_sequences, self._stop_lookup)
+        if terminal_stop_record is not None and terminal_stop_record.name_en:
+            name_en = terminal_stop_record.name_en
             termini.append(
                 TerminusRecord(
-                    code=f"{selection.route}-{selection.bound}",
+                    code=f"{selection.route}-{route_code(name_en)}",
                     route=selection.route,
-                    destination=selection.bound,
-                    welcome_display=terminal_stop.name_en,
-                    thank_you_display=terminal_stop.name_en,
+                    destination=name_en,
+                    welcome_display=name_en,
+                    thank_you_display=name_en,
+                    bound=selection.bound,
                 )
             )
         
