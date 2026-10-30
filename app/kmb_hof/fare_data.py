@@ -24,19 +24,21 @@ def bound_class(bound: str) -> Literal["outbound", "inbound", "unknown"]:
     return "unknown"
 
 
+def terminus_bound(terminus: TerminusRecord) -> str:
+    """The bound a terminus belongs to: its ``bound`` field, else the legacy code suffix."""
+    return terminus.bound or terminus.code.rpartition("-")[2]
+
+
 def terminus_owned_by(terminus: TerminusRecord, view: RouteView) -> bool:
     """True when the terminus bound (else its code suffix) is the view's bound or an alias of it."""
     view_bound = view.selection.bound
     if terminus.bound:
-        terminus_bound = terminus.bound
-        if terminus_bound == view_bound:
+        if terminus.bound == view_bound:
             return True
-    else:
-        terminus_bound = terminus.code.rpartition("-")[2]
-        if terminus.code.endswith(f"-{view_bound}"):
-            return True
+    elif terminus.code.endswith(f"-{view_bound}"):
+        return True
     known = bound_class(view_bound)
-    return known != "unknown" and bound_class(terminus_bound) == known
+    return known != "unknown" and bound_class(terminus_bound(terminus)) == known
 
 
 @dataclass(frozen=True)

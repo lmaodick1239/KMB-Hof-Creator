@@ -189,13 +189,6 @@ def test_get_dpip_stop_name_falls_back_to_first_stop_stem_without_terminal_name(
     assert get_dpip_stop_name(route_view) == "Admiralty Station"
 
 
-def test_get_dpip_stop_name_strips_leading_tilde(monkeypatch):
-    from app.kmb_hof import export_plan
-
-    monkeypatch.setattr(export_plan, "get_trip_key", lambda view: "~31_ADS")
-    assert get_dpip_stop_name(None) == "31_ADS"
-
-
 def test_get_dpip_stop_name_empty_sequences():
     """Test DPIP_stop_name returns None when no sequences."""
     route_view = RouteView(

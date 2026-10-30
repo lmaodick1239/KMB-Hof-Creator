@@ -399,6 +399,34 @@ class TestRuntimeAssetStems:
             welcomes.append(stems[0])
         assert welcomes == ["~101_TPC", "~101_TPC"]
 
+    def test_welcome_stem_is_tilde_trip_key(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+        from app.kmb_hof.export_plan import get_trip_key
+
+        stems = []
+
+        def spy(*args, **kwargs):
+            stems.append(kwargs["output_stem"])
+            return [generation.DPIPItemResult(output_path=kwargs["target_path"], status="complete")]
+
+        monkeypatch.setattr(generation, "generate_dpip_8word_item", spy)
+        view = _trip_view("Origin")
+        generation._run_dpip_8word_family(view, object(), object(), tmp_path)
+        assert stems[0] == f"~{get_trip_key(view)}" == "~101_TPC"
+
+    def test_long_route_destination_uses_terminal_chinese_and_english(self, tmp_path, monkeypatch):
+        from app.kmb_hof import generation
+
+        seen = {}
+
+        def spy(**kwargs):
+            seen.update(kwargs)
+            return generation.DPIPLongItemResult(output_path=kwargs["target_path"], status="complete")
+
+        monkeypatch.setattr(generation, "generate_dpip_long_route", spy)
+        generation._run_dpip_long_route_family(_trip_view("Origin"), object(), object(), tmp_path)
+        assert (seen["destination_tc"], seen["destination_en"]) == ("終", "Tai Po Centre")
+
     def test_long_families_share_one_trip_key(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
 

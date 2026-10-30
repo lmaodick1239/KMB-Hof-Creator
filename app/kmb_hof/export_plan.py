@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from app.kmb_hof.models import RouteView
+from app.kmb_hof.models import RouteView, StopRecord
 from app.kmb_hof.naming import build_naming_record, route_code
 from app.kmb_hof.route_data import terminal_stop
 
@@ -185,9 +185,14 @@ def build_project_export_plan(
     )
 
 
+def get_terminal_stop(route_view: RouteView) -> StopRecord | None:
+    """The view's terminal stop (``route_data.terminal_stop`` over the view's own stops)."""
+    return terminal_stop(route_view.sequences, {s.stop_id: s for s in route_view.stops})
+
+
 def get_trip_key(route_view: RouteView) -> str | None:
     """Per-trip key ``<route>_<route_code(terminal name_en)>``, or None without a terminal stop."""
-    terminal = terminal_stop(route_view.sequences, {s.stop_id: s for s in route_view.stops})
+    terminal = get_terminal_stop(route_view)
     if terminal is None or not terminal.name_en:
         return None
     return f"{route_view.selection.route}_{route_code(terminal.name_en)}"
@@ -196,8 +201,8 @@ def get_trip_key(route_view: RouteView) -> str | None:
 def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """Get the per-trip DPIP_stop_name used as the 3_stop_mon/LONG_* key.
 
-    This is ``get_trip_key`` (a leading ``~`` stripped as OMSI's ``$cutBegin``
-    does). Views without a terminal stop use the first ordinary stop's asset stem.
+    This is ``get_trip_key``. Views without a terminal stop use the first
+    ordinary stop's asset stem.
 
     Args:
         route_view: RouteView containing sequences and stops
@@ -207,7 +212,7 @@ def get_dpip_stop_name(route_view: RouteView) -> str | None:
     """
     trip_key = get_trip_key(route_view)
     if trip_key:
-        return trip_key.removeprefix("~")
+        return trip_key
 
     first_stop_seq = next(
         (seq for seq in route_view.sequences if seq.record_kind == "stop"),

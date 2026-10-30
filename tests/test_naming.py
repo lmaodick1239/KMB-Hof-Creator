@@ -525,7 +525,11 @@ def test_welcome_name_is_route_and_terminus_code():
         ("Pier B T BUS", "PIE"),
         ("Pier TERMINUS BT", "PIE"),
         ("OMNIBUS", "OMN"),
-        ("ALBERT", "ALB"),
+        # a last word that merely ends in BUS / BT is a word, not terminus wording
+        ("ABUS", "ABU"),
+        ("DEBT", "DEB"),
+        ("TAI ABUS", "TAA"),
+        ("TAI PO DEBT", "TPD"),
         ("BUS TERMINUS", "STOP"),
         ("", "STOP"),
         ("  |  ", "STOP"),

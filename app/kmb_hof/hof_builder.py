@@ -10,7 +10,7 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
-from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_owned_by
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound, terminus_owned_by
 from .textures.common import safe_normalize_output_name
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
@@ -416,11 +416,8 @@ def build_hof_from_route(
             # Extract direction from code (e.g., "101R-Y" or "101R-Z")
             direction = None
             if display_system == "Gorba":
-                # For Gorba, try to extract direction from code
-                if "-" in terminus_rec.code:
-                    parts = terminus_rec.code.split("-", 1)
-                    if len(parts) == 2 and parts[1] in ("Y", "Z", "1", "2"):
-                        direction = 1 if parts[1] in ("Y", "1") else 2
+                # For Gorba, the direction follows the terminus bound
+                direction = {"outbound": 1, "inbound": 2}.get(_bound_class(terminus_bound(terminus_rec)))
 
             # Add terminus through public API
             if display_system == "Gorba":

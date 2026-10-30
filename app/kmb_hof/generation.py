@@ -15,7 +15,7 @@ from typing import Literal
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
 from . import naming
-from .export_plan import get_dpip_stop_name, get_trip_key, get_welcome_stop, runtime_asset_path
+from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
 from .models import (
     FareDataset,
@@ -434,7 +434,8 @@ def _run_dpip_8word_family(
     welcome = get_welcome_stop(route_view)
     if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
-        welcome_stem = get_trip_key(route_view) or f"~{route_view.selection.route}"
+        trip_key = get_trip_key(route_view)
+        welcome_stem = f"~{trip_key}" if trip_key else f"~{route_view.selection.route}"
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
@@ -758,12 +759,10 @@ def _run_dpip_long_route_family(
             )
         ]
     
-    # Get terminus destination (use first terminus if available)
-    destination_tc = ""
-    destination_en = ""
-    if route_view.termini:
-        destination_tc = route_view.termini[0].destination
-        destination_en = route_view.termini[0].destination
+    # Destination text comes from the terminal stop; TerminusRecord.destination is English only
+    terminal = get_terminal_stop(route_view)
+    destination_tc = terminal.name_tc if terminal else ""
+    destination_en = terminal.name_en if terminal else ""
     
     try:
         dpip_result = generate_dpip_long_route(

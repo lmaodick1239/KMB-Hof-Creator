@@ -939,6 +939,27 @@ def test_gorba_terminus_with_direction(sample_route_view):
     assert result.hof.termini[0].direction in (0, 1, 2)
 
 
+@pytest.mark.parametrize(
+    ("bound", "direction"),
+    [("Y", 1), ("1", 1), ("O", 1), ("Z", 2), ("2", 2), ("I", 2)],
+)
+def test_gorba_terminus_direction_follows_bound_not_code(sample_route_view, bound, direction):
+    """New-style codes (``101R-TPC``) carry the bound in ``TerminusRecord.bound``."""
+    termini = (TerminusRecord(code="101R-TPC", route="101R", destination="Tai Po Centre", bound=bound),)
+
+    result = build_hof_from_route(route_view=sample_route_view, termini=termini, display_system="Gorba")
+
+    assert result.hof.termini[0].direction == direction
+
+
+def test_gorba_terminus_direction_unknown_bound_stays_unset(sample_route_view):
+    termini = (TerminusRecord(code="101R-TPC", route="101R", destination="Tai Po Centre", bound="火炭"),)
+
+    result = build_hof_from_route(route_view=sample_route_view, termini=termini, display_system="Gorba")
+
+    assert result.hof.termini[0].direction not in (1, 2)
+
+
 def test_hof_output_format_hanover(sample_route_view, sample_termini):
     """Test that Hanover HOF can be exported to string format."""
     result = build_hof_from_route(
