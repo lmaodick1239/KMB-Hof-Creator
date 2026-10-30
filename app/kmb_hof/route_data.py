@@ -251,7 +251,7 @@ class RouteDataService:
                         unknown_stops.append(seq.stop_id)
                 else:
                     served_stops.append(stop_record)
-            elif kind == "annotation":
+            elif kind in ("annotation", "section"):
                 control_record = self._stop_lookup.get(seq.stop_id)
                 if control_record is not None:
                     control_stops.append(control_record)
@@ -268,8 +268,14 @@ class RouteDataService:
             )
             source_order_sequences.append(classified_seq)
         
-        # Sort by sequence number (numeric) for display order
-        classified_sequences = sorted(source_order_sequences, key=lambda s: s.sequence)
+        # When 998 (section) or 999 (annotation) control records are present,
+        # they are interleaved between stops in source order (998 -> normal stop -> 999).
+        # Preserve source order so control records stay in-between stops rather than being pushed to the end.
+        has_interleaved_controls = any(s.record_kind in ("section", "annotation") for s in source_order_sequences)
+        if has_interleaved_controls:
+            classified_sequences = source_order_sequences
+        else:
+            classified_sequences = sorted(source_order_sequences, key=lambda s: s.sequence)
 
         termini: list[TerminusRecord] = []
         terminal_stop_record = terminal_stop(classified_sequences, self._stop_lookup)

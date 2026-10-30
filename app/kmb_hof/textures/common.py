@@ -46,6 +46,14 @@ class TemplateAssets:
     dpip_3stop_blank: Path
     dpip_5stop_base: Path
     dpip_5stop_end: Path
+    dpip_long_route_base: Path
+    dpip_long_color_base: Path
+    dpip_long_dot: Path
+    dpip_long_stop_head: Path
+    dpip_long_stop_stop: Path
+    dpip_long_stop_pass: Path
+    dpip_long_stop_end: Path
+    dpip_long_stop_row: Path
 
 
 @dataclass(frozen=True)
@@ -114,6 +122,14 @@ def check_template_assets(asset_root: Path) -> TemplateAssets:
     dpip_3stop_blank = asset_root / "templates" / "blank_3stop.png"
     dpip_5stop_base = asset_root / "templates" / "base_5stop.png"
     dpip_5stop_end = asset_root / "templates" / "end_5stop.png"
+    dpip_long_route_base = asset_root / "templates" / "longRoute_Base.png"
+    dpip_long_color_base = asset_root / "templates" / "longColor_Base.png"
+    dpip_long_dot = asset_root / "templates" / "longDot.png"
+    dpip_long_stop_head = asset_root / "templates" / "longStop_Head.png"
+    dpip_long_stop_stop = asset_root / "templates" / "longStop_Stop.png"
+    dpip_long_stop_pass = asset_root / "templates" / "longStop_Pass.png"
+    dpip_long_stop_end = asset_root / "templates" / "longStop_End.png"
+    dpip_long_stop_row = asset_root / "templates" / "longStop_Row.png"
     
     missing = []
     if not led_pixel.exists():
@@ -126,6 +142,22 @@ def check_template_assets(asset_root: Path) -> TemplateAssets:
         missing.append(str(dpip_5stop_base))
     if not dpip_5stop_end.exists():
         missing.append(str(dpip_5stop_end))
+    if not dpip_long_route_base.exists():
+        missing.append(str(dpip_long_route_base))
+    if not dpip_long_color_base.exists():
+        missing.append(str(dpip_long_color_base))
+    if not dpip_long_dot.exists():
+        missing.append(str(dpip_long_dot))
+    if not dpip_long_stop_head.exists():
+        missing.append(str(dpip_long_stop_head))
+    if not dpip_long_stop_stop.exists():
+        missing.append(str(dpip_long_stop_stop))
+    if not dpip_long_stop_pass.exists():
+        missing.append(str(dpip_long_stop_pass))
+    if not dpip_long_stop_end.exists():
+        missing.append(str(dpip_long_stop_end))
+    if not dpip_long_stop_row.exists():
+        missing.append(str(dpip_long_stop_row))
     
     if missing:
         raise AssetValidationError(
@@ -138,6 +170,14 @@ def check_template_assets(asset_root: Path) -> TemplateAssets:
         dpip_3stop_blank=dpip_3stop_blank,
         dpip_5stop_base=dpip_5stop_base,
         dpip_5stop_end=dpip_5stop_end,
+        dpip_long_route_base=dpip_long_route_base,
+        dpip_long_color_base=dpip_long_color_base,
+        dpip_long_dot=dpip_long_dot,
+        dpip_long_stop_head=dpip_long_stop_head,
+        dpip_long_stop_stop=dpip_long_stop_stop,
+        dpip_long_stop_pass=dpip_long_stop_pass,
+        dpip_long_stop_end=dpip_long_stop_end,
+        dpip_long_stop_row=dpip_long_stop_row,
     )
 
 

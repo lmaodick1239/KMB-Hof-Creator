@@ -140,3 +140,33 @@ def test_still_ambiguous_identity_raises_naming_both_stops():
     out, back = _pair("KING FUNG STREET", "KWAI FONG STATION")
     with pytest.raises(HOFBuilderError, match="31M_KFS1"):
         build_hof_from_route(out, opposite_view=back, termini=(kfs_a, kfs_b, clash))
+
+
+def test_multiple_route_types_ending_at_same_terminus_are_disambiguated():
+    def make_view(route_type, bound="O"):
+        stops = (
+            StopRecord("S001", name_tc="起", name_en="START"),
+            StopRecord("S002", name_tc="終", name_en="ISLAND RESORT"),
+        )
+        return RouteView(
+            selection=RouteSelection("606", bound, route_type),
+            stops=stops,
+            sequences=(
+                SequenceRecord("606", bound, route_type, 1, "S001", record_kind="stop"),
+                SequenceRecord("606", bound, route_type, 2, "S002", record_kind="stop"),
+            ),
+            termini=(TerminusRecord(code="606-ISR", route="606", destination="ISLAND RESORT"),),
+        )
+
+    v_normal = make_view("正常")
+    v_spec1 = make_view("不上耀東")
+    v_spec2 = make_view("不入環翠道")
+
+    disambiguated = _disambiguated_views((v_normal, v_spec1, v_spec2))
+    trip_keys = [get_trip_key(v) for v in disambiguated]
+
+    assert trip_keys[0] == "606_ISR"
+    assert trip_keys[1] == "606_ISR1"
+    assert trip_keys[2] == "606_ISR2"
+    assert len(set(trip_keys)) == 3
+

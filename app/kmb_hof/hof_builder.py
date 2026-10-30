@@ -150,21 +150,32 @@ def _find_fare_price(
     return None
 
 
-def _get_full_fare(route_id: str, fare_dataset: FareDataset | None, bound: str) -> float | None:
-    """
-    Get full fare for route from FareDataset.
+def _get_full_fare(
+    route_id: str,
+    fare_dataset: FareDataset | None,
+    bound: str,
+    route_fare_list: RouteFareList | None = None,
+    view: RouteView | None = None,
+) -> float | None:
+    """Get full fare for route from FareDataset, falling back to crawler feed."""
+    if _bound_class(bound) != "unknown" and fare_dataset is not None:
+        route_fare = find_route_fare(fare_dataset, route_id, bound)
+        if route_fare is not None:
+            try:
+                return float(route_fare.full_fare) if route_fare.full_fare else None
+            except (ValueError, TypeError):
+                pass
 
-    Returns None if no match found or fare_dataset not provided.
-    """
-    if fare_dataset is None or _bound_class(bound) == "unknown":
-        return None
-
-    route_fare = find_route_fare(fare_dataset, route_id, bound)
-    if route_fare is not None:
-        try:
-            return float(route_fare.full_fare) if route_fare.full_fare else None
-        except (ValueError, TypeError):
-            return None
+    if route_fare_list is not None:
+        stop_ids = ()
+        if view is not None:
+            stop_ids = tuple(s.stop_id for s in view.sequences if s.record_kind == "stop")
+        entry = find_route_fare_list_entry(route_fare_list, route_id, bound, stop_ids=stop_ids)
+        if entry is not None and entry.fares:
+            try:
+                return float(entry.fares[0])
+            except (ValueError, TypeError):
+                pass
 
     return None
 
@@ -273,11 +284,11 @@ def _audio_seconds(
     if not audio_root or not filename:
         return 0
     try:
-        _, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+        segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
     except AudioValidationError as exc:
         reason = str(exc)
     else:
-        if int(duration):
+        if segment is not None:
             return int(duration)
         reason = f"Audio file not found: {filename}"
     unresolved.append(UnresolvedField(
@@ -466,19 +477,21 @@ def build_hof_from_route(
         # Collect occurrences from direction 1
         dir1_stop_seqs: dict[str, list[int]] = {}
         for seq in dir1_view.sequences:
-            if seq.record_kind in ("stop", "annotation"):
+            if seq.record_kind in ("stop", "annotation", "section"):
                 if seq.stop_id not in dir1_stop_seqs:
                     dir1_stop_seqs[seq.stop_id] = []
-                dir1_stop_seqs[seq.stop_id].append(seq.sequence)
+                if seq.sequence not in dir1_stop_seqs[seq.stop_id]:
+                    dir1_stop_seqs[seq.stop_id].append(seq.sequence)
 
         # Collect occurrences from direction 2
         dir2_stop_seqs: dict[str, list[int]] = {}
         if dir2_view is not None:
             for seq in dir2_view.sequences:
-                if seq.record_kind in ("stop", "annotation"):
+                if seq.record_kind in ("stop", "annotation", "section"):
                     if seq.stop_id not in dir2_stop_seqs:
                         dir2_stop_seqs[seq.stop_id] = []
-                    dir2_stop_seqs[seq.stop_id].append(seq.sequence)
+                    if seq.sequence not in dir2_stop_seqs[seq.stop_id]:
+                        dir2_stop_seqs[seq.stop_id].append(seq.sequence)
 
         # Build occurrence list: each physical stop occurrence gets its own entry
         all_stop_ids = set(dir1_stop_seqs.keys()) | set(dir2_stop_seqs.keys())
@@ -494,19 +507,28 @@ def build_hof_from_route(
             for i in range(max_occurrences):
                 dir1_seq = dir1_seqs[i] if i < len(dir1_seqs) else None
                 dir2_seq = dir2_seqs[i] if i < len(dir2_seqs) else None
-                stop_occurrences.append((stop_id, dir1_seq, dir2_seq))
+                occ = (stop_id, dir1_seq, dir2_seq)
+                if occ not in stop_occurrences:
+                    stop_occurrences.append(occ)
                 if dir1_seq is not None:
                     occurrence_pairs[(1, stop_id, dir1_seq)] = (dir1_seq, dir2_seq)
                 if dir2_seq is not None:
                     occurrence_pairs[(2, stop_id, dir2_seq)] = (dir1_seq, dir2_seq)
 
-        # Check if any stops require PHTH (Issue #2)
+        # Check if any stops require PHTH (Issue #2).
+        # When explicit handrail announcement ATTEN10010 is present in the route,
+        # it serves as the handrail announcement and synthetic PHTH is not added.
+        has_atten_handrail = any(
+            seq.stop_id == "ATTEN10010"
+            for seq in dir1_view.sequences + (dir2_view.sequences if dir2_view else ())
+        )
         phth_required = False
-        for stop_id, _, _ in stop_occurrences:
-            stop = stop_lookup.get(stop_id)
-            if stop and stop.audio_pth:
-                phth_required = True
-                break
+        if not has_atten_handrail:
+            for stop_id, _, _ in stop_occurrences:
+                stop = stop_lookup.get(stop_id)
+                if stop and stop.audio_pth:
+                    phth_required = True
+                    break
 
         # Add shared PHTH stopreporter record if required (Issue #2)
         if phth_required:
@@ -609,17 +631,18 @@ def build_hof_from_route(
                 salt=f"welcome_{salt_scope}_{terminus_code}"
             )
 
-            hof.add_stopreporter(
-                name=welcome_name,
-                EngDisplay=welcome_display,
-                ChiSeconds=0,
-                EngSeconds=0,
-                ManSeconds=0,
-                Outbound_sectionfare=-1.0,
-                Inbound_sectionfare=-1.0,
-                comment="Welcome",
-                provided_id=welcome_uuid
-            )
+            if not any(r.busstopID == welcome_uuid for r in hof.stopreporter):
+                hof.add_stopreporter(
+                    name=welcome_name,
+                    EngDisplay=welcome_display,
+                    ChiSeconds=0,
+                    EngSeconds=0,
+                    ManSeconds=0,
+                    Outbound_sectionfare=-1.0,
+                    Inbound_sectionfare=-1.0,
+                    comment="Welcome",
+                    provided_id=welcome_uuid
+                )
 
             # Thank-you record: #<route>_<terminus-code>
             thankyou_name = naming.thank_you_name(route_code, terminus_code)
@@ -641,17 +664,18 @@ def build_hof_from_route(
                 salt=f"thankyou_{salt_scope}_{terminus_code}"
             )
 
-            hof.add_stopreporter(
-                name=thankyou_name,
-                EngDisplay=thankyou_display,
-                ChiSeconds=0,
-                EngSeconds=0,
-                ManSeconds=0,
-                Outbound_sectionfare=-1.0,
-                Inbound_sectionfare=-1.0,
-                comment="Thank You",
-                provided_id=thankyou_uuid
-            )
+            if not any(r.busstopID == thankyou_uuid for r in hof.stopreporter):
+                hof.add_stopreporter(
+                    name=thankyou_name,
+                    EngDisplay=thankyou_display,
+                    ChiSeconds=0,
+                    EngSeconds=0,
+                    ManSeconds=0,
+                    Outbound_sectionfare=-1.0,
+                    Inbound_sectionfare=-1.0,
+                    comment="Thank You",
+                    provided_id=thankyou_uuid
+                )
 
         # Build infosystem records - needs to be before DDU to extract destinations
         # Build stop name lists for infosystem using normalized directions
@@ -666,26 +690,108 @@ def build_hof_from_route(
             stop_names = []
             stop_ids = []
             view_stop_lookup = {stop.stop_id: stop for stop in view.stops + view.control_stops}
+            dir_idx = 2 if is_dir2 else 1
 
-            for seq in view.sequences:
-                if seq.record_kind not in ("stop", "annotation"):
+            has_atten_handrail = any(
+                seq.stop_id == "ATTEN10010"
+                for seq in view.sequences
+            )
+
+            def append_stop(stop: StopRecord, kind: str, identity: naming.NamingRecord, seq_num: int):
+                dir1_seq, dir2_seq = occurrence_pairs.get((dir_idx, stop.stop_id, seq_num), (seq_num, None))
+                stop_names.append(identity.name)
+                stop_ids.append(generate_busstop_uuid(
+                    name=identity.name,
+                    eng_display=identity.display_name,
+                    salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
+                ))
+
+            def get_control_identity(stop: StopRecord) -> tuple[str, naming.NamingRecord]:
+                idents = naming.stop_identities(stop)
+                for k, ident in idents:
+                    if k == "autoskip":
+                        return k, ident
+                for k, ident in idents:
+                    if k == "ordinary":
+                        return k, ident
+                return idents[0]
+
+            seqs = [s for s in view.sequences if s.record_kind in ("stop", "annotation", "section")]
+            n = len(seqs)
+            idx = 0
+            pending_sections: list[SequenceRecord] = []
+
+            while idx < n:
+                seq = seqs[idx]
+                if seq.record_kind == "section":
+                    pending_sections.append(seq)
+                    idx += 1
                     continue
-                stop = view_stop_lookup.get(seq.stop_id)
-                if stop:
-                    dir1_seq, dir2_seq = occurrence_pairs[(2 if is_dir2 else 1, seq.stop_id, seq.sequence)]
 
-                    for kind, identity in naming.stop_identities(stop):
-                        eng_display = identity.display_name
-                        if kind == "ordinary" and include_phth and stop.audio_pth:
-                            # PHTH entry precedes the ordinary entry (Issue #2)
-                            stop_names.append(PHTH_NAME)
-                            stop_ids.append(name_to_busstopid[PHTH_NAME])
-                        stop_names.append(identity.name)
-                        stop_ids.append(generate_busstop_uuid(
-                            name=identity.name,
-                            eng_display=eng_display,
-                            salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
-                        ))
+                if seq.record_kind == "stop":
+                    # 1. Any preceding section marker(s) (_998)
+                    for sect_seq in pending_sections:
+                        sect_stop = view_stop_lookup.get(sect_seq.stop_id)
+                        if sect_stop:
+                            k, ident = get_control_identity(sect_stop)
+                            append_stop(sect_stop, k, ident, sect_seq.sequence)
+                    pending_sections = []
+
+                    stop = view_stop_lookup.get(seq.stop_id)
+                    if not stop:
+                        idx += 1
+                        continue
+
+                    # Collect any annotations immediately following this stop (_999)
+                    following_annots: list[SequenceRecord] = []
+                    next_idx = idx + 1
+                    while next_idx < n and seqs[next_idx].record_kind == "annotation":
+                        following_annots.append(seqs[next_idx])
+                        next_idx += 1
+
+                    stop_idents = naming.stop_identities(stop)
+                    # 2. Autoskip departure (_Stop)
+                    for k, ident in stop_idents:
+                        if k == "autoskip":
+                            append_stop(stop, k, ident, seq.sequence)
+
+                    # 3. Following annotations (_999)
+                    for annot_seq in following_annots:
+                        annot_stop = view_stop_lookup.get(annot_seq.stop_id)
+                        if annot_stop:
+                            k, ident = get_control_identity(annot_stop)
+                            append_stop(annot_stop, k, ident, annot_seq.sequence)
+
+                    # 4. PHTH if applicable (only when ATTEN10010 is not already in the route)
+                    if include_phth and stop.audio_pth and not has_atten_handrail:
+                        stop_names.append(PHTH_NAME)
+                        stop_ids.append(name_to_busstopid[PHTH_NAME])
+
+                    # 5. Ordinary arrival (Stop)
+                    for k, ident in stop_idents:
+                        if k == "ordinary":
+                            append_stop(stop, k, ident, seq.sequence)
+
+                    idx = next_idx
+                    continue
+
+                # Isolated annotations before any stop
+                if seq.record_kind == "annotation":
+                    annot_stop = view_stop_lookup.get(seq.stop_id)
+                    if annot_stop:
+                        k, ident = get_control_identity(annot_stop)
+                        append_stop(annot_stop, k, ident, seq.sequence)
+                    idx += 1
+                    continue
+
+                idx += 1
+
+            # Any trailing section markers
+            for sect_seq in pending_sections:
+                sect_stop = view_stop_lookup.get(sect_seq.stop_id)
+                if sect_stop:
+                    k, ident = get_control_identity(sect_stop)
+                    append_stop(sect_stop, k, ident, sect_seq.sequence)
 
             return stop_names, stop_ids
 
@@ -783,11 +889,11 @@ def build_hof_from_route(
         # Try to get full fare as fallback for DDU prices
         if dir2_view is not None:
             own_prices = {
-                "outbound": _get_full_fare(route_id, fare_dataset, dir1_fare_bound),
-                "inbound": _get_full_fare(route_id, fare_dataset, dir2_fare_bound),
+                "outbound": _get_full_fare(route_id, fare_dataset, dir1_fare_bound, route_fare_list, dir1_view),
+                "inbound": _get_full_fare(route_id, fare_dataset, dir2_fare_bound, route_fare_list, dir2_view),
             }
         else:
-            own_prices = {"outbound": None, "inbound": None, slot: _get_full_fare(route_id, fare_dataset, dir1_fare_bound)}
+            own_prices = {"outbound": None, "inbound": None, slot: _get_full_fare(route_id, fare_dataset, dir1_fare_bound, route_fare_list, dir1_view)}
         owned_slots = tuple(own_prices) if dir2_view is not None else (slot,)
         reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
         if reviewed_full_fare is not None:

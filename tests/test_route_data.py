@@ -314,11 +314,11 @@ def test_control_records_preserved_in_sequences():
     
     view = service.select(RouteSelection("101R", "Y", "bus"))
     
-    # All 4 records preserved in sequences, sorted numerically
+    # All 4 records preserved in sequences in source order (interleaved between stops)
     assert len(view.sequences) == 4
     assert view.sequences[0].stop_id == "S001"  # seq=1
-    assert view.sequences[1].stop_id == "S002"  # seq=2
-    assert view.sequences[2].stop_id == "SECT_A"  # seq=998
+    assert view.sequences[1].stop_id == "SECT_A"  # seq=998
+    assert view.sequences[2].stop_id == "S002"  # seq=2
     assert view.sequences[3].stop_id == "NOTE_X"  # seq=999
     
     # Only 2 served stops
@@ -425,16 +425,16 @@ def test_mixed_control_and_ordinary_stops():
     
     view = service.select(RouteSelection("101R", "Y", "bus"))
     
-    # All 7 sequences preserved, sorted numerically: 1,2,3,4,998,999,999
+    # All 7 sequences preserved in interleaved source order
     assert len(view.sequences) == 7
     
-    # Verify classifications in sorted order
+    # Verify classifications in source order
     assert view.sequences[0].record_kind == "stop"  # seq=1, S001
     assert view.sequences[1].record_kind == "stop"  # seq=2, S002
-    assert view.sequences[2].record_kind == "stop"  # seq=3, S003
-    assert view.sequences[3].record_kind == "stop"  # seq=4, S004
-    assert view.sequences[4].record_kind == "section"  # seq=998, SECT_ZONE1
-    assert view.sequences[5].record_kind == "annotation"  # seq=999, NOTE_CONSTRUCTION
+    assert view.sequences[2].record_kind == "section"  # seq=998, SECT_ZONE1
+    assert view.sequences[3].record_kind == "stop"  # seq=3, S003
+    assert view.sequences[4].record_kind == "annotation"  # seq=999, NOTE_CONSTRUCTION
+    assert view.sequences[5].record_kind == "stop"  # seq=4, S004
     assert view.sequences[6].record_kind == "annotation"  # seq=999, ATTEN_DELAY
     
     # Only 4 served stops (control records excluded)
@@ -668,8 +668,8 @@ def test_blank_and_other_controls_at_999_are_annotations_and_not_display_stops()
 
     assert [(s.stop_id, s.record_kind) for s in view.sequences] == [
         ("S001", "stop"),
-        ("S002", "stop"),
         ("BLANK00001", "annotation"),
+        ("S002", "stop"),
         ("ATTEN10010", "annotation"),
         ("NOTE10020", "annotation"),
     ]
@@ -682,7 +682,7 @@ def test_sect_at_998_is_section_between_adjacent_real_stops():
 
     view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(SEL)
 
-    assert [s.record_kind for s in view.sequences] == ["stop", "stop", "section"]
+    assert [s.record_kind for s in view.sequences] == ["stop", "section", "stop"]
     assert [s.stop_id for s in view.stops] == ["S001", "S002"]
     assert view.section_boundaries[0].next_stop_seq == 2
 

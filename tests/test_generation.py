@@ -74,6 +74,8 @@ def temp_asset_dir(tmp_path):
     Image.new("RGB", (2598, 558), color="#e1e6ed").save(templates_dir / "blank_3stop.png")
     Image.new("RGB", (2598, 1088), color="#e1e6ed").save(templates_dir / "base_5stop.png")
     Image.new("RGB", (2598, 307), color="#e1e6ed").save(templates_dir / "end_5stop.png")
+    for path in (Path(__file__).parent / "fixtures" / "test_assets" / "templates").glob("long*.png"):
+        shutil.copyfile(path, templates_dir / path.name)
     
     return asset_dir
 
@@ -1886,6 +1888,73 @@ def test_single_and_multi_manifests_share_fare_summary(
         assert route_info[key] == single_manifest[key]
 
 
+def test_fare_summary_resolves_section_marker_with_seq_998(sample_stops):
+    from app.kmb_hof.generation import _fare_summary
+    from app.kmb_hof.models import FareRecord
+
+    view = RouteView(
+        selection=RouteSelection(route="101", bound="O", route_type="1"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=998, stop_id="SECT1", record_kind="section"),
+            SequenceRecord(route="101", bound="O", route_type="1", sequence=2, stop_id="S002", record_kind="stop"),
+        ),
+        termini=(TerminusRecord(code="T001", route="101", destination="Central"),),
+    )
+    dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O", company_code="KMB", route_name_en="101", full_fare="10.0", route_seq=1,
+                section_fares=(FareRecord("101-O", 1, 1, on_seq=1, off_seq=2, price="5.0"),),
+            ),
+        ),
+        source_url="https://example.com/fares.json", source_sha256="abc", cache_status="fresh",
+    )
+
+    full_fare, resolved, unresolved = _fare_summary(view, dataset)
+    assert full_fare == "10.0"
+    assert len(resolved) == 1
+    assert resolved[0]["on_seq"] == 1
+    assert resolved[0]["off_seq"] == 2
+    assert resolved[0]["price"] == "5.0"
+    assert unresolved == []
+
+
+def test_fare_summary_prefers_route_fare_list_as_primary(sample_stops):
+    from app.kmb_hof.generation import _fare_summary
+    from app.kmb_hof.models import RouteFareList, RouteFareListEntry
+
+    view = RouteView(
+        selection=RouteSelection(route="606", bound="小西灣藍灣半島", route_type="正常"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(route="606", bound="小西灣藍灣半島", route_type="正常", sequence=1, stop_id="S001", record_kind="stop"),
+            SequenceRecord(route="606", bound="小西灣藍灣半島", route_type="正常", sequence=998, stop_id="SECT1", record_kind="section"),
+            SequenceRecord(route="606", bound="小西灣藍灣半島", route_type="正常", sequence=2, stop_id="S002", record_kind="stop"),
+        ),
+        termini=(TerminusRecord(code="606-ISR", route="606", destination="Island Resort"),),
+    )
+    # Gov dataset has wrong fare or empty
+    gov_dataset = FareDataset(routes=(), source_url="https://gov.test/bus.json")
+
+    # Crawler dataset has real boarding fares
+    crawler_entry = RouteFareListEntry(
+        route="606", bound="O", origin="Choi Wan", destination="Siu Sai Wan",
+        operator="kmb", stop_ids=("K1", "K2"), fares=("12.9", "7.7"),
+        origin_tc="彩雲", destination_tc="小西灣(藍灣半島)",
+    )
+    crawler_dataset = RouteFareList((crawler_entry,), "https://github.test/routeFareList.json")
+
+    full_fare, resolved, unresolved = _fare_summary(view, gov_dataset, crawler_dataset)
+    assert full_fare == "12.9"
+    assert len(resolved) == 1
+    assert resolved[0]["on_seq"] == 1
+    assert resolved[0]["off_seq"] == 2
+    assert resolved[0]["price"] == "7.7"
+    assert unresolved == []
+
+
 def _audio_options(project, audio, assets):
     return GenerationOptions(
         display_system="Hanover",
@@ -1954,6 +2023,57 @@ def test_single_route_report_keeps_selection(
         workbook_metadata=workbook_metadata,
     )
     assert report.selection == sample_route_view.selection
+
+
+def test_atten_and_note_reach_led_and_dpip8_display_families(tmp_path, monkeypatch):
+    """ATTEN and NOTE control records reach led8, led6, and dpip_8word, while BLANK does not."""
+    from app.kmb_hof import generation
+    from app.kmb_hof.models import Dataset
+    from app.kmb_hof.route_data import RouteDataService
+
+    stops = (
+        StopRecord("S001", name_tc="起點", name_en="Origin"),
+        StopRecord("ATTEN10010", name_tc="請緊握扶手", name_en="PLEASE HOLD THE|HANDRAIL"),
+        StopRecord("NOTE035000", name_tc="特別班次", name_en="SPECIAL DEPARTURE"),
+        StopRecord("BLANK00001"),
+    )
+    sequences = (
+        SequenceRecord("101", "O", "1", 1, "S001"),
+        SequenceRecord("101", "O", "1", 999, "ATTEN10010"),
+        SequenceRecord("101", "O", "1", 999, "NOTE035000"),
+        SequenceRecord("101", "O", "1", 999, "BLANK00001"),
+    )
+    route_view = RouteDataService(Dataset(stops=stops, sequences=sequences)).select(
+        RouteSelection("101", "O", "1")
+    )
+
+    calls_led8, calls_led6, calls_dpip8 = [], [], []
+
+    def spy_led8(**kw):
+        calls_led8.append(kw["output_stem"])
+        return []
+
+    def spy_led6(**kw):
+        calls_led6.append(kw["output_stem"])
+        return []
+
+    def spy_dpip8(**kw):
+        calls_dpip8.append(kw["stop_name"])
+        return []
+
+    monkeypatch.setattr(generation, "generate_led8_item", spy_led8)
+    monkeypatch.setattr(generation, "generate_led6_item", spy_led6)
+    monkeypatch.setattr(generation, "generate_dpip_8word_item", spy_dpip8)
+
+    generation._run_led8_family(route_view, object(), object(), tmp_path)
+    generation._run_led6_family(route_view, object(), object(), tmp_path)
+    generation._run_dpip_8word_family(route_view, object(), object(), tmp_path, include_welcome=False)
+
+    for calls, family in [(calls_led8, "led8"), (calls_led6, "led6"), (calls_dpip8, "dpip8")]:
+        assert any("PLEASE HOLD THE HANDRAIL" in c for c in calls), f"ATTEN missing from {family}"
+        assert any("SPECIAL DEPARTURE" in c for c in calls), f"NOTE missing from {family}"
+        assert not any("BLANK" in c for c in calls), f"BLANK should not be in {family}"
+
 
 
 def test_failed_publication_is_not_reported_as_current_output(

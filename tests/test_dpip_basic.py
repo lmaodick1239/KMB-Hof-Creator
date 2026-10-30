@@ -181,7 +181,7 @@ def test_5stop_fixture_canvas_uses_base_template_only(monkeypatch, tmp_path):
     result = dpip_basic.generate_dpip_5stop_item(
         "中環", "Central", "Central", target_path=tmp_path / "Central.png",
         fonts=FontAssets(base, base),
-        templates=TemplateAssets(base, base, base, base, end),
+        templates=TemplateAssets(base, base, base, base, end, base, base, base, base, base, base, base, base),
     )
     assert result.status == "complete"
     assert Image.open(result.output_path).size == (1094, 934)
@@ -208,7 +208,7 @@ def test_3stop_normalizes_english_and_chinese_separators(monkeypatch, tmp_path):
     result = dpip_basic.generate_dpip_3stop_item(
         "中@環|碼頭", "Central@Ferry|Pier", "Central Ferry Pier",
         target_dir=tmp_path, page_index=1, fonts=FontAssets(base, base),
-        templates=TemplateAssets(base, base, base, base, base),
+        templates=TemplateAssets(base, base, base, base, base, base, base, base, base, base, base, base, base),
     )
     assert result.status == "complete"
     assert drawn == ["中環碼頭", "Central Ferry Pier"]

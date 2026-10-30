@@ -101,6 +101,8 @@ class RouteFareListEntry:
     operator: str
     stop_ids: tuple[str, ...]
     fares: tuple[str, ...]
+    origin_tc: str = ""
+    destination_tc: str = ""
 
 
 @dataclass(frozen=True)

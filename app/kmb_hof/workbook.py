@@ -171,6 +171,7 @@ def _parse_workbook_bytes(workbook_bytes: bytes) -> Dataset:
             y=get_field("y"),
             s1=get_field("s1"),
             s2=get_field("s2"),
+            autoskip=True,
         )
         
         # Coalesce identical duplicates, raise on conflicting duplicates
@@ -283,7 +284,7 @@ def _parse_workbook_bytes(workbook_bytes: bytes) -> Dataset:
         # Optional start field
         start_idx = sequences_map.get("start")
         start = None
-        if start_idx is not None and row[start_idx] is not None:
+        if start_idx is not None and start_idx < len(row) and row[start_idx] is not None:
             start = str(row[start_idx]).strip() or None
         
         sequences.append(

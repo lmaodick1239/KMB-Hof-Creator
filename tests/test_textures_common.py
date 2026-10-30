@@ -91,6 +91,14 @@ def test_check_template_assets_exists():
     assert templates.dpip_3stop_blank.exists()
     assert templates.dpip_5stop_base.exists()
     assert templates.dpip_5stop_end.exists()
+    assert templates.dpip_long_route_base.exists()
+    assert templates.dpip_long_color_base.exists()
+    assert templates.dpip_long_dot.exists()
+    assert templates.dpip_long_stop_head.exists()
+    assert templates.dpip_long_stop_stop.exists()
+    assert templates.dpip_long_stop_pass.exists()
+    assert templates.dpip_long_stop_end.exists()
+    assert templates.dpip_long_stop_row.exists()
 
 
 def test_build_generator_input_basic():

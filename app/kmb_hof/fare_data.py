@@ -55,14 +55,33 @@ class FareDataError(Exception):
     pass
 
 
+def _clean_tc(text: str) -> str:
+    """Strip parenthesis and whitespace for normalized Chinese name matching."""
+    return text.replace("(", "").replace(")", "").replace("（", "").replace("）", "").replace(" ", "").strip()
+
+
 def fetch_route_fare_list(
     url: str = DEFAULT_ROUTE_FARE_LIST_URL,
     timeout: int = FETCH_TIMEOUT_SECONDS,
+    cache_dir: Path | None = None,
 ) -> RouteFareList:
     """Fetch and normalize the supplemental routeFareList feed."""
+    cache_path = _get_cache_path(cache_dir, url) if cache_dir else None
     try:
-        return _normalize_route_fare_list(json.loads(_fetch_url(url, timeout)), url)
+        raw_bytes = _fetch_url(url, timeout)
+        sha256_hash = hashlib.sha256(raw_bytes).hexdigest()
+        data = json.loads(raw_bytes)
+        result = _normalize_route_fare_list(data, url)
+        if cache_path:
+            _write_cache(cache_path, url, sha256_hash, raw_bytes)
+        return result
     except (URLError, HTTPError, json.JSONDecodeError, UnicodeDecodeError, FareDataError) as error:
+        if cache_path and cache_path.exists():
+            try:
+                cache_entry = _read_cache(cache_path, url)
+                return _normalize_route_fare_list(json.loads(cache_entry.raw_bytes), url)
+            except Exception:
+                pass
         raise FareDataError(f"Unable to fetch route fare list: {error}") from error
 
 
@@ -86,26 +105,41 @@ def _normalize_route_fare_list(data: Any, source_url: str) -> RouteFareList:
             origins = entry["orig"]
             destinations = entry["dest"]
             stops = entry["stops"]
-            fares = entry["fares"]
+            fares = entry.get("fares")
+            if fares is None:
+                fares = []
             if not isinstance(route, (str, int)) or not isinstance(bounds, dict):
                 raise TypeError("invalid route or bound")
             if not all(isinstance(value, dict) for value in (origins, destinations, stops)):
                 raise TypeError("orig, dest, and stops must be objects")
-            operator = "kmb"
+
+            operator = "kmb" if ("kmb" in bounds and "kmb" in stops) else None
+            if not operator and isinstance(companies, list):
+                for co in companies:
+                    if co in bounds and co in stops:
+                        operator = co
+                        break
+            if not operator:
+                continue
+
             bound = bounds[operator]
             stop_ids = stops[operator]
-            origin = origins["en"]
-            destination = destinations["en"]
+            origin = origins.get("en", "")
+            destination = destinations.get("en", "")
+            origin_tc = origins.get("zh", "")
+            destination_tc = destinations.get("zh", "")
             if not isinstance(bound, str) or not isinstance(origin, str) or not isinstance(destination, str):
                 raise TypeError("bound and English termini must be strings")
-            if not isinstance(stop_ids, list) or not stop_ids or not all(isinstance(stop, (str, int)) for stop in stop_ids):
-                raise TypeError("operator stops must be a non-empty list")
+            if not isinstance(stop_ids, list) or not all(isinstance(stop, (str, int)) for stop in stop_ids):
+                raise TypeError("operator stops must be a list")
             if not isinstance(fares, list) or not all(isinstance(fare, (str, int, float)) and not isinstance(fare, bool) for fare in fares):
                 raise TypeError("fares must be a list of strings or numbers")
             entries.append(RouteFareListEntry(
                 route=str(route), bound=bound, origin=origin, destination=destination,
                 operator=operator, stop_ids=tuple(map(str, stop_ids)),
                 fares=tuple(map(str, fares)),
+                origin_tc=str(origin_tc),
+                destination_tc=str(destination_tc),
             ))
         except (KeyError, TypeError) as error:
             raise FareDataError(f"Malformed route entry {label!r}: {error}") from error
@@ -122,14 +156,50 @@ def find_route_fare_list_entry(
     stop_ids: tuple[str, ...] = (),
 ) -> RouteFareListEntry | None:
     direction = bound_class(bound)
+    clean_b = _clean_tc(bound)
+
+    # 1. Exact match (matches test fixtures where stop_ids are in the same namespace)
     matches = [entry for entry in dataset.entries if (
-        entry.route == route and entry.operator == operator
-        and (entry.bound == bound or (direction != "unknown" and bound_class(entry.bound) == direction)
-             or (direction == "unknown" and stop_ids))
+        entry.route == route and (not operator or entry.operator == operator)
+        and (
+            entry.bound == bound
+            or (direction != "unknown" and bound_class(entry.bound) == direction)
+            or (direction == "unknown" and stop_ids and entry.stop_ids == stop_ids)
+            or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b)
+        )
         and (not origin or entry.origin == origin)
         and (not destination or entry.destination == destination)
         and (not stop_ids or entry.stop_ids == stop_ids)
     )]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        return None
+
+    # 2. If no match and stop_ids are provided, check if stop_ids are in a different namespace
+    # (e.g. workbook 10-char IDs vs crawler 16-hex IDs where no stop_id ever matches)
+    if not matches:
+        all_entry_stops = {s for e in dataset.entries if e.route == route for s in e.stop_ids}
+        same_id_space = bool(stop_ids and all_entry_stops and (set(stop_ids) & all_entry_stops))
+        if not same_id_space:
+            matches = [entry for entry in dataset.entries if (
+                entry.route == route and (not operator or entry.operator == operator)
+                and (
+                    entry.bound == bound
+                    or (direction != "unknown" and bound_class(entry.bound) == direction)
+                    or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b)
+                )
+                and (not origin or entry.origin == origin)
+                and (not destination or entry.destination == destination or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b))
+            )]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1 and stop_ids:
+                count_matches = [m for m in matches if len(m.fares) in (len(stop_ids), len(stop_ids) - 1)]
+                if len(count_matches) == 1:
+                    return count_matches[0]
+                return matches[0]
+
     return matches[0] if len(matches) == 1 else None
 
 
@@ -415,7 +485,11 @@ def find_route_fare(
             if len(seq_matches) == 1:
                 return seq_matches[0]
             elif len(seq_matches) > 1:
-                # Duplicate route_seq records - ambiguous, return None
+                # If all records have the same full_fare (like stop-level GeoJSON), they agree
+                distinct_fares = {route.full_fare for route in seq_matches if route.full_fare}
+                if len(distinct_fares) == 1:
+                    return seq_matches[0]
+                # Duplicate route_seq records with conflicting fares - ambiguous, return None
                 return None
 
             # No match with expected route_seq

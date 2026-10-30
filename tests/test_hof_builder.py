@@ -1110,6 +1110,79 @@ def test_eng_display_is_always_the_identity_display_name():
     assert build(StopRecord(stop_id="S003", name_tc="", name_en="")) == ("S003", "")
 
 
+def test_repeated_annotation_records_do_not_cause_duplicate_stopreporter_id():
+    """Verify multiple occurrences of the same annotation record (e.g. ATTEN10010) build valid HOF."""
+    stops = (
+        StopRecord("S001", name_en="First", name_tc="第一"),
+        StopRecord("S002", name_en="Second", name_tc="第二"),
+    )
+    control_stops = (
+        StopRecord("ATTEN10010", name_en="PLEASE HOLD THE|HANDRAIL", name_tc="請緊握扶手"),
+    )
+    sequences = (
+        SequenceRecord("101", "O", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("101", "O", "bus", 999, "ATTEN10010", record_kind="annotation"),
+        SequenceRecord("101", "O", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("101", "O", "bus", 999, "ATTEN10010", record_kind="annotation"),
+    )
+    view = RouteView(
+        selection=RouteSelection("101", "O", "bus"),
+        stops=stops,
+        sequences=sequences,
+        control_stops=control_stops,
+    )
+    result = build_hof_from_route(route_view=view)
+    names = [r.name for r in result.hof.stopreporter]
+    assert names.count("PLEASE HOLD THE HANDRAIL") == 1
+    infosys = result.hof.infosystem[0]
+    busstops = infosys.busstop_list1_class._busstops
+    assert busstops.count("PLEASE HOLD THE HANDRAIL") == 2
+
+
+def test_interleaved_stop_expansion_order():
+    """Verify expansion order matches _14 -> 999 -> 14 and _998 -> _16 -> 999 -> 16 note autoskip."""
+    stops = (
+        StopRecord("S014", name_en="Stop14", autoskip=True),
+        StopRecord("S015", name_en="Stop15", autoskip=True),
+        StopRecord("S016", name_en="Stop16", autoskip=True),
+    )
+    control_stops = (
+        StopRecord("ATTEN10010", name_en="PLEASE HOLD THE|HANDRAIL", name_tc="請緊握扶手", autoskip=True),
+        StopRecord("NOTE019000", name_en="SPECIAL NOTE", name_tc="特別注意", autoskip=True),
+        StopRecord("SECT100010", autoskip=True),
+    )
+    sequences = (
+        SequenceRecord("101", "O", "1", 14, "S014", record_kind="stop"),
+        SequenceRecord("101", "O", "1", 999, "ATTEN10010", record_kind="annotation"),
+        SequenceRecord("101", "O", "1", 15, "S015", record_kind="stop"),
+        SequenceRecord("101", "O", "1", 999, "NOTE019000", record_kind="annotation"),
+        SequenceRecord("101", "O", "1", 998, "SECT100010", record_kind="section"),
+        SequenceRecord("101", "O", "1", 16, "S016", record_kind="stop"),
+        SequenceRecord("101", "O", "1", 999, "ATTEN10010", record_kind="annotation"),
+    )
+    view = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=stops,
+        sequences=sequences,
+        control_stops=control_stops,
+    )
+    result = build_hof_from_route(route_view=view)
+    busstops = result.hof.infosystem[0].busstop_list1_class._busstops
+    assert busstops == [
+        "_Stop14",
+        "_PLEASE HOLD THE HANDRAIL",
+        "Stop14",
+        "_Stop15",
+        "_SPECIAL NOTE",
+        "Stop15",
+        "_SECT100010",
+        "_Stop16",
+        "_PLEASE HOLD THE HANDRAIL",
+        "Stop16",
+    ]
+
+
+
 def test_unresolved_result_is_frozen():
     """Test that UnresolvedHOFResult is immutable."""
     route_view = RouteView(
@@ -3037,6 +3110,20 @@ def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
     assert by_name["_BLANK00001"].ChiSeconds == 2
     assert (by_name["Attention"].ChiSeconds, by_name["Attention"].EngSeconds) == (0, 2)
     assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
+
+
+def test_subsecond_audio_file_is_accepted_without_unresolved_warning(tmp_path):
+    _wav(tmp_path / "blank.wav", ms=350)
+    view = _audio_view(
+        (StopRecord("S1", name_en="One", audio_tc="blank.wav"),),
+    )
+
+    result = build_hof_from_route(route_view=view, audio_root=tmp_path)
+
+    by_name = {r.name: r for r in result.hof.stopreporter}
+    assert by_name["One"].ChiSeconds == 0
+    audio_unresolved = [u for u in result.unresolved if u.field_name.endswith("Seconds")]
+    assert audio_unresolved == []
 
 
 def test_single_z_view_label_count_price_and_lists_share_the_inbound_slot():

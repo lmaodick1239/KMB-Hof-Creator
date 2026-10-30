@@ -945,3 +945,61 @@ def test_find_route_fare_single_record_fallback_rejects_opposite_route_seq():
     assert find_route_fare(dataset, "88X", "I") is None
     legacy = FareDataset(routes=(RouteFareRecord(route_id="88X", full_fare="18.0"),))
     assert find_route_fare(legacy, "88X", "I").full_fare == "18.0"
+
+
+def test_route_fare_list_handles_missing_kmb_in_joint_route_and_null_fares():
+    from app.kmb_hof.fare_data import _normalize_route_fare_list
+
+    raw_data = {
+        "routeList": {
+            "joint-ctb-only-departure": {
+                "route": "101",
+                "co": ["kmb", "ctb"],
+                "bound": {"ctb": "I"},
+                "orig": {"en": "Kwun Tong", "zh": "觀塘"},
+                "dest": {"en": "Central", "zh": "中環"},
+                "stops": {"ctb": ["001", "002"]},
+                "fares": ["12.9", "12.9"],
+            },
+            "kmb-null-fares": {
+                "route": "102R",
+                "co": ["kmb"],
+                "bound": {"kmb": "O"},
+                "orig": {"en": "Happy Valley", "zh": "快活谷"},
+                "dest": {"en": "Mei Foo", "zh": "美孚"},
+                "stops": {"kmb": ["003", "004"]},
+                "fares": None,
+            },
+        }
+    }
+    result = _normalize_route_fare_list(raw_data, "https://test.example/routeFareList.json")
+    assert len(result.entries) == 2
+    assert result.entries[0].route == "101"
+    assert result.entries[0].operator == "ctb"
+    assert result.entries[0].destination_tc == "中環"
+    assert result.entries[1].route == "102R"
+    assert result.entries[1].fares == ()
+
+
+def test_find_route_fare_list_entry_matches_chinese_destination():
+    entry = RouteFareListEntry(
+        route="606", bound="O", origin="Choi Wan", destination="Siu Sai Wan",
+        operator="kmb", stop_ids=("001", "002"), fares=("12.9", "7.7"),
+        origin_tc="彩雲(豐盛街)", destination_tc="小西灣(藍灣半島)",
+    )
+    dataset = RouteFareList((entry,), "")
+
+    assert find_route_fare_list_entry(dataset, "606", "小西灣藍灣半島") is entry
+    assert find_route_fare_list_entry(dataset, "606", "小西灣(藍灣半島)") is entry
+
+
+def test_find_route_fare_accepts_identical_full_fare_duplicates():
+    dataset = FareDataset(routes=(
+        RouteFareRecord(route_id="606", route_seq=1, full_fare="12.9"),
+        RouteFareRecord(route_id="606", route_seq=1, full_fare="12.9"),
+    ))
+
+    result = find_route_fare(dataset, "606", "O")
+    assert result is not None
+    assert result.full_fare == "12.9"
+
