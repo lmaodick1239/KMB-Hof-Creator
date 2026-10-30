@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Sequence
 
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare
@@ -24,6 +24,7 @@ from .models import (
     GenerationReport,
     RouteFareList,
     RouteView,
+    SequenceRecord,
     StopRecord,
 )
 from .textures.common import (
@@ -42,6 +43,7 @@ from .textures.dpip_basic import (
     seed_dpip_trip_pages,
 )
 from .textures.dpip_long import (
+    long_page_count,
     DPIPLongItemResult,
     generate_dpip_long_color,
     generate_dpip_long_dot,
@@ -49,7 +51,7 @@ from .textures.dpip_long import (
     generate_dpip_long_stop_list,
 )
 from .textures.dpip_basic import dpip_8word_pages
-from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item, led_pages
+from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item, led_written_pages
 
 
 class GenerationError(Exception):
@@ -213,18 +215,22 @@ def _page_path(base: Path, page: int) -> Path:
     return base if page == 1 else base.with_name(f"{base.stem}_{page}{base.suffix}")
 
 
+def _trip_sequences(route_view: RouteView) -> list[SequenceRecord]:
+    """The sequences the 3-stop, 5-stop, long-dot and long-stop-list families number: served stops only."""
+    return [
+        seq for seq in route_view.sequences
+        if seq.record_kind == "stop" and seq.sequence != 0 and not seq.stop_id.endswith("G")
+    ]
+
+
 def _numbered_trip_stops(route_view: RouteView) -> list[tuple[int, StopRecord]]:
     """(page number, stop) for the 3-stop and 5-stop families, numbered as the generators do."""
     stops = {stop.stop_id: stop for stop in route_view.stops}
-    pages = []
-    page = FIRST_STOP_PAGE
-    for seq in route_view.sequences:
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        if seq.stop_id in stops:
-            pages.append((page, stops[seq.stop_id]))
-        page += 1
-    return pages
+    return [
+        (page, stops[seq.stop_id])
+        for page, seq in enumerate(_trip_sequences(route_view), FIRST_STOP_PAGE)
+        if seq.stop_id in stops
+    ]
 
 
 def _expected_assets(
@@ -245,9 +251,7 @@ def _expected_assets(
 
     def led(six_word: bool):
         def pages_of(stop: StopRecord, name: str) -> list[int]:
-            lead, chi_text = _led_pages(stop.name_tc, six_word)
-            shown = led_pages(lead, chi_text, six_word)
-            return [1] + [i for i, text in enumerate(shown, 1) if i > 1 and text.strip()]
+            return led_written_pages(*_led_pages(stop.name_tc, six_word), six_word)
         return pages_of
 
     if "audio" in families:
@@ -289,7 +293,7 @@ def _expected_assets(
     )
     for family, asset_family, total in long_counts:
         if family in families:
-            for page in range(1, 2 + (total > 41) + (total > 82)):
+            for page in range(1, long_page_count(total) + 1):
                 expected.append((f"trip {key}", asset_family,
                                  runtime_asset_path(asset_family, key, root, page_index=page)))
     return expected
@@ -303,6 +307,7 @@ def check_asset_completeness(
     *,
     assets_ok: bool = True,
     trip_ok: bool = True,
+    reported: Sequence[GenerationItemResult] = (),
 ) -> list[GenerationItemResult]:
     """Spec I2: one failed item per file an enabled family should have written but did not.
 
@@ -310,9 +315,12 @@ def check_asset_completeness(
     their ``project_root`` path, where the runtime will read them. ``assets_ok`` is
     False when font/template preflight failed (texture families did not run) and
     ``trip_ok`` is False for a view whose trip key another view already owns; both
-    already carry their own failed item. The check only reads the filesystem, so
-    it cannot disturb the HOF builder's rollback.
+    already carry their own failed item. A file that a failed or partial item in
+    ``reported`` already names is not reported a second time; an item that claims
+    "complete" without writing the file is still reported. The check only reads
+    the filesystem, so it cannot disturb the HOF builder's rollback.
     """
+    claimed = {path for item in reported if item.status in ("failed", "partial") for path in item.output_paths}
     ran = frozenset(families)
     if not assets_ok:
         ran -= _TEXTURE_FAMILIES
@@ -322,7 +330,8 @@ def check_asset_completeness(
     prefix = f"{selection.route}_{selection.bound}_{selection.route_type}"
     results = []
     for subject, asset_family, path in _expected_assets(route_view, ran, project_root, trip_ok):
-        if (staging_dir / path.relative_to(project_root)).is_file():
+        staged = staging_dir / path.relative_to(project_root)
+        if staged.is_file() or staged in claimed:
             continue
         results.append(GenerationItemResult(
             family="asset_completeness",
@@ -392,10 +401,8 @@ def _run_audio_family(
     results = []
     
     for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
+        target_path = runtime_asset_path("Sound", output_stem, staging_dir)
         try:
-            # Route through runtime_asset_path for correct OMSI structure
-            target_path = runtime_asset_path("Sound", output_stem, staging_dir)
-            
             audio_result = assemble_audio(
                 cantonese_file=stop.audio_tc,
                 english_file=stop.audio_en,
@@ -419,7 +426,7 @@ def _run_audio_family(
                     family="audio",
                     item_key=stop.stop_id,
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_path,),
                     warnings=(f"Audio assembly failed: {exc}",),
                 )
             )
@@ -447,12 +454,8 @@ def _run_led8_family(
     results = []
     
     for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
-        if not stop.name_tc.strip():
-            continue
-        
+        target_path = runtime_asset_path("mon", output_stem, staging_dir)
         try:
-            # Route through runtime_asset_path for correct OMSI structure
-            target_path = runtime_asset_path("mon", output_stem, staging_dir)
             
             lead, chi_text = _led_pages(stop.name_tc, six_word=False)
             led_results = generate_led8_item(
@@ -483,7 +486,7 @@ def _run_led8_family(
                     family="led8",
                     item_key=stop.stop_id,
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_path,),
                     warnings=(f"LED8 generation failed: {exc}",),
                 )
             )
@@ -511,12 +514,8 @@ def _run_led6_family(
     results = []
     
     for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
-        if not stop.name_tc.strip():
-            continue
-        
+        target_path = runtime_asset_path("6mon", output_stem, staging_dir)
         try:
-            # Route through runtime_asset_path for correct OMSI structure
-            target_path = runtime_asset_path("6mon", output_stem, staging_dir)
             
             lead, chi_text = _led_pages(stop.name_tc, six_word=True)
             led_results = generate_led6_item(
@@ -547,7 +546,7 @@ def _run_led6_family(
                     family="led6",
                     item_key=stop.stop_id,
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_path,),
                     warnings=(f"LED6 generation failed: {exc}",),
                 )
             )
@@ -578,13 +577,14 @@ def _run_dpip_8word_family(
     if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
         welcome_stem = _welcome_stem(route_view)
+        welcome_path = runtime_asset_path("8_words_chi", welcome_stem, staging_dir)
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
                 eng_text=welcome_en,
                 chi_text=welcome_tc.replace("~",""),
                 output_stem=welcome_stem,
-                target_path=runtime_asset_path("8_words_chi", welcome_stem, staging_dir),
+                target_path=welcome_path,
                 fonts=fonts,
                 templates=templates,
             )
@@ -594,18 +594,17 @@ def _run_dpip_8word_family(
                 for item in generated
             )
         except Exception as exc:
-            results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (), (str(exc),)))
+            results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (welcome_path,), (str(exc),)))
     
     for stop, runtime_name, output_stem in _unique_asset_targets(route_view):
+        target_path = runtime_asset_path("8_words_chi", output_stem, staging_dir)
         try:
             dpip_result = generate_dpip_8word_item(
                 stop_name=runtime_name,
                 eng_text=stop.name_en,
                 chi_text=stop.name_tc.replace("~",""),
                 output_stem=output_stem,
-                target_path=runtime_asset_path(
-                    "8_words_chi", output_stem, staging_dir
-                ),
+                target_path=target_path,
                 fonts=fonts,
                 templates=templates,
             )
@@ -634,7 +633,7 @@ def _run_dpip_8word_family(
                     family="dpip_8word",
                     item_key=f"{stop.stop_id}:{runtime_name}",
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_path,),
                     warnings=(f"DPIP 8-word generation failed: {exc}",),
                 )
             )
@@ -690,11 +689,7 @@ def _run_dpip_3stop_family(
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
     page_idx = FIRST_STOP_PAGE
     last_page = 0
-    for seq in route_view.sequences:
-        # Skip section and annotation records
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        
+    for seq in _trip_sequences(route_view):
         # Find corresponding stop record
         stop = next(
             (s for s in route_view.stops if s.stop_id == seq.stop_id),
@@ -743,7 +738,7 @@ def _run_dpip_3stop_family(
                     family="dpip_3stop",
                     item_key=stop.stop_id,
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_dir / f"{page_idx:02d}.png",),
                     warnings=(f"DPIP 3-stop generation failed: {exc}",),
                 )
             )
@@ -797,11 +792,7 @@ def _run_dpip_5stop_family(
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
     page_idx = FIRST_STOP_PAGE
     last_page = 0
-    for seq in route_view.sequences:
-        # Skip section and annotation records
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        
+    for seq in _trip_sequences(route_view):
         # Find corresponding stop record
         stop = next(
             (s for s in route_view.stops if s.stop_id == seq.stop_id),
@@ -822,12 +813,9 @@ def _run_dpip_5stop_family(
             page_idx += 1
             continue
         
+        # Target path: DPIP_data_Microsoft_JhengHei/LONG_5_stop/<DPIP_stop_name>/<page_idx:02d>.png
+        target_path = runtime_asset_path("LONG_5_stop", dpip_stop_name, staging_dir, page_index=page_idx)
         try:
-            # Target path: DPIP_data_Microsoft_JhengHei/LONG_5_stop/<DPIP_stop_name>/<page_idx:02d>.png
-            target_path = runtime_asset_path(
-                "LONG_5_stop", dpip_stop_name, staging_dir, page_index=page_idx
-            )
-            
             dpip_result = generate_dpip_5stop_item(
                 chi_text=stop.name_tc.replace("~",""),
                 eng_text=stop.name_en,
@@ -854,7 +842,7 @@ def _run_dpip_5stop_family(
                     family="dpip_5stop",
                     item_key=stop.stop_id,
                     status="failed",
-                    output_paths=(),
+                    output_paths=(target_path,),
                     warnings=(f"DPIP 5-stop generation failed: {exc}",),
                 )
             )
@@ -1073,13 +1061,7 @@ def _run_dpip_long_dot_family(
         ]
     
     # Get served stops from sequences (skip non-stop records)
-    served_stops = []
-    for seq in route_view.sequences:
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
-        if stop:
-            served_stops.append(stop)
+    served_stops = [stop for _, stop in _numbered_trip_stops(route_view)]
     
     try:
         # Generate with DPIP_stop_name as output_stem
@@ -1165,13 +1147,7 @@ def _run_dpip_long_stop_list_family(
         ]
     
     # Get served stops from sequences (skip non-stop records)
-    served_stops = []
-    for seq in route_view.sequences:
-        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
-            continue
-        stop = next((s for s in route_view.stops if s.stop_id == seq.stop_id), None)
-        if stop:
-            served_stops.append(stop)
+    served_stops = [stop for _, stop in _numbered_trip_stops(route_view)]
     
     try:
         # Generate with DPIP_stop_name as output_stem
@@ -1554,10 +1530,11 @@ def run_generation(
                     )
                 )
         
-        # Asset completeness (I2): every enabled family must have written every identity's file
+        # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
+        # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
         all_results.extend(check_asset_completeness(
             route_view, options.families, staging_dir, options.project_root,
-            assets_ok=bool(fonts and templates),
+            assets_ok=bool(fonts and templates), reported=all_results,
         ))
 
         # HOF family
@@ -1854,10 +1831,11 @@ def run_generation_multi(
                         )
                     )
             
-            # Asset completeness (I2): every enabled family must have written every identity's file
+            # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
+            # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
             all_results.extend(check_asset_completeness(
                 route_view, options.families, staging_dir, options.project_root,
-                assets_ok=bool(fonts and templates), trip_ok=trip_ok,
+                assets_ok=bool(fonts and templates), trip_ok=trip_ok, reported=all_results[view_start:],
             ))
 
             # HOF family - accumulate into project-level HOF
@@ -2011,6 +1989,10 @@ def _publish_valid_items(
     published_items = []
     
     for item in items:
+        if item.status == "failed" and item.output_paths:
+            # Failed items name the file they could not write; it is not in staging or the project.
+            published_items.append(replace(item, output_paths=()))
+            continue
         if item.status not in ("complete", "partial") or not item.output_paths:
             published_items.append(item)
             continue

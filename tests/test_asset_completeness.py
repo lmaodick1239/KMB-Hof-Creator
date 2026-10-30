@@ -188,3 +188,176 @@ def test_run_generation_reports_a_skipped_file_as_a_failure(tmp_path, monkeypatc
     assert len(failed) == 1 and failed[0].status == "failed"
     assert "S002 (!Mid Gate)" in failed[0].warnings[0]
     assert str(project / EXPECTED["Sound"][2]) in failed[0].warnings[0]
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+FIXTURE_ASSETS = Path(__file__).parent / "fixtures" / "test_assets"
+FONT_CANDIDATES = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "C:/Windows/Fonts/msjhbd.ttc",
+)
+
+
+def _loadable_font() -> Path | None:
+    from PIL import ImageFont
+
+    for candidate in FONT_CANDIDATES:
+        try:
+            ImageFont.truetype(candidate, size=10)
+            return Path(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _meta():
+    return {"source_id": "t", "sha256": "d", "cache_status": "fresh"}
+
+
+def _fares():
+    return FareDataset(routes=(), source_url="u", source_sha256="s", cache_status="fresh")
+
+
+def _options(tmp_path, families, asset_root=None):
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    return GenerationOptions(
+        display_system="Hanover",
+        families=frozenset(families),
+        audio_root=tmp_path,
+        asset_root=asset_root or tmp_path,
+        project_root=project,
+        reviewed_hof_values={},
+    )
+
+
+def test_real_generators_then_check_cover_led_8w_welcome_and_trip_families(tmp_path):
+    """No fakes: the real generators write the files and the independent check finds every one."""
+    font = _loadable_font()
+    if font is None:
+        pytest.skip("no loadable TrueType font (licensed MS JhengHei / NewKailun unavailable) for the real-generator run")
+    import shutil
+
+    assets = tmp_path / "assets"
+    (assets / "fonts").mkdir(parents=True)
+    shutil.copytree(FIXTURE_ASSETS / "templates", assets / "templates")
+    for name in ("MicrosoftJhengHei-Bold.ttf", "NewKailun_MingLiU.ttf"):
+        shutil.copyfile(font, assets / "fonts" / name)
+    families = ALL_FAMILIES - {"audio"}  # audio needs ffmpeg and real recordings, covered by the fake-audio test above
+    options = _options(tmp_path, families, assets)
+    report = run_generation(_route_view(), _fares(), options, _meta())
+
+    failed = [(i.family, i.item_key, i.warnings) for i in report.items if i.status == "failed"]
+    assert failed == []
+    project = options.project_root
+    assert check_asset_completeness(_route_view(), families, project, project) == []
+    for rel in EXPECTED["mon"] + EXPECTED["6mon"] + EXPECTED["8_words_chi"]:
+        assert (project / rel).is_file(), rel
+
+    # Not vacuous: removing a page of the two-page stop and the autoskip twin's file is detected.
+    (project / EXPECTED["mon"][3]).unlink()
+    (project / EXPECTED["8_words_chi"][0]).unlink()
+    missing = check_asset_completeness(_route_view(), families, project, project)
+    assert sorted(Path(r.warnings[0]).name for r in missing) == ["!Mid Gate_2.bmp", "_Origin.png"]
+
+
+def test_failed_item_naming_a_file_is_not_reported_twice(staged):
+    staging, project = staged
+    gone = staging / EXPECTED["Sound"][0]
+    gone.unlink()
+    other = staging / EXPECTED["mon"][0]
+    other.unlink()
+    failed = SimpleNamespace(status="failed", output_paths=(gone,))
+    results = _check(staged, reported=[failed])
+    assert [Path(r.warnings[0]).name for r in results] == ["_Origin.bmp"]  # a different path is still reported
+
+
+def test_item_claiming_complete_without_the_file_is_still_reported(staged):
+    staging, _ = staged
+    gone = staging / EXPECTED["Sound"][0]
+    gone.unlink()
+    liar = SimpleNamespace(status="complete", output_paths=(gone,))
+    assert len(_check(staged, reported=[liar])) == 1
+
+
+@pytest.mark.parametrize("name_tc", ["", "~"], ids=["empty", "tilde-only"])
+def test_blank_led_page_one_yields_one_failure_per_identity_not_two(tmp_path, monkeypatch, name_tc):
+    monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(generation, "check_template_assets", lambda _: SimpleNamespace())
+    view = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=(StopRecord("S001", name_tc=name_tc, name_en="Origin", autoskip=True),),
+        sequences=(SequenceRecord("101", "O", "1", 1, "S001", record_kind="stop"),),
+        termini=(),
+    )
+    report = run_generation(view, _fares(), _options(tmp_path, {"led8", "led6"}), _meta())
+    failed = [(i.family, i.item_key) for i in report.items if i.status == "failed"]
+    assert sorted(failed) == [
+        ("led6", "S001"), ("led6", "S001"), ("led8", "S001"), ("led8", "S001"),
+    ]  # generator failures only: one per identity and family, no asset_completeness duplicates
+    assert all("No page 1 text" in w for i in report.items for w in i.warnings)
+
+
+@pytest.mark.parametrize(
+    "served, pages", [(0, 1), (1, 1), (41, 1), (42, 2), (82, 2), (83, 3), (100, 3), (101, 1)]
+)
+def test_long_page_count_rule(served, pages):
+    from app.kmb_hof.textures.dpip_long import long_page_count
+
+    assert long_page_count(served) == pages
+
+
+def test_over_100_stops_expects_only_the_page_the_generator_fails_on(tmp_path):
+    """The generator returns one failed page-1 item above 100 stops; the check must not invent pages 2-3."""
+    stops = tuple(StopRecord(f"S{i:03d}", name_tc="站", name_en=f"Stop {i}") for i in range(1, 102))
+    view = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=stops,
+        sequences=tuple(SequenceRecord("101", "O", "1", i, s.stop_id, record_kind="stop") for i, s in enumerate(stops, 1)),
+        termini=(),
+    )
+    stage = tmp_path / "stage"
+    family = frozenset({"dpip_long_dot"})
+    reported = generation._run_dpip_long_dot_family(view, object(), object(), stage)
+    assert [(r.status, len(r.output_paths)) for r in reported] == [("failed", 1)]
+    assert check_asset_completeness(view, family, stage, stage, reported=reported) == []
+    unreported = check_asset_completeness(view, family, stage, stage)
+    assert [Path(r.warnings[0]).name for r in unreported] == ["101_ST1.png"]
+
+
+def test_multi_call_site_passes_trip_ok_false_for_the_view_that_lost_the_trip_key(tmp_path, monkeypatch):
+    """Two views share trip key 101_A: only the first runs the trip families and is checked against them."""
+    monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(generation, "check_template_assets", lambda _: SimpleNamespace())
+    monkeypatch.setattr(generation, "generate_dpip_3stop_item", lambda **kw: (_ for _ in ()).throw(RuntimeError("no render")))
+    monkeypatch.setattr(generation, "seed_dpip_trip_pages", lambda *a, **k: [])
+    calls = []
+    real = generation.check_asset_completeness
+
+    def spy(view, families, staging, project, **kw):
+        calls.append((view.selection.route_type, kw["trip_ok"], kw["assets_ok"]))
+        return real(view, families, staging, project, **kw)
+
+    monkeypatch.setattr(generation, "check_asset_completeness", spy)
+
+    def view(route_type):
+        return RouteView(
+            selection=RouteSelection("101", "O", route_type),
+            stops=(StopRecord("S001", name_tc="甲", name_en="A"),),
+            sequences=(SequenceRecord("101", "O", route_type, 1, "S001", record_kind="stop"),),
+            termini=(),
+        )
+
+    report = generation.run_generation_multi(
+        (view("1"), view("2")), _fares(), _options(tmp_path, {"dpip_3stop"}), _meta()
+    )
+    assert calls == [("1", True, True), ("2", False, True)]
+    complete = [i for i in report.items if i.family == "asset_completeness"]
+    # The generator's own failure for 02.png is not duplicated; the blocked view reports nothing.
+    assert complete == []
+    assert [i.family for i in report.items if i.status == "failed"].count("dpip_3stop") == 1
+    assert [i.family for i in report.items].count("dpip_trip_key") == 1

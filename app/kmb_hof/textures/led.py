@@ -153,6 +153,25 @@ def led_pages(stop_name: str, chi_text: str, six_word: bool) -> list[str]:
     return build(chi_text, page_count, w8w6_different)
 
 
+def led_written_pages(stop_name: str, chi_text: str, six_word: bool) -> list[int]:
+    """1-based page numbers the LED generators write: page 1 always, later pages only when not blank.
+
+    Page 1 is what the runtime looks up by identity, so a blank page 1 is an error
+    (``generate_led*_item`` raises), never a silent skip.
+    """
+    pages = led_pages(stop_name, chi_text, six_word)
+    return [1] + [n for n, text in enumerate(pages, 1) if n > 1 and text.strip()]
+
+
+def _led_pages_or_raise(stop_name: str, chi_text: str, six_word: bool) -> list[str]:
+    pages = led_pages(stop_name, chi_text, six_word)
+    if not pages[0].strip():
+        raise LEDGenerationError(
+            f"No page 1 text for {'6' if six_word else '8'}-word LED: Chinese name {chi_text!r} is blank"
+        )
+    return pages
+
+
 def _render_led_bmp(
     word: str,
     out_path: Path,
@@ -232,7 +251,7 @@ def generate_led8_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    pages = led_pages(stop_name, chi_text, six_word=False)
+    pages = _led_pages_or_raise(stop_name, chi_text, six_word=False)
     
     base_path = target_path
     base_path.parent.mkdir(parents=True, exist_ok=True)
@@ -300,7 +319,7 @@ def generate_led6_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    pages = led_pages(stop_name, chi_text, six_word=True)
+    pages = _led_pages_or_raise(stop_name, chi_text, six_word=True)
     
     base_path = target_path
     base_path.parent.mkdir(parents=True, exist_ok=True)
