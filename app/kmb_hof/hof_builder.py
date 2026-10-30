@@ -13,6 +13,7 @@ from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusR
 from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound, terminus_owned_by
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
+from .route_data import TerminusIdentityError, disambiguate_termini
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -390,6 +391,11 @@ def build_hof_from_route(
         dir1_view = route_view
         dir2_view = None
 
+    try:
+        termini = disambiguate_termini(termini)
+    except TerminusIdentityError as exc:
+        raise HOFBuilderError(str(exc)) from exc
+
     salt_scope = _salt_scope(dir1_view, dir2_view)
 
     # Create or reuse HOF object
@@ -415,7 +421,7 @@ def build_hof_from_route(
 
         # Add terminus records
         for terminus_rec in termini:
-            # Extract direction from code (e.g., "101R-Y" or "101R-Z")
+            # Gorba direction comes from the terminus bound (below); Hanover has none
             direction = None
             if display_system == "Gorba":
                 # For Gorba, the direction follows the terminus bound
@@ -528,7 +534,7 @@ def build_hof_from_route(
                 )
 
         # Add stopreporter records for each sequence occurrence
-        # Create both autoskip (_name) and ordinary (name) variants for each occurrence
+        # One ordinary identity per occurrence, plus the autoskip twin only when stop.autoskip
         for stop_id, dir1_seq, dir2_seq in stop_occurrences:
             stop = stop_lookup.get(stop_id)
             if stop is None:
@@ -572,10 +578,16 @@ def build_hof_from_route(
                     )
                 )
 
-        # Add synthetic welcome/thank-you stopreporter records for each terminus
+        # Add synthetic welcome/thank-you stopreporter records for each terminus.
+        # A terminus whose identity another already produced has identical text
+        # (disambiguate_termini guarantees it), so its records are skipped.
+        trip_names_added: set[str] = set()
         for terminus_rec in termini:
             route_code = terminus_rec.route
             terminus_code = terminus_rec.code
+            if naming.welcome_name(route_code, terminus_code) in trip_names_added:
+                continue
+            trip_names_added.add(naming.welcome_name(route_code, terminus_code))
 
             # Welcome record: ~<route>_<terminus-code>
             welcome_name = naming.welcome_name(route_code, terminus_code)

@@ -9,7 +9,6 @@ from app.kmb_hof.naming import (
     clean_en,
     clean_tc,
     hof_display,
-    runtime_name,
     source_name,
     stop_identity,
 )
@@ -173,73 +172,75 @@ def test_source_name_with_markers():
 
 
 # ============================================================================
-# runtime_name tests
+# hof_display tests
 # ============================================================================
 
-def test_runtime_name_basic():
+def test_hof_display_basic():
     """Test basic text passes through."""
-    assert runtime_name("Central Station") == "Central Station"
+    assert hof_display("Central Station") == "Central Station"
 
 
-def test_runtime_name_pipe_to_at():
+def test_hof_display_pipe_to_at():
     """Test | normalized to @ and preserved."""
-    assert runtime_name("Central|Station") == "Central@Station"
+    assert hof_display("Central|Station") == "Central@Station"
 
 
-def test_runtime_name_greater_to_at():
+def test_hof_display_greater_to_at():
     """Test > normalized to @ and preserved."""
-    assert runtime_name("Central>Station") == "Central@Station"
+    assert hof_display("Central>Station") == "Central@Station"
 
 
-def test_runtime_name_tilde_preserved():
+def test_hof_display_tilde_preserved():
     """Spec 3.2 rule 1: ~ folds to @ in the display form."""
-    assert runtime_name("Central~Station") == "Central@Station"
+    assert hof_display("Central~Station") == "Central@Station"
 
 
-def test_runtime_name_exclamation_preserved():
+def test_hof_display_exclamation_preserved():
     """Spec 3.2 rule 1: ! folds to @ in the display form."""
-    assert runtime_name("Central!Station") == "Central@Station"
+    assert hof_display("Central!Station") == "Central@Station"
 
 
-def test_runtime_name_at_preserved():
+def test_hof_display_at_preserved():
     """Test existing @ is preserved."""
-    assert runtime_name("Central@Station") == "Central@Station"
+    assert hof_display("Central@Station") == "Central@Station"
 
 
-def test_runtime_name_two_at_append_third():
+def test_hof_display_two_at_append_third():
     """Test exactly 2 @ markers get a third appended."""
-    assert runtime_name("Ferry@Pier@North") == "Ferry@Pier@North@"
-    assert runtime_name("LOWER|NGAU TAU KOK EST>PARK") == "LOWER@NGAU TAU KOK EST@PARK@"
+    assert hof_display("Ferry@Pier@North") == "Ferry@Pier@North@"
+    assert hof_display("LOWER|NGAU TAU KOK EST>PARK") == "LOWER@NGAU TAU KOK EST@PARK@"
 
 
-def test_runtime_name_three_at_not_padded():
+def test_hof_display_three_at_not_padded():
     """Test 3 @ markers are left unchanged."""
-    assert runtime_name("Central@Station@North@East") == "Central@Station@North@East"
+    assert hof_display("Central@Station@North@East") == "Central@Station@North@East"
 
 
-def test_runtime_name_zero_at():
+def test_hof_display_zero_at():
     """Test no @ markers."""
-    assert runtime_name("Terminal") == "Terminal"
+    assert hof_display("Terminal") == "Terminal"
 
 
-def test_runtime_name_strip():
-    """Test surrounding whitespace stripped."""
-    assert runtime_name("  Central|Station  ") == "Central@Station"
+def test_stop_identity_strips_surrounding_whitespace():
+    """Surrounding whitespace never reaches EngDisplay or name."""
+    rec = stop_identity("  Central|Station  ", "")
+    assert rec.display_name == "Central@Station"
+    assert rec.name == "Central Station"
 
 
-def test_runtime_name_preserves_autoskip_prefix():
-    assert runtime_name("_Central|Station") == "_Central@Station"
+def test_hof_display_preserves_autoskip_prefix():
+    assert hof_display("_Central|Station") == "_Central@Station"
 
 
-def test_runtime_name_nameentostopreporter_semantics():
+def test_hof_display_nameentostopreporter_semantics():
     """Spec 3.2: | > ~ ! fold to @, two @ pad to three."""
-    assert runtime_name("A@B@C") == "A@B@C@"
-    assert runtime_name("A@B@C@D") == "A@B@C@D"
-    assert runtime_name("Single") == "Single"
-    assert runtime_name("A|B") == "A@B"
-    assert runtime_name("A>B") == "A@B"
-    assert runtime_name("A~B") == "A@B"
-    assert runtime_name("A!B") == "A@B"
+    assert hof_display("A@B@C") == "A@B@C@"
+    assert hof_display("A@B@C@D") == "A@B@C@D"
+    assert hof_display("Single") == "Single"
+    assert hof_display("A|B") == "A@B"
+    assert hof_display("A>B") == "A@B"
+    assert hof_display("A~B") == "A@B"
+    assert hof_display("A!B") == "A@B"
 
 
 # ============================================================================
@@ -269,12 +270,12 @@ def test_asset_stem_strip():
 
 
 def test_asset_stem_empty_fallback():
-    """Test empty runtime_name uses fallback."""
+    """Test empty name_en uses fallback."""
     assert asset_stem("", "S001") == "S001"
 
 
 def test_asset_stem_whitespace_fallback():
-    """Test whitespace-only runtime_name uses fallback."""
+    """Test whitespace-only name_en uses fallback."""
     assert asset_stem("   ", "S001") == "S001"
 
 
@@ -316,21 +317,21 @@ def test_asset_stem_filesystem_safe():
 # Integration tests: HOF runtime vs asset stem distinction
 # ============================================================================
 
-def test_runtime_name_preserves_marker_semantics():
-    """Test runtime_name preserves marker semantics (@ count logic)."""
-    runtime = runtime_name("Ferry@Pier@North")
+def test_hof_display_preserves_marker_semantics():
+    """Test hof_display preserves marker semantics (@ count logic)."""
+    runtime = hof_display("Ferry@Pier@North")
     assert runtime == "Ferry@Pier@North@"
 
 
-def test_asset_stem_is_filesystem_safe_distinct_from_runtime():
+def test_asset_stem_of_display_form_is_filesystem_safe():
     """Test asset_stem produces filesystem-safe output distinct from runtime."""
-    runtime = runtime_name("Central|Station>North")
+    runtime = hof_display("Central|Station>North")
     stem = asset_stem(runtime, "S001")
     
     assert runtime == "Central@Station@North@"
     assert stem == "Central@Station@North@"
     
-    runtime2 = runtime_name("Ferry@Pier")
+    runtime2 = hof_display("Ferry@Pier")
     stem2 = asset_stem(runtime2, "S001")
     
     assert runtime2 == "Ferry@Pier"
@@ -346,7 +347,7 @@ def test_build_naming_record_basic():
     rec = build_naming_record("Central Station", "中環車站", "S001")
     
     assert rec.source_name == "Central Station"
-    assert rec.runtime_name == "Central Station"
+    assert rec.name == "Central Station"
     assert rec.display_name == "Central Station"
     assert rec.clean_en == "Central Station"
     assert rec.clean_tc == "中環車站"
@@ -358,7 +359,7 @@ def test_build_naming_record_with_markers():
     rec = build_naming_record("Central|Station>North", "中環@車站", "S001")
 
     assert rec.source_name == "Central|Station>North"
-    assert rec.runtime_name == "!Central Station North!"
+    assert rec.name == "!Central Station North!"
     assert rec.display_name == "Central@Station@North@"
     assert rec.clean_en == "Central Station North"
     assert rec.clean_tc == "中環車站"
@@ -370,7 +371,7 @@ def test_build_naming_record_empty_english():
     rec = build_naming_record("", "中環車站", "S001")
 
     assert rec.source_name == "S001"
-    assert rec.runtime_name == "S001"
+    assert rec.name == "S001"
     assert rec.display_name == ""
     assert rec.clean_en == ""
     assert rec.clean_tc == "中環車站"
@@ -382,7 +383,7 @@ def test_build_naming_record_two_at_markers():
     rec = build_naming_record("Ferry@Pier", "天星@碼頭", "S001")
 
     assert rec.source_name == "Ferry@Pier"
-    assert rec.runtime_name == "!Ferry Pier"
+    assert rec.name == "!Ferry Pier"
     assert rec.display_name == "Ferry@Pier"
     assert rec.clean_en == "Ferry Pier"
     assert rec.clean_tc == "天星碼頭"
@@ -395,7 +396,7 @@ def test_build_naming_record_frozen():
     
     # Should raise error trying to modify
     with pytest.raises(AttributeError):
-        rec.runtime_name = "Modified"
+        rec.name = "Modified"
 
 
 def test_build_naming_record_preserves_source_markers():
@@ -404,7 +405,7 @@ def test_build_naming_record_preserves_source_markers():
 
     assert rec.source_name == "Central~Station!North"
     # ~ and ! fold to @ (3 @ -> tail "!"), name_tc has no @ so there is no page code
-    assert rec.runtime_name == "Central Station North!"
+    assert rec.name == "Central Station North!"
     assert rec.display_name == "Central@Station@North@"
     assert rec.clean_en == "Central Station North"
 
@@ -414,7 +415,7 @@ def test_build_naming_record_source_name_retains_hof_markers():
     rec = build_naming_record("Ferry|Pier>Central~East!West@North", "碼頭", "S001")
 
     assert rec.source_name == "Ferry|Pier>Central~East!West@North"
-    assert rec.runtime_name == "Ferry Pier Central East West North!"
+    assert rec.name == "Ferry Pier Central East West North!"
     assert rec.display_name == "Ferry@Pier@Central@East@West@North"
     assert rec.clean_en == "Ferry Pier Central East West North"
 
@@ -426,21 +427,21 @@ def test_naming_record_exposes_downstream_values():
     assert rec.source_name == "Central|Station~North!(MTR)"
 
     # name_tc has two @ in both views -> page code "!!"; padded display has 4 @ -> tail "!"
-    assert rec.runtime_name == "!!Central Station North (MTR)!"
+    assert rec.name == "!!Central Station North (MTR)!"
     assert rec.display_name == "Central@Station@North@(MTR)"
     assert rec.clean_en == "Central Station North MTR"
     assert rec.clean_tc == "中環車站北角"
     # Spec 3.3: the stem is the identity verbatim
-    assert rec.asset_stem == rec.runtime_name
+    assert rec.asset_stem == rec.name
 
 
 # ============================================================================
 # Edge cases and regressions
 # ============================================================================
 
-def test_runtime_name_multiple_sequential_markers():
-    """Test runtime_name handles sequential markers."""
-    assert runtime_name("Central||Station") == "Central@@Station@"
+def test_hof_display_multiple_sequential_markers():
+    """Test hof_display handles sequential markers."""
+    assert hof_display("Central||Station") == "Central@@Station@"
 
 
 def test_asset_stem_preserves_alphanumeric():
@@ -476,7 +477,7 @@ def test_asset_stem_autoskip_fallback_keeps_prefix():
     assert asset_stem("_中環", "S001") == "_中環"
 
 
-def test_asset_stem_matches_runtime_name_for_marker_bearing_identities():
+def test_asset_stem_matches_name_for_marker_bearing_identities():
     for name in ("Origin@Gate", "NGAU TAU KOK@STATION", "Pier@Gate@Park@", "~101_101-O", "_CHI KIANG ST.@PLAYGROUND", "KWUN TONG GOV'T@PRIMARY"):
         assert asset_stem(name, "S001") == name
 

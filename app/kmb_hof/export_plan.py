@@ -185,12 +185,21 @@ def get_terminal_stop(route_view: RouteView) -> StopRecord | None:
 
 
 def get_trip_key(route_view: RouteView) -> str | None:
-    """Per-trip key ``<route>_<route_code(terminal name_en)>``, or None without a terminal stop."""
+    """Per-trip key ``<route>_<route_code(terminal name_en)>``, or None without a terminal stop.
+
+    When ``disambiguate_termini`` gave the view's terminus a numeric suffix
+    (``31M-KFS`` -> ``31M-KFS1``) the key carries it too, so trip assets follow the HOF names.
+    """
     terminal = get_terminal_stop(route_view)
     if terminal is None or not terminal.name_en:
         return None
     route = route_view.selection.route
-    return trip_key(route, terminus_code(route, terminal.name_en))
+    code = terminus_code(route, terminal.name_en)
+    for terminus in route_view.termini:
+        if terminus.code.startswith(code) and terminus.code[len(code):].isdigit():
+            code = terminus.code
+            break
+    return trip_key(route, code)
 
 
 def get_dpip_stop_name(route_view: RouteView) -> str | None:

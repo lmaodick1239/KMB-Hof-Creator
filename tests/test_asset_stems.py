@@ -93,10 +93,11 @@ def test_stem_decodes_back_to_same_identity(name_en, name_tc, pagecode, readable
     assert _decode(ordinary.asset_stem) == (False, pagecode, readable, tail)
 
 
-def test_unsafe_characters_are_the_only_difference_from_the_identity():
+def test_unsafe_characters_are_folded_out_of_the_identity():
     identity = naming.stop_identity('A/B:C*D?"E<F', "甲", fallback_id="S001")
-    assert identity.name == 'A/B:C*D?"E<F'
-    assert identity.asset_stem == "A_B_C_D__E_F"
+    assert identity.name == "A B C D E F"
+    assert identity.asset_stem == identity.name
+    assert naming.asset_stem('A/B:C*D?"E<F', "S001") == "A_B_C_D__E_F"
 
 
 def test_trip_level_stems_keep_only_their_leading_code():

@@ -141,14 +141,13 @@ def test_record_exposes_grammar_fields():
     assert rec.tail == "!"
     assert rec.name == "_!LOWER NGAU TAU KOK EST PARK!"
     assert rec.asset_stem == rec.name
-    assert rec.runtime_name == rec.name
 
 
 def test_build_naming_record_follows_new_grammar():
     rec = build_naming_record("Central|Station>North", "中環@車站", "S001")
     assert rec.source_name == "Central|Station>North"
     assert rec.display_name == "Central@Station@North@"
-    assert rec.runtime_name == "!Central Station North!"
+    assert rec.name == "!Central Station North!"
     assert rec.asset_stem == "!Central Station North!"
     assert rec.clean_en == "Central Station North"
     assert rec.clean_tc == "中環車站"
@@ -157,7 +156,7 @@ def test_build_naming_record_follows_new_grammar():
 def test_build_naming_record_blank_english_uses_fallback():
     rec = build_naming_record("", "中環車站", "S001")
     assert rec.asset_stem == "S001"
-    assert rec.runtime_name == "S001"
+    assert rec.name == "S001"
 
 
 # ----------------------------------------------------------------------------
@@ -199,6 +198,46 @@ def test_stem_of_identity_never_contains_marker_chars():
         stem = stop_identity(name_en, name_tc, autoskip=autoskip).asset_stem
         assert "@" not in stem
         assert "|" not in stem
+
+
+UNSAFE_CHARS = list('/\\:*?"<>|')
+
+
+def test_terminal_with_slash_has_stem_equal_to_name():
+    rec = stop_identity("KWUN TONG|YUE MAN SQ. B/T", "觀塘", fallback_id="S001")
+    assert rec.name == "KWUN TONG YUE MAN SQ. B T"
+    assert rec.display_name == "KWUN TONG@YUE MAN SQ. B T"
+    assert rec.asset_stem == rec.name
+    assert asset_stem(rec.name, "S001") == rec.name
+
+
+@pytest.mark.parametrize("char", UNSAFE_CHARS)
+def test_unsafe_char_in_name_en_is_folded_before_name_and_display(char):
+    rec = stop_identity(f"A{char}B", "", fallback_id="S001")
+    assert not set(UNSAFE_CHARS) & set(rec.name)
+    assert not set(UNSAFE_CHARS) & set(rec.display_name)
+    assert rec.asset_stem == rec.name
+    assert asset_stem(rec.name, "S001") == rec.asset_stem
+
+
+def test_adjacent_unsafe_chars_and_blanks_collapse_to_one_space():
+    rec = stop_identity(' A  /: B *? C ', "", fallback_id="S001")
+    assert rec.name == "A B C"
+    assert rec.display_name == "A B C"
+
+
+@pytest.mark.parametrize(
+    "name_en",
+    ["A/B", "//", "/", ' / ', "CON", "con", "A..B", "A/../B", "  ", "", 'X:Y*Z?"<>|', "a\\b|c>d/e", "NUL/"],
+)
+@pytest.mark.parametrize("autoskip", [False, True])
+def test_asset_stem_of_name_equals_identity_asset_stem_for_every_input(name_en, autoskip):
+    rec = stop_identity(name_en, "中|環", autoskip=autoskip, fallback_id="S001")
+    assert asset_stem(rec.name, "S001") == rec.asset_stem
+    falls_back = (
+        not rec.name.strip() or ".." in rec.name or rec.name.upper() in {"CON", "PRN", "AUX", "NUL"}
+    )
+    assert rec.asset_stem == ("S001" if falls_back else rec.name)
 
 
 # ----------------------------------------------------------------------------
@@ -274,8 +313,11 @@ def test_spec_matrix_pagecode_agrees_with_decoder_where_decoder_can_read_it():
         assert props.chi_pages == _DECODED_PAGES[rec.pagecode][0]
 
 
-def test_tilde_bang_is_not_read_as_bang_tilde_by_reference_decoder():
-    """Documents spec §3.1: the decoder has no "~!" branch, the generator must not emit "!~"."""
+def test_reference_decoder_reads_tilde_bang_as_tilde_plus_bang_base_name():
+    """Pins spec §3.1: the decoder has no "~!" branch, so it reads "~!X" as "~" + base "!X".
+
+    The generator therefore emits "~!" for the 8w-once / 6w-twice case and never "!~".
+    """
     decode = _load_decoder()
     rec = stop_identity("WONG TAI SIN TEMPLE", "黃大仙|祠~A")
     assert rec.name.startswith("~!")

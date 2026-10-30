@@ -17,6 +17,7 @@ from .fare_data import fare_route_matches, find_route_fare
 from . import naming
 from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
+from .route_data import TerminusIdentityError, disambiguate_termini
 from .models import (
     FareDataset,
     GenerationItemResult,
@@ -38,6 +39,7 @@ from .textures.dpip_basic import (
     DPIPItemResult,
     generate_dpip_3stop_item,
     generate_dpip_5stop_item,
+    dpip_8word_pages,
     generate_dpip_8word_item,
     FIRST_STOP_PAGE,
     seed_dpip_trip_pages,
@@ -50,7 +52,6 @@ from .textures.dpip_long import (
     generate_dpip_long_route,
     generate_dpip_long_stop_list,
 )
-from .textures.dpip_basic import dpip_8word_pages
 from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item, led_written_pages
 
 
@@ -71,6 +72,35 @@ def _unique_opposite_view(
     if len(group) != 2 or group[0].selection.bound == group[1].selection.bound:
         return None
     return group[1] if group[0] is route_view else group[0]
+
+
+def _disambiguated_views(route_views: tuple[RouteView, ...]) -> tuple[RouteView, ...]:
+    """Suffix the codes of termini that share a trip identity within a paired route (spec section 5).
+
+    Pairs are the ones ``build_hof_from_route`` sees. A pair that cannot be
+    disambiguated is left as is; the HOF builder reports it.
+    """
+    updated = list(route_views)
+    done: set[int] = set()
+    for index, view in enumerate(route_views):
+        if index in done:
+            continue
+        opposite = _unique_opposite_view(view, route_views)
+        members = [index]
+        if opposite is not None:
+            members.append(next(i for i, other in enumerate(route_views) if other is opposite))
+        done.update(members)
+        combined = tuple(t for i in members for t in route_views[i].termini)
+        try:
+            fixed = disambiguate_termini(combined)
+        except TerminusIdentityError:
+            continue
+        start = 0
+        for i in members:
+            count = len(route_views[i].termini)
+            updated[i] = replace(route_views[i], termini=fixed[start:start + count])
+            start += count
+    return tuple(updated)
 
 
 def _served_hof_stop_names(
@@ -171,11 +201,8 @@ def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, Generat
 
 def _welcome_stem(route_view: RouteView) -> str:
     """Asset stem of the 8-word welcome page: ``~<trip key>``, or ``~<route>`` without a terminal stop."""
-    terminal = get_terminal_stop(route_view)
-    route = route_view.selection.route
-    if get_trip_key(route_view) and terminal:
-        return naming.asset_stem(naming.welcome_name(route, naming.terminus_code(route, terminal.name_en)))
-    return naming.asset_stem(f"~{route}")
+    key = get_trip_key(route_view)
+    return naming.asset_stem(f"~{key}" if key else f"~{route_view.selection.route}")
 
 
 def _seed_trip_result(
@@ -1609,6 +1636,7 @@ def run_generation_multi(
     """
     if not route_views:
         raise GenerationError("No route views provided")
+    route_views = _disambiguated_views(route_views)
     
     run_id = str(uuid.uuid4())
     

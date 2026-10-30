@@ -111,7 +111,7 @@ def generate_dpip_8word_item(
     Args:
         stop_name: Stop name (may have marker prefix)
         chi_text: Chinese text with @ separators
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -198,7 +198,7 @@ def generate_dpip_3stop_item(
     Args:
         chi_text: Chinese text
         eng_text: English text
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_dir: Target directory for numbered page (from export planner)
@@ -287,7 +287,7 @@ def generate_dpip_5stop_item(
     Args:
         chi_text: Chinese text
         eng_text: English text
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for output (from export planner)

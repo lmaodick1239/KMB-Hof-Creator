@@ -98,7 +98,7 @@ def generate_dpip_long_route(
         route_text: Route number/identifier
         destination_tc: Chinese destination name
         destination_en: English destination name
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for output (from export planner)

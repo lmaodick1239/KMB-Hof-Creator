@@ -8,7 +8,6 @@ Key distinctions (grammar: NAMING_DESIGN_SPEC section 3):
 - source_name: selects name_en or fallback_id, preserving all markers
 - stop_identity: the single authority for a stop's HOF ``name`` and ``EngDisplay``
 - hof_display: ``EngDisplay`` (| > ~ ! folded to @, padded to 3 @ when it has 2)
-- runtime_name: display producer helper, same folding and pad as hof_display
 - asset_stem: the identity verbatim, with only filesystem-safety replacements
 - clean_en/clean_tc: removes markers for DPIP/LED display (broader flattening)
 """
@@ -46,11 +45,6 @@ class NamingRecord:
     autoskip: bool = False
     pagecode: str = ""
     tail: str = ""
-
-    @property
-    def runtime_name(self) -> str:
-        """Alias of ``name`` kept for existing callers."""
-        return self.name
 
 
 def clean_en(text: str) -> str:
@@ -153,19 +147,14 @@ def source_name(name_en: str, fallback_id: str) -> str:
     return name_en if name_en.strip() else fallback_id
 
 
-def runtime_name(source_name: str) -> str:
-    """Return the stripped ``EngDisplay`` form of a source name.
+def _fold_path_unsafe(text: str) -> str:
+    """Fold runs of ``/ \\ : * ? " <`` (and adjacent blanks) to one space (spec section 3.3).
 
-    Delegates to ``hof_display`` so there is one folding and padding rule.
-    The HOF ``name`` itself comes from ``stop_identity``.
-
-    Examples:
-        >>> runtime_name("  Central|Station  ")
-        'Central@Station'
-        >>> runtime_name("LOWER|NGAU TAU KOK EST>PARK")
-        'LOWER@NGAU TAU KOK EST@PARK@'
+    ``|`` and ``>`` are display markers: ``hof_display`` turns them into ``@``,
+    which ``readable`` then folds to a space. So no path-unsafe character reaches
+    ``name``, ``EngDisplay`` or the stem, and ``asset_stem(name) == name``.
     """
-    return hof_display(source_name).strip()
+    return re.sub(r'\s*[/\\:*?"<]+\s*', " ", text)
 
 
 _PAGE_CODES = MappingProxyType({(2, 2): "!!", (1, 2): "~!", (1, 1): "!", (0, 1): "~"})
@@ -204,7 +193,7 @@ def stop_identity(
         >>> stop_identity("KWUN TONG TOWN CENTRE", "觀塘|市中心", autoskip=True).name
         '_!KWUN TONG TOWN CENTRE'
     """
-    display = hof_display(name_en.strip())
+    display = hof_display(_fold_path_unsafe(name_en).strip())
     pagecode = _page_code(name_tc)
     tail = "!" if display.count("@") > 1 else ""
     readable = " ".join(display.replace("@", " ").split()) or fallback_id
@@ -348,7 +337,7 @@ def build_naming_record(
         >>> rec = build_naming_record("Central|Station", "中環@車站", "S001")
         >>> rec.display_name
         'Central@Station'
-        >>> rec.runtime_name
+        >>> rec.name
         '!Central Station'
         >>> rec.asset_stem
         '!Central Station'

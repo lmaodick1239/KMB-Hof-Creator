@@ -237,7 +237,7 @@ def generate_led8_item(
     Args:
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -305,7 +305,7 @@ def generate_led6_item(
     Args:
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
-        output_stem: Normalized output filename stem
+        output_stem: Unused; the caller picks the output path from the asset stem
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)

@@ -479,15 +479,15 @@ class TestStemCollisionsAndTripKeys:
 
         monkeypatch.setattr(generation, "assemble_audio", fake)
         view = _stem_view([
-            StopRecord("S001", name_tc="一", name_en="Pier:Gate", autoskip=True),
-            StopRecord("S002", name_tc="二", name_en="Pier_Gate", autoskip=True),
+            StopRecord("S001", name_tc="一", name_en="CON"),
+            StopRecord("S002", name_tc="二", name_en="S001"),
         ])
         results = generation._run_audio_family(view, tmp_path, tmp_path)
-        # Spec 3.3: ":" becomes "_", so "Pier:Gate" and "Pier_Gate" are distinct identities sharing a stem
-        assert stems == ["_Pier_Gate", "Pier_Gate"]
-        assert [r.status for r in results] == ["complete", "complete"]
+        # A reserved name falls back to its stop id (spec 3.3), which here is another stop's identity
+        assert stems == ["S001"]
+        assert [r.status for r in results] == ["complete"]
         conflicts = generation._stem_conflicts(view)
-        assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:Pier_Gate")]
+        assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:S001")]
         assert "S001" in conflicts[0].warnings[0] and "S002" in conflicts[0].warnings[0]
 
     def test_8word_emits_autoskip_and_ordinary_stems(self, tmp_path, monkeypatch):
