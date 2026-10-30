@@ -7,13 +7,11 @@ from pathlib import Path
 import pytest
 from pydub import AudioSegment
 
-from app.kmb_hof import naming
 from app.kmb_hof.audio import (
     AudioAssemblyError,
     AudioValidationError,
     _check_ffmpeg_available,
     _load_audio_segment,
-    _normalize_english_filename,
     _resolve_audio_filename,
     assemble_audio,
 )
@@ -47,31 +45,6 @@ def test_check_ffmpeg_unavailable(monkeypatch):
     
     result = _check_ffmpeg_available()
     assert result is False
-
-
-def test_normalize_english_filename_basic():
-    """The deprecated helper returns the identity verbatim."""
-    assert _normalize_english_filename("Central Station") == "Central Station"
-
-
-def test_normalize_english_filename_is_asset_stem():
-    """It delegates to naming.asset_stem, keeping leading codes and the tail."""
-    for name in ("_!KWUN TONG TOWN CENTRE", "!!A B C!", "~31_PIT", "Central/Station-East"):
-        assert _normalize_english_filename(name) == naming.asset_stem(name)
-
-
-def test_normalize_english_filename_replaces_unsafe_characters():
-    """Spec 3.3: unsafe characters become _; whitespace and other characters are untouched."""
-    assert _normalize_english_filename("Central/Station-East") == "Central_Station-East"
-    assert _normalize_english_filename("Central    Station") == "Central    Station"
-    assert _normalize_english_filename("///") == "___"
-
-
-@pytest.mark.parametrize("text", ["", "   ", "CON", "COM1", "con", "Central/../Station"])
-def test_normalize_english_filename_rejects_invalid(text):
-    """Empty, blank, reserved device names and '..' yield no stem and raise."""
-    with pytest.raises(AudioValidationError, match="Invalid English filename"):
-        _normalize_english_filename(text)
 
 
 def test_resolve_audio_filename_empty():
@@ -219,8 +192,7 @@ def test_assemble_audio_no_ffmpeg(monkeypatch):
                 "english.mp3",
                 "mandarin.mp3",
                 audio_root,
-                output_dir,
-                "Test Stop",
+                target_path=output_dir / "Test Stop.wav",
             )
 
 
@@ -235,8 +207,7 @@ def test_assemble_audio_complete():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Test Stop",
+            target_path=output_dir / "Test Stop.wav",
         )
         
         assert result.status == "complete"
@@ -267,8 +238,7 @@ def test_assemble_audio_duration_calculation():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Duration Test",
+            target_path=output_dir / "Duration Test.wav",
         )
         
         # Load output and verify duration
@@ -303,8 +273,7 @@ def test_assemble_audio_missing_cantonese():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Missing Canton",
+            target_path=output_dir / "Missing Canton.wav",
         )
         
         assert result.status == "partial"
@@ -324,8 +293,7 @@ def test_assemble_audio_missing_english():
             "nonexistent_english.mp3",  # Missing
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Missing English",
+            target_path=output_dir / "Missing English.wav",
         )
         
         assert result.status == "partial"
@@ -344,8 +312,7 @@ def test_assemble_audio_missing_mandarin():
             AUDIO_ENGLISH,
             "nonexistent_mandarin.mp3",  # Missing
             audio_root,
-            output_dir,
-            "Missing Mandarin",
+            target_path=output_dir / "Missing Mandarin.wav",
         )
         
         assert result.status == "partial"
@@ -364,8 +331,7 @@ def test_assemble_audio_multiple_missing():
             "missing_english.mp3",
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Two Missing",
+            target_path=output_dir / "Two Missing.wav",
         )
         
         assert result.status == "partial"
@@ -387,8 +353,7 @@ def test_assemble_audio_empty_filenames():
             AUDIO_ENGLISH,
             "  ",  # Whitespace
             audio_root,
-            output_dir,
-            "Empty Names",
+            target_path=output_dir / "Empty Names.wav",
         )
         
         # Empty filenames are not errors, just treated as missing
@@ -409,8 +374,7 @@ def test_assemble_audio_corrupt_file():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Corrupt Canton",
+            target_path=output_dir / "Corrupt Canton.wav",
         )
         
         assert result.status == "partial"
@@ -438,8 +402,7 @@ def test_assemble_audio_subdirectory():
             "stops/english.mp3",
             "stops/mandarin.mp3",
             audio_root,
-            output_dir,
-            "Subdir Test",
+            target_path=output_dir / "Subdir Test.wav",
         )
         
         assert result.status == "complete"
@@ -458,8 +421,7 @@ def test_assemble_audio_absolute_path_rejected():
                 AUDIO_ENGLISH,
                 AUDIO_MANDARIN,
                 audio_root,
-                output_dir,
-                "Absolute Path",
+                target_path=output_dir / "Absolute Path.wav",
             )
 
 
@@ -490,8 +452,7 @@ def test_assemble_audio_url_accepted():
                 AUDIO_ENGLISH,
                 AUDIO_MANDARIN,
                 audio_root,
-                output_dir,
-                "URL Test",
+                target_path=output_dir / "URL Test.wav",
             )
             
             assert result.status == "complete"
@@ -513,42 +474,7 @@ def test_assemble_audio_traversal_rejected():
                 AUDIO_ENGLISH,
                 AUDIO_MANDARIN,
                 audio_root,
-                output_dir,
-                "Traversal Test",
-            )
-
-
-def test_assemble_audio_unsafe_stem():
-    """Test unsafe filename stem rejected."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        audio_root = FIXTURES_DIR
-        output_dir = Path(tmpdir) / "output"
-        
-        with pytest.raises(AudioValidationError, match="Invalid English filename"):
-            assemble_audio(
-                AUDIO_CANTON,
-                AUDIO_ENGLISH,
-                AUDIO_MANDARIN,
-                audio_root,
-                output_dir,
-                "../evil",  # Unsafe stem
-            )
-
-
-def test_assemble_audio_reserved_stem():
-    """Test reserved filename stem rejected."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        audio_root = FIXTURES_DIR
-        output_dir = Path(tmpdir) / "output"
-        
-        with pytest.raises(AudioValidationError, match="Invalid English filename"):
-            assemble_audio(
-                AUDIO_CANTON,
-                AUDIO_ENGLISH,
-                AUDIO_MANDARIN,
-                audio_root,
-                output_dir,
-                "CON",  # Reserved
+                target_path=output_dir / "Traversal Test.wav",
             )
 
 
@@ -563,8 +489,7 @@ def test_assemble_audio_creates_output_dir():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Nested Output",
+            target_path=output_dir / "Nested Output.wav",
         )
         
         assert output_dir.exists()
@@ -589,8 +514,7 @@ def test_assemble_audio_timing_matches_legacy():
             AUDIO_ENGLISH,
             AUDIO_MANDARIN,
             audio_root,
-            output_dir,
-            "Timing Test",
+            target_path=output_dir / "Timing Test.wav",
         )
         
         # Canton fixture: ~1500ms
@@ -639,7 +563,6 @@ def test_assemble_audio_with_runtime_target_path():
             AUDIO_MANDARIN,
             audio_root,
             target_path=target_path,
-            english_stem="Central Station",
         )
         
         # Verify file was created at runtime path
@@ -665,7 +588,6 @@ def test_assemble_audio_with_runtime_target_path_tilde_marker():
             AUDIO_MANDARIN,
             audio_root,
             target_path=target_path,
-            english_stem="~31_SL",
         )
         
         # Verify file was created with ~ marker preserved
@@ -691,7 +613,6 @@ def test_assemble_audio_with_runtime_target_path_hash_marker():
             AUDIO_MANDARIN,
             audio_root,
             target_path=target_path,
-            english_stem="#31_SL",
         )
         
         # Verify file was created with # marker preserved

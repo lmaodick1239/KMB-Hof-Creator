@@ -93,11 +93,10 @@ def generate_dpip_8word_item(
     eng_text: str,
     chi_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> list[DPIPItemResult]:
     """Generate 8-word DPIP PNG files for one stop.
     
@@ -105,7 +104,6 @@ def generate_dpip_8word_item(
         stop_name: Stop name (may have marker prefix)
         chi_text: Chinese text with @ separators
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -119,17 +117,8 @@ def generate_dpip_8word_item(
     if fonts is None or templates is None:
         raise DPIPGenerationError("fonts and templates are required")
     
-    # Determine base path for output
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        base_path = target_path
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise DPIPGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        base_path = output_dir / f"{output_stem}.png"
+    base_path = target_path
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Handle special _DINGDONG case
     if stop_name.upper().startswith("_DINGDONG"):
@@ -195,12 +184,11 @@ def generate_dpip_3stop_item(
     chi_text: str,
     eng_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_dir: Path | None = None,
-    page_index: int | None = None,
+    target_dir: Path,
+    page_index: int,
 ) -> DPIPItemResult:
     """Generate 3-stop DPIP PNG file for one stop.
     
@@ -208,7 +196,6 @@ def generate_dpip_3stop_item(
         chi_text: Chinese text
         eng_text: English text
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_dir)
         fonts: Validated font assets
         templates: Validated template assets
         target_dir: Target directory for numbered page (from export planner)
@@ -223,17 +210,8 @@ def generate_dpip_3stop_item(
     if fonts is None or templates is None:
         raise DPIPGenerationError("fonts and templates are required")
     
-    # Determine output path
-    if target_dir is not None and page_index is not None:
-        # Runtime export mode: use planner-provided directory and page index
-        target_dir.mkdir(parents=True, exist_ok=True)
-        output_path = target_dir / f"{page_index:02d}.png"
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise DPIPGenerationError("Either target_dir+page_index or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{output_stem}.png"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    output_path = target_dir / f"{page_index:02d}.png"
     
     # Handle empty/malformed entries
     if not chi_text or not chi_text.strip():
@@ -296,11 +274,10 @@ def generate_dpip_5stop_item(
     chi_text: str,
     eng_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> DPIPItemResult:
     """Generate 5-stop DPIP PNG file for one stop using the reference layout.
     
@@ -308,7 +285,6 @@ def generate_dpip_5stop_item(
         chi_text: Chinese text
         eng_text: English text
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for output (from export planner)
@@ -322,17 +298,8 @@ def generate_dpip_5stop_item(
     if fonts is None or templates is None:
         raise DPIPGenerationError("fonts and templates are required")
     
-    # Determine output path
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        output_path = target_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise DPIPGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{output_stem}.png"
+    output_path = target_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Handle empty/malformed entries
     if not chi_text or not chi_text.strip():

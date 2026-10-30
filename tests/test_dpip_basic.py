@@ -48,7 +48,7 @@ def test_generate_dpip_8word_item_requires_licensed_fonts():
                 stop_name="Central",
                 chi_text="中環",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.png",
                 fonts=fonts,
                 templates=templates,
             )
@@ -72,7 +72,8 @@ def test_generate_dpip_3stop_item_requires_licensed_fonts():
                 chi_text="中環",
                 eng_text="Central",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_dir=output_dir,
+                page_index=1,
                 fonts=fonts,
                 templates=templates,
             )
@@ -96,7 +97,7 @@ def test_generate_dpip_5stop_item_requires_licensed_fonts():
                 chi_text="中環",
                 eng_text="Central",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.png",
                 fonts=fonts,
                 templates=templates,
             )
@@ -178,7 +179,7 @@ def test_5stop_fixture_canvas_uses_base_template_only(monkeypatch, tmp_path):
 
     monkeypatch.setattr(dpip_basic.ImageDraw, "Draw", Draw)
     result = dpip_basic.generate_dpip_5stop_item(
-        "中環", "Central", "Central", output_dir=tmp_path,
+        "中環", "Central", "Central", target_path=tmp_path / "Central.png",
         fonts=FontAssets(base, base),
         templates=TemplateAssets(base, base, base, base, end),
     )
@@ -206,7 +207,7 @@ def test_3stop_normalizes_english_and_chinese_separators(monkeypatch, tmp_path):
     base = tmp_path / "asset.png"
     result = dpip_basic.generate_dpip_3stop_item(
         "中@環|碼頭", "Central@Ferry|Pier", "Central Ferry Pier",
-        output_dir=tmp_path, fonts=FontAssets(base, base),
+        target_dir=tmp_path, page_index=1, fonts=FontAssets(base, base),
         templates=TemplateAssets(base, base, base, base, base),
     )
     assert result.status == "complete"

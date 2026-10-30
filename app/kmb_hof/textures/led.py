@@ -201,11 +201,10 @@ def generate_led8_item(
     stop_name: str,
     chi_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> list[LEDItemResult]:
     """Generate 8-word LED BMP files for one stop.
     
@@ -213,7 +212,6 @@ def generate_led8_item(
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -230,17 +228,8 @@ def generate_led8_item(
     page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
     pages = _build_8w_pages(chi_text, page_count, w8w6_different)
     
-    # Determine base path for output
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        base_path = target_path
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise LEDGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        base_path = output_dir / f"{output_stem}.bmp"
+    base_path = target_path
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     
     font = ImageFont.truetype(str(fonts.new_kailun_mingliu), size=16)
     
@@ -281,11 +270,10 @@ def generate_led6_item(
     stop_name: str,
     chi_text: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> list[LEDItemResult]:
     """Generate 6-word LED BMP files for one stop.
     
@@ -293,7 +281,6 @@ def generate_led6_item(
         stop_name: Stop name with marker prefix
         chi_text: Chinese text with @ separators
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for first page (from export planner)
@@ -310,17 +297,8 @@ def generate_led6_item(
     page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
     pages = _build_6w_pages(chi_text, page_count, w8w6_different)
     
-    # Determine base path for output
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        base_path = target_path
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise LEDGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        base_path = output_dir / f"{output_stem}.bmp"
+    base_path = target_path
+    base_path.parent.mkdir(parents=True, exist_ok=True)
     
     font = ImageFont.truetype(str(fonts.new_kailun_mingliu), size=16)
     

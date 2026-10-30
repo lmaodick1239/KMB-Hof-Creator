@@ -132,7 +132,7 @@ def build_project_export_plan(
         # Build welcome and thank-you assets from termini
         for terminus in route_view.termini:
             # Welcome record: ~<route>_<terminus-code>
-            welcome_id = welcome_name(terminus.route, terminus.code)
+            welcome_id = asset_stem(welcome_name(terminus.route, terminus.code))
             if terminus.welcome_display and terminus.welcome_display.strip():
                 welcome_asset = RuntimeAsset(
                     runtime_name=welcome_id,
@@ -146,7 +146,7 @@ def build_project_export_plan(
                 )
             
             # Thank-you record: #<route>_<terminus-code>
-            thank_you_id = thank_you_name(terminus.route, terminus.code)
+            thank_you_id = asset_stem(thank_you_name(terminus.route, terminus.code))
             if terminus.thank_you_display and terminus.thank_you_display.strip():
                 thank_you_asset = RuntimeAsset(
                     runtime_name=thank_you_id,

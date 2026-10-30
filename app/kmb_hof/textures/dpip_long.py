@@ -69,11 +69,10 @@ def generate_dpip_long_route(
     destination_tc: str,
     destination_en: str,
     output_stem: str,
-    output_dir: Path | None = None,
     fonts: FontAssets | None = None,
     templates: TemplateAssets | None = None,
     *,
-    target_path: Path | None = None,
+    target_path: Path,
 ) -> DPIPLongItemResult:
     """Generate long-route DPIP PNG file.
     
@@ -85,7 +84,6 @@ def generate_dpip_long_route(
         destination_tc: Chinese destination name
         destination_en: English destination name
         output_stem: Normalized output filename stem
-        output_dir: Output directory (deprecated, use target_path)
         fonts: Validated font assets
         templates: Validated template assets
         target_path: Complete target path for output (from export planner)
@@ -96,17 +94,8 @@ def generate_dpip_long_route(
     if fonts is None or templates is None:
         raise DPIPLongGenerationError("fonts and templates are required")
     
-    # Determine output path
-    if target_path is not None:
-        # Runtime export mode: use planner-provided target path
-        output_path = target_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        # Legacy mode: construct path from output_dir and output_stem
-        if output_dir is None:
-            raise DPIPLongGenerationError("Either target_path or output_dir must be provided")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_path = output_dir / f"{output_stem}.png"
+    output_path = target_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Handle empty inputs
     if not route_text or not route_text.strip():

@@ -181,7 +181,7 @@ def test_generate_led8_item_requires_licensed_fonts():
                 stop_name="Central",
                 chi_text="中環",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.bmp",
                 fonts=fonts,
                 templates=templates,
             )
@@ -205,7 +205,7 @@ def test_generate_led6_item_requires_licensed_fonts():
                 stop_name="Central",
                 chi_text="中環",
                 output_stem="Central",
-                output_dir=output_dir,
+                target_path=output_dir / "Central.bmp",
                 fonts=fonts,
                 templates=templates,
             )
