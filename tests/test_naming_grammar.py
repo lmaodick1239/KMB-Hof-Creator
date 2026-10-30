@@ -211,7 +211,7 @@ def test_terminal_with_slash_has_stem_equal_to_name():
     assert asset_stem(rec.name, "S001") == rec.name
 
 
-@pytest.mark.parametrize("char", UNSAFE_CHARS)
+@pytest.mark.parametrize("char", UNSAFE_CHARS + ["\x00", "\x01", "\x1f", "\x7f"])
 def test_unsafe_char_in_name_en_is_folded_before_name_and_display(char):
     rec = stop_identity(f"A{char}B", "", fallback_id="S001")
     assert not set(UNSAFE_CHARS) & set(rec.name)

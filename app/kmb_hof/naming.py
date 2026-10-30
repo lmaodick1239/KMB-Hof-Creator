@@ -148,13 +148,13 @@ def source_name(name_en: str, fallback_id: str) -> str:
 
 
 def _fold_path_unsafe(text: str) -> str:
-    """Fold runs of ``/ \\ : * ? " <`` (and adjacent blanks) to one space (spec section 3.3).
+    """Fold runs of path-unsafe characters and control characters to one space.
 
     ``|`` and ``>`` are display markers: ``hof_display`` turns them into ``@``,
     which ``readable`` then folds to a space. So no path-unsafe character reaches
     ``name``, ``EngDisplay`` or the stem, and ``asset_stem(name) == name``.
     """
-    return re.sub(r'\s*[/\\:*?"<]+\s*', " ", text)
+    return re.sub(r'\s*[/\\:*?"<\x00-\x1f\x7f]+\s*', " ", text)
 
 
 _PAGE_CODES = MappingProxyType({(2, 2): "!!", (1, 2): "~!", (1, 1): "!", (0, 1): "~"})
