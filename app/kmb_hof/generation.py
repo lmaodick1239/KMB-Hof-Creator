@@ -48,7 +48,8 @@ from .textures.dpip_long import (
     generate_dpip_long_route,
     generate_dpip_long_stop_list,
 )
-from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item
+from .textures.dpip_basic import dpip_8word_pages
+from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item, led_pages
 
 
 class GenerationError(Exception):
@@ -166,6 +167,15 @@ def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, Generat
     return conflicts
 
 
+def _welcome_stem(route_view: RouteView) -> str:
+    """Asset stem of the 8-word welcome page: ``~<trip key>``, or ``~<route>`` without a terminal stop."""
+    terminal = get_terminal_stop(route_view)
+    route = route_view.selection.route
+    if get_trip_key(route_view) and terminal:
+        return naming.asset_stem(naming.welcome_name(route, naming.terminus_code(route, terminal.name_en)))
+    return naming.asset_stem(f"~{route}")
+
+
 def _seed_trip_result(
     family: str,
     trip_dir: Path,
@@ -190,6 +200,139 @@ def _led_pages(name_tc: str, six_word: bool) -> tuple[str, str]:
     text = name_tc.replace("|", "@").replace(">", "@")
     text = text.replace("~", "@" if six_word else "")
     return "!" * min(text.count("@"), 2), text
+
+
+_TRIP_FAMILIES = frozenset({
+    "dpip_3stop", "dpip_5stop", "dpip_long_route", "dpip_long_color", "dpip_long_dot", "dpip_long_stop_list",
+})
+_TEXTURE_FAMILIES = _TRIP_FAMILIES | {"led8", "led6", "dpip_8word"}
+
+
+def _page_path(base: Path, page: int) -> Path:
+    """Page ``n >= 2`` of a multi-page asset: ``<stem>_<n><ext>`` (spec section 3.4)."""
+    return base if page == 1 else base.with_name(f"{base.stem}_{page}{base.suffix}")
+
+
+def _numbered_trip_stops(route_view: RouteView) -> list[tuple[int, StopRecord]]:
+    """(page number, stop) for the 3-stop and 5-stop families, numbered as the generators do."""
+    stops = {stop.stop_id: stop for stop in route_view.stops}
+    pages = []
+    page = FIRST_STOP_PAGE
+    for seq in route_view.sequences:
+        if seq.record_kind != "stop" or seq.sequence == 0 or seq.stop_id.endswith("G"):
+            continue
+        if seq.stop_id in stops:
+            pages.append((page, stops[seq.stop_id]))
+        page += 1
+    return pages
+
+
+def _expected_assets(
+    route_view: RouteView, families: frozenset[str], root: Path, include_welcome: bool
+) -> list[tuple[str, str, Path]]:
+    """(subject, asset family, path) for every file the enabled ``families`` must have written under ``root``.
+
+    Derived from ``naming.stop_identities`` and the enabled family set, not from
+    what the generators reported, so a skipped file cannot go unnoticed (spec I2).
+    """
+    expected = []
+
+    def stop_files(asset_family: str, with_controls: bool, pages_of) -> None:
+        for stop, name, stem in _unique_asset_targets(route_view, include_controls=with_controls):
+            base = runtime_asset_path(asset_family, stem, root)
+            for page in pages_of(stop, name):
+                expected.append((f"stop {stop.stop_id} ({name})", asset_family, _page_path(base, page)))
+
+    def led(six_word: bool):
+        def pages_of(stop: StopRecord, name: str) -> list[int]:
+            lead, chi_text = _led_pages(stop.name_tc, six_word)
+            shown = led_pages(lead, chi_text, six_word)
+            return [1] + [i for i, text in enumerate(shown, 1) if i > 1 and text.strip()]
+        return pages_of
+
+    if "audio" in families:
+        stop_files("Sound", True, lambda stop, name: [1])
+    if "led8" in families:
+        stop_files("mon", False, led(False))
+    if "led6" in families:
+        stop_files("6mon", False, led(True))
+    if "dpip_8word" in families:
+        stop_files(
+            "8_words_chi", False,
+            lambda stop, name: range(1, len(dpip_8word_pages(name, stop.name_tc.replace("~", ""))) + 1),
+        )
+        welcome = get_welcome_stop(route_view)
+        if welcome and include_welcome:
+            stem = _welcome_stem(route_view)
+            count = len(dpip_8word_pages(f"~{route_view.selection.route}W", welcome[0].replace("~", "")))
+            for page in range(1, count + 1):
+                expected.append((f"welcome {stem}", "8_words_chi",
+                                 _page_path(runtime_asset_path("8_words_chi", stem, root), page)))
+
+    key = get_dpip_stop_name(route_view)
+    if key is None:
+        return expected
+    for family, asset_family in (("dpip_3stop", "3_stop_mon"), ("dpip_5stop", "LONG_5_stop")):
+        if family in families:
+            for page, stop in _numbered_trip_stops(route_view):
+                name = naming.stop_identities(stop)[-1][1].name
+                expected.append((f"stop {stop.stop_id} ({name})", asset_family,
+                                 runtime_asset_path(asset_family, key, root, page_index=page)))
+    if "dpip_long_route" in families:
+        expected.append((f"trip {key}", "LONG_route", runtime_asset_path("LONG_route", key, root)))
+    # Stop counts the long-color / long-dot / long-stop-list generators page on (41 stops per page).
+    trip_stops = len(_numbered_trip_stops(route_view))
+    long_counts = (
+        ("dpip_long_color", "LONG_base_color", len({stop.stop_id for stop, _ in _served_hof_stop_names(route_view)})),
+        ("dpip_long_dot", "LONG_dot", trip_stops),
+        ("dpip_long_stop_list", "LONG_stop_list", trip_stops),
+    )
+    for family, asset_family, total in long_counts:
+        if family in families:
+            for page in range(1, 2 + (total > 41) + (total > 82)):
+                expected.append((f"trip {key}", asset_family,
+                                 runtime_asset_path(asset_family, key, root, page_index=page)))
+    return expected
+
+
+def check_asset_completeness(
+    route_view: RouteView,
+    families: frozenset[str] | set[str],
+    staging_dir: Path,
+    project_root: Path,
+    *,
+    assets_ok: bool = True,
+    trip_ok: bool = True,
+) -> list[GenerationItemResult]:
+    """Spec I2: one failed item per file an enabled family should have written but did not.
+
+    Files are looked up under ``staging_dir`` (before publishing) and reported at
+    their ``project_root`` path, where the runtime will read them. ``assets_ok`` is
+    False when font/template preflight failed (texture families did not run) and
+    ``trip_ok`` is False for a view whose trip key another view already owns; both
+    already carry their own failed item. The check only reads the filesystem, so
+    it cannot disturb the HOF builder's rollback.
+    """
+    ran = frozenset(families)
+    if not assets_ok:
+        ran -= _TEXTURE_FAMILIES
+    if not trip_ok:
+        ran -= _TRIP_FAMILIES
+    selection = route_view.selection
+    prefix = f"{selection.route}_{selection.bound}_{selection.route_type}"
+    results = []
+    for subject, asset_family, path in _expected_assets(route_view, ran, project_root, trip_ok):
+        if (staging_dir / path.relative_to(project_root)).is_file():
+            continue
+        results.append(GenerationItemResult(
+            family="asset_completeness",
+            item_key=f"{prefix}:{asset_family}:{path.name}",
+            status="failed",
+            output_paths=(),
+            warnings=(f"Missing {asset_family} file for {subject}: {path}",),
+            selection=selection,
+        ))
+    return results
 
 
 @dataclass(frozen=True)
@@ -434,12 +577,7 @@ def _run_dpip_8word_family(
     welcome = get_welcome_stop(route_view)
     if welcome and include_welcome:
         welcome_tc, welcome_en = welcome
-        trip_key = get_trip_key(route_view)
-        terminal = get_terminal_stop(route_view)
-        welcome_stem = naming.asset_stem(
-            naming.welcome_name(route_view.selection.route, naming.terminus_code(route_view.selection.route, terminal.name_en))
-            if trip_key and terminal else f"~{route_view.selection.route}"
-        )
+        welcome_stem = _welcome_stem(route_view)
         try:
             generated = generate_dpip_8word_item(
                 stop_name=f"~{route_view.selection.route}W",
@@ -1416,6 +1554,12 @@ def run_generation(
                     )
                 )
         
+        # Asset completeness (I2): every enabled family must have written every identity's file
+        all_results.extend(check_asset_completeness(
+            route_view, options.families, staging_dir, options.project_root,
+            assets_ok=bool(fonts and templates),
+        ))
+
         # HOF family
         if "hof" in options.families:
             try:
@@ -1710,6 +1854,12 @@ def run_generation_multi(
                         )
                     )
             
+            # Asset completeness (I2): every enabled family must have written every identity's file
+            all_results.extend(check_asset_completeness(
+                route_view, options.families, staging_dir, options.project_root,
+                assets_ok=bool(fonts and templates), trip_ok=trip_ok,
+            ))
+
             # HOF family - accumulate into project-level HOF
             # For paired routes, process only once (on the first route of the pair)
             if "hof" in options.families and id(route_view) not in hof_processed_views:

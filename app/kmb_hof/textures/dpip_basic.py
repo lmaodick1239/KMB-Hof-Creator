@@ -88,6 +88,14 @@ def _process_5stop_english(
     return text.replace("@", "\n")
 
 
+def dpip_8word_pages(stop_name: str, chi_text: str) -> list[str]:
+    """Page texts the 8-word generator writes for one stop (index 0 is page 1)."""
+    if stop_name.upper().startswith("_DINGDONG"):
+        return [""]
+    chi_text = chi_text.replace("|", "@").replace(">", "@")
+    return chi_text.split("@") if chi_text else [""]
+
+
 def generate_dpip_8word_item(
     stop_name: str,
     eng_text: str,
@@ -128,12 +136,7 @@ def generate_dpip_8word_item(
         except Exception as exc:
             raise DPIPGenerationError(f"Failed to copy rail template: {exc}") from exc
     
-    # Split Chinese text by either supported segment separator.
-    chi_text = chi_text.replace("|", "@").replace(">", "@")
-    if chi_text == "":
-        segments = [""]
-    else:
-        segments = chi_text.split("@")
+    segments = dpip_8word_pages(stop_name, chi_text)
     
     results = []
     font_chi = None

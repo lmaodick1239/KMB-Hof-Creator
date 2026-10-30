@@ -658,6 +658,8 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
 
     from app.kmb_hof import generation
     from app.kmb_hof.textures.common import check_template_assets
+    from app.kmb_hof.textures.dpip_basic import dpip_8word_pages
+    from app.kmb_hof.textures.led import led_pages
 
     fixtures = Path(__file__).parent / "fixtures" / "test_assets"
     templates = check_template_assets(fixtures)
@@ -672,7 +674,13 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     def item(path):
         return generation.DPIPItemResult(output_path=write(path), status="complete")
 
-    monkeypatch.setattr(generation, "generate_dpip_8word_item", lambda **kw: [item(kw["target_path"])])
+    def pages(base, count):
+        return [base if n == 1 else base.with_name(f"{base.stem}_{n}{base.suffix}") for n in range(1, count + 1)]
+
+    monkeypatch.setattr(
+        generation, "generate_dpip_8word_item",
+        lambda **kw: [item(p) for p in pages(kw["target_path"], len(dpip_8word_pages(kw["stop_name"], kw["chi_text"])))],
+    )
     monkeypatch.setattr(
         generation, "generate_dpip_3stop_item",
         lambda **kw: item(kw["target_dir"] / f"{kw['page_index']:02d}.png"),
@@ -698,7 +706,11 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     for name in ("led8", "led6"):
         monkeypatch.setattr(
             generation, f"generate_{name}_item",
-            lambda target_path, **kw: [SimpleNamespace(output_path=write(target_path, (8, 8)), status="complete", warnings=())],
+            lambda target_path, stop_name, chi_text, name=name, **kw: [
+                SimpleNamespace(output_path=write(p, (8, 8)), status="complete", warnings=())
+                for p, text in zip(pages(target_path, 3), led_pages(stop_name, chi_text, name == "led6"))
+                if text.strip() or p == target_path
+            ],
         )
 
     def view():

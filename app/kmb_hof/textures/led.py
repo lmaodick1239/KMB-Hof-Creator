@@ -146,6 +146,13 @@ def _build_6w_pages(chi: str, page_count: int, w8w6_different: bool) -> list[str
     return _normalize_pages(segments, page_count)
 
 
+def led_pages(stop_name: str, chi_text: str, six_word: bool) -> list[str]:
+    """Page texts the LED generators render for one stop (index 0 is page 1)."""
+    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
+    build = _build_6w_pages if six_word else _build_8w_pages
+    return build(chi_text, page_count, w8w6_different)
+
+
 def _render_led_bmp(
     word: str,
     out_path: Path,
@@ -225,8 +232,7 @@ def generate_led8_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
-    pages = _build_8w_pages(chi_text, page_count, w8w6_different)
+    pages = led_pages(stop_name, chi_text, six_word=False)
     
     base_path = target_path
     base_path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,8 +300,7 @@ def generate_led6_item(
     if fonts is None or templates is None:
         raise LEDGenerationError("fonts and templates are required")
     
-    page_count, w8w6_different = _parse_marker_encoding(stop_name, chi_text)
-    pages = _build_6w_pages(chi_text, page_count, w8w6_different)
+    pages = led_pages(stop_name, chi_text, six_word=True)
     
     base_path = target_path
     base_path.parent.mkdir(parents=True, exist_ok=True)
