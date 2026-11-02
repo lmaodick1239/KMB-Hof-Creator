@@ -3,8 +3,8 @@
 from dataclasses import replace
 from typing import Literal, Sequence
 
-from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord
-from .fare_data import bound_class, find_route_fare, terminus_bound
+from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord, RouteFareList
+from .fare_data import bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound
 from .naming import hof_display, terminus_code, trip_key
 
 
@@ -13,6 +13,7 @@ def _build_section_boundaries(
     source_order_sequences: list[SequenceRecord],
     selection: RouteSelection,
     fare_dataset: FareDataset | None = None,
+    route_fare_list: RouteFareList | None = None,
 ) -> tuple[SectionBoundary, ...]:
     """
     Build section boundary markers from SECT records and fare data.
@@ -26,11 +27,18 @@ def _build_section_boundaries(
         source_order_sequences: List in original source file order
         selection: Route selection for fare lookup
         fare_dataset: Optional fare dataset for fare resolution
+        route_fare_list: Optional supplemental crawler route fare list
         
     Returns:
         Tuple of SectionBoundary objects
     """
     boundaries: list[SectionBoundary] = []
+    served = [s for s in classified_sequences if s.record_kind == "stop"]
+    crawler_entry = None
+    if route_fare_list is not None:
+        crawler_entry = find_route_fare_list_entry(
+            route_fare_list, selection.route, selection.bound, stop_ids=tuple(s.stop_id for s in served)
+        )
     
     for idx, seq in enumerate(source_order_sequences):
         if seq.record_kind == "section":
@@ -54,6 +62,13 @@ def _build_section_boundaries(
                         if fare.on_seq == seq.sequence or (next_stop_seq and fare.on_seq == next_stop_seq):
                             fare_amount = f"${fare.price}"
                             break
+            if fare_amount == "N/A" and crawler_entry is not None and next_stop_seq is not None:
+                stop_idx = next((i for i, s in enumerate(served) if s.sequence == next_stop_seq), None)
+                if stop_idx is not None:
+                    offset = 1 if len(crawler_entry.stop_ids) == len(served) + 1 else 0
+                    fare_idx = stop_idx + offset
+                    if fare_idx < len(crawler_entry.fares):
+                        fare_amount = f"${float(crawler_entry.fares[fare_idx]):.1f}"
             
             boundary = SectionBoundary(
                 sect_id=seq.stop_id,
@@ -151,17 +166,15 @@ def _classify_sequence_record(seq: SequenceRecord) -> Literal["stop", "section",
     """
     Classify sequence record by sequence number and stop_id prefix.
     
-    - seq=998 with SECT* prefix: section marker
-    - seq=999 with ATTEN*, NOTE* or BLANK* prefix: annotation (control/blank)
+    - SECT* prefix (or seq=998): section marker
+    - ATTEN*, NOTE* or BLANK* prefix (or seq=999): annotation (control/blank)
     - seq=0 or stop_id ending in W/G: welcome/thank-you announcement
     - Otherwise: ordinary served stop
     """
-    if seq.sequence == 998:
-        if seq.stop_id.startswith("SECT"):
-            return "section"
-    elif seq.sequence == 999:
-        if seq.stop_id.startswith(("ATTEN", "NOTE", "BLANK")):
-            return "annotation"
+    if seq.stop_id.startswith("SECT"):
+        return "section"
+    if seq.stop_id.startswith(("ATTEN", "NOTE", "BLANK")):
+        return "annotation"
     
     if seq.sequence == 0 or seq.stop_id.endswith(("W", "G")):
         return "announcement"
@@ -195,6 +208,7 @@ class RouteDataService:
         self, 
         selection: RouteSelection,
         fare_dataset: FareDataset | None = None,
+        route_fare_list: RouteFareList | None = None,
     ) -> RouteView:
         """
         Select route sequences matching exact route, bound, and type.
@@ -294,7 +308,7 @@ class RouteDataService:
         
         # Build section boundaries using source order for correct association
         section_boundaries = _build_section_boundaries(
-            classified_sequences, source_order_sequences, selection, fare_dataset
+            classified_sequences, source_order_sequences, selection, fare_dataset, route_fare_list
         )
         
         return RouteView(

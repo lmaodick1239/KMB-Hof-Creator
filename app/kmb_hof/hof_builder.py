@@ -13,7 +13,7 @@ from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusR
 from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound, terminus_owned_by
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
-from .route_data import TerminusIdentityError, disambiguate_termini
+from .route_data import TerminusIdentityError, disambiguate_termini, terminal_stop
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -207,18 +207,32 @@ def _supplemental_fares(
         route_fare_list,
         view.selection.route,
         bound,
-        origin=stops[served[0].stop_id].name_en,
-        destination=stops[served[-1].stop_id].name_en,
         stop_ids=tuple(seq.stop_id for seq in served),
     )
     if entry is None or len(entry.stop_ids) != len(entry.fares) + 1:
         return {}, bound
+    if len(entry.stop_ids) not in (len(served), len(served) + 1):
+        return {}, bound
+
+    offset = 1 if len(entry.stop_ids) == len(served) + 1 else 0
     fares: dict[tuple[str, int], float] = {}
-    for seq, fare in zip(served, entry.fares):
+
+    seq_0 = next((s for s in view.sequences if s.sequence == 0), None)
+    if seq_0 and offset == 1 and len(entry.fares) > 0:
         try:
-            fares[(seq.stop_id, seq.sequence)] = float(fare)
+            fares[(seq_0.stop_id, seq_0.sequence)] = float(entry.fares[0])
+            if seq_0.start:
+                fares[(seq_0.start, seq_0.sequence)] = float(entry.fares[0])
         except (TypeError, ValueError):
-            continue
+            pass
+
+    for i, seq in enumerate(served):
+        fare_idx = i + offset
+        if fare_idx < len(entry.fares):
+            try:
+                fares[(seq.stop_id, seq.sequence)] = float(entry.fares[fare_idx])
+            except (TypeError, ValueError):
+                continue
     return fares, bound if _bound_class(bound) != "unknown" else entry.bound
 
 
@@ -584,14 +598,17 @@ def build_hof_from_route(
 
             for kind, identity in naming.stop_identities(stop):
                 eng_display = identity.display_name
+                # Only nonautoskip (ordinary) stops carry section fares so DDU does not count the same stop twice
+                out_fare = outbound_fare if kind == "ordinary" else -1.0
+                in_fare = inbound_fare if kind == "ordinary" else -1.0
                 hof.add_stopreporter(
                     name=identity.name,
                     EngDisplay=eng_display,
                     ChiSeconds=chi_seconds,
                     EngSeconds=eng_seconds,
                     ManSeconds=man_seconds,
-                    Outbound_sectionfare=outbound_fare,
-                    Inbound_sectionfare=inbound_fare,
+                    Outbound_sectionfare=out_fare,
+                    Inbound_sectionfare=in_fare,
                     comment="",
                     provided_id=generate_busstop_uuid(
                         name=identity.name,
@@ -599,6 +616,77 @@ def build_hof_from_route(
                         salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
                     )
                 )
+
+        # Helpers to resolve welcome and thank-you announcement stops for a terminus
+        def _get_view_for_terminus(term: TerminusRecord) -> RouteView:
+            if terminus_owned_by(term, dir1_view):
+                return dir1_view
+            if dir2_view is not None and terminus_owned_by(term, dir2_view):
+                return dir2_view
+            t1 = terminal_stop(dir1_view.sequences, stop_lookup)
+            if t1 and (
+                t1.name_en == term.destination
+                or term.code.startswith(naming.terminus_code(term.route, t1.name_en))
+            ):
+                return dir1_view
+            if dir2_view is not None:
+                t2 = terminal_stop(dir2_view.sequences, stop_lookup)
+                if t2 and (
+                    t2.name_en == term.destination
+                    or term.code.startswith(naming.terminus_code(term.route, t2.name_en))
+                ):
+                    return dir2_view
+            return dir1_view
+
+        def _get_welcome_stop_for_view(view: RouteView, route_str: str) -> StopRecord | None:
+            w_seq = next(
+                (s for s in view.sequences if s.sequence == 0 and s.stop_id.endswith("W")),
+                None,
+            )
+            if w_seq is None:
+                w_seq = next(
+                    (s for s in view.sequences if s.stop_id.endswith("W")),
+                    None,
+                )
+            if w_seq is None:
+                w_seq = next(
+                    (s for s in view.sequences if s.sequence == 0 and s.record_kind == "announcement"),
+                    None,
+                )
+            if w_seq is None:
+                w_seq = next(
+                    (s for s in view.sequences if s.sequence == 0),
+                    None,
+                )
+            if w_seq is not None and w_seq.stop_id in stop_lookup:
+                return stop_lookup[w_seq.stop_id]
+            found = next((s for s in view.stops if s.stop_id.endswith("W")), None)
+            if found is not None:
+                return found
+            return next(
+                (s for s in stop_lookup.values() if s.stop_id.endswith(f"{route_str}W")),
+                None,
+            )
+
+        def _get_thankyou_stop_for_view(view: RouteView, route_str: str) -> StopRecord | None:
+            g_seq = next(
+                (s for s in reversed(view.sequences) if s.stop_id.endswith("G")),
+                None,
+            )
+            if g_seq is None:
+                g_seq = next(
+                    (s for s in reversed(view.sequences) if s.record_kind == "announcement" and s.sequence != 0),
+                    None,
+                )
+            if g_seq is not None and g_seq.stop_id in stop_lookup:
+                return stop_lookup[g_seq.stop_id]
+            found = next((s for s in reversed(view.stops) if s.stop_id.endswith("G")), None)
+            if found is not None:
+                return found
+            return next(
+                (s for s in stop_lookup.values() if s.stop_id.endswith(f"{route_str}G")),
+                None,
+            )
 
         # Add synthetic welcome/thank-you stopreporter records for each terminus.
         # A terminus whose identity another already produced has identical text
@@ -610,6 +698,25 @@ def build_hof_from_route(
             if naming.welcome_name(route_code, terminus_code) in trip_names_added:
                 continue
             trip_names_added.add(naming.welcome_name(route_code, terminus_code))
+
+            rec_view = _get_view_for_terminus(terminus_rec)
+            welcome_stop = _get_welcome_stop_for_view(rec_view, route_code)
+            thankyou_stop = _get_thankyou_stop_for_view(rec_view, route_code)
+
+            if welcome_stop is not None:
+                welcome_chi_seconds = _audio_seconds(
+                    welcome_stop.audio_tc, audio_root, "ChiSeconds", welcome_stop, unresolved
+                )
+                welcome_eng_seconds = _audio_seconds(
+                    welcome_stop.audio_en, audio_root, "EngSeconds", welcome_stop, unresolved
+                )
+                welcome_man_seconds = _audio_seconds(
+                    welcome_stop.audio_pth, audio_root, "ManSeconds", welcome_stop, unresolved
+                )
+            else:
+                welcome_chi_seconds = 0
+                welcome_eng_seconds = 0
+                welcome_man_seconds = 0
 
             # Welcome record: ~<route>_<terminus-code>
             welcome_name = naming.welcome_name(route_code, terminus_code)
@@ -635,14 +742,29 @@ def build_hof_from_route(
                 hof.add_stopreporter(
                     name=welcome_name,
                     EngDisplay=welcome_display,
-                    ChiSeconds=0,
-                    EngSeconds=0,
-                    ManSeconds=0,
+                    ChiSeconds=welcome_chi_seconds,
+                    EngSeconds=welcome_eng_seconds,
+                    ManSeconds=welcome_man_seconds,
                     Outbound_sectionfare=-1.0,
                     Inbound_sectionfare=-1.0,
                     comment="Welcome",
                     provided_id=welcome_uuid
                 )
+
+            if thankyou_stop is not None:
+                thankyou_chi_seconds = _audio_seconds(
+                    thankyou_stop.audio_tc, audio_root, "ChiSeconds", thankyou_stop, unresolved
+                )
+                thankyou_eng_seconds = _audio_seconds(
+                    thankyou_stop.audio_en, audio_root, "EngSeconds", thankyou_stop, unresolved
+                )
+                thankyou_man_seconds = _audio_seconds(
+                    thankyou_stop.audio_pth, audio_root, "ManSeconds", thankyou_stop, unresolved
+                )
+            else:
+                thankyou_chi_seconds = 0
+                thankyou_eng_seconds = 0
+                thankyou_man_seconds = 0
 
             # Thank-you record: #<route>_<terminus-code>
             thankyou_name = naming.thank_you_name(route_code, terminus_code)
@@ -668,9 +790,9 @@ def build_hof_from_route(
                 hof.add_stopreporter(
                     name=thankyou_name,
                     EngDisplay=thankyou_display,
-                    ChiSeconds=0,
-                    EngSeconds=0,
-                    ManSeconds=0,
+                    ChiSeconds=thankyou_chi_seconds,
+                    EngSeconds=thankyou_eng_seconds,
+                    ManSeconds=thankyou_man_seconds,
                     Outbound_sectionfare=-1.0,
                     Inbound_sectionfare=-1.0,
                     comment="Thank You",
@@ -750,6 +872,9 @@ def build_hof_from_route(
                         next_idx += 1
 
                     stop_idents = naming.stop_identities(stop)
+                    current_dep_name = next((ident.name for k, ident in stop_idents if k == "autoskip"), None)
+                    current_arr_name = next((ident.name for k, ident in stop_idents if k == "ordinary"), None)
+
                     # 2. Autoskip departure (_Stop)
                     for k, ident in stop_idents:
                         if k == "autoskip":
@@ -760,6 +885,10 @@ def build_hof_from_route(
                         annot_stop = view_stop_lookup.get(annot_seq.stop_id)
                         if annot_stop:
                             k, ident = get_control_identity(annot_stop)
+                            if ident.name in (current_dep_name, current_arr_name):
+                                continue
+                            if stop_names and ident.name == stop_names[-1]:
+                                continue
                             append_stop(annot_stop, k, ident, annot_seq.sequence)
 
                     # 4. PHTH if applicable (only when ATTEN10010 is not already in the route)

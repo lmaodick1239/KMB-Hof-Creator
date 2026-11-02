@@ -17,6 +17,7 @@ from app.kmb_hof.models import (
     RouteFareList,
     RouteSelection,
     RouteView,
+    SectionBoundary,
     SequenceRecord,
     StopRecord,
     TerminusRecord,
@@ -1955,6 +1956,40 @@ def test_fare_summary_prefers_route_fare_list_as_primary(sample_stops):
     assert unresolved == []
 
 
+def test_fare_summary_resolves_section_fare_with_origin_seq0(sample_stops):
+    from app.kmb_hof.generation import _fare_summary
+    from app.kmb_hof.models import RouteFareList, RouteFareListEntry
+
+    view = RouteView(
+        selection=RouteSelection(route="101", bound="堅尼地城", route_type="正常"),
+        stops=sample_stops,
+        sequences=(
+            SequenceRecord(route="101", bound="堅尼地城", route_type="正常", sequence=0, stop_id="KW16W", record_kind="announcement"),
+            SequenceRecord(route="101", bound="堅尼地城", route_type="正常", sequence=1, stop_id="S001", record_kind="stop"),
+            SequenceRecord(route="101", bound="堅尼地城", route_type="正常", sequence=998, stop_id="SECT1", record_kind="section"),
+            SequenceRecord(route="101", bound="堅尼地城", route_type="正常", sequence=16, stop_id="WA07W05000", record_kind="stop"),
+            SequenceRecord(route="101", bound="堅尼地城", route_type="正常", sequence=34, stop_id="S002", record_kind="stop"),
+        ),
+        termini=(TerminusRecord(code="101-KET", route="101", destination="Kennedy Town"),),
+    )
+    gov_dataset = FareDataset(routes=(), source_url="https://gov.test/bus.json")
+
+    crawler_entry = RouteFareListEntry(
+        route="101", bound="O", origin="Kwun Tong", destination="Kennedy Town",
+        operator="kmb", stop_ids=("K0", "K1", "K2", "K3"), fares=("12.9", "12.2", "7.7"),
+        origin_tc="觀塘", destination_tc="堅尼地城",
+    )
+    crawler_dataset = RouteFareList((crawler_entry,), "https://github.test/routeFareList.json")
+
+    full_fare, resolved, unresolved = _fare_summary(view, gov_dataset, crawler_dataset)
+    assert full_fare == "12.9"
+    assert len(resolved) == 1
+    assert resolved[0]["on_seq"] == 1
+    assert resolved[0]["off_seq"] == 16
+    assert resolved[0]["price"] == "7.7"
+    assert unresolved == []
+
+
 def _audio_options(project, audio, assets):
     return GenerationOptions(
         display_system="Hanover",
@@ -2192,3 +2227,134 @@ def test_partial_copy_failure_downgrades_item_and_flags_inconsistent_set(
     assert any("inconsistent" in w for w in item.warnings)
     manifest = json.loads(report.manifest_path.read_text(encoding="utf-8"))
     assert [i["status"] for i in manifest["output_items"]] == ["partial"]
+
+
+def test_run_generation_one_view_missing_direction_unresolved(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, workbook_metadata
+):
+    """Assert one-view run_generation() completes with missing-direction diagnostics."""
+    stops = (
+        StopRecord("S001", name_tc="第一", name_en="First", audio_tc="canton.mp3", audio_en="english.mp3", autoskip=True),
+        StopRecord("S002", name_tc="第二", name_en="Second", audio_tc="canton.mp3", audio_en="english.mp3", autoskip=True),
+        StopRecord("S003", name_tc="第三", name_en="Third", audio_tc="canton.mp3", audio_en="english.mp3", autoskip=True),
+    )
+    sequences = (
+        SequenceRecord("202", "Y", "bus", 1, "S001", record_kind="stop"),
+        SequenceRecord("202", "Y", "bus", 2, "S002", record_kind="stop"),
+        SequenceRecord("202", "Y", "bus", 3, "S003", record_kind="stop"),
+    )
+    section_boundaries = (
+        SectionBoundary("SECT1", 998, 2, "$5.0", "202"),
+        SectionBoundary("SECT2", 999, 3, "$7.0", "202"),
+    )
+    route_view = RouteView(
+        selection=RouteSelection("202", "Y", "bus"),
+        stops=stops,
+        sequences=sequences,
+        section_boundaries=section_boundaries,
+        termini=(TerminusRecord("202-Y", "202", "Third Terminal"),),
+    )
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    report = run_generation(
+        route_view=route_view,
+        fare_dataset=FareDataset(routes=()),
+        options=options,
+        workbook_metadata=workbook_metadata,
+    )
+    hof_items = [item for item in report.items if item.family == "hof"]
+    assert len(hof_items) == 1
+    assert any("opposite_direction" in str(w) for w in hof_items[0].warnings)
+
+
+def _paired_fare_scenario(outbound_price):
+    def stop(stop_id, name):
+        return StopRecord(stop_id, name_tc=name, name_en=name, audio_tc="canton.mp3", audio_en="english.mp3", audio_pth="mandarin.mp3", autoskip=True)
+
+    view_o = RouteView(
+        selection=RouteSelection("101", "O", "1"),
+        stops=(stop("S001", "Alpha"), stop("S002", "Bravo"), stop("S003", "Gamma")),
+        sequences=tuple(SequenceRecord("101", "O", "1", n, f"S00{n}", record_kind="stop") for n in (1, 2, 3)),
+        termini=(TerminusRecord("101-O", "101", "Gamma"),),
+    )
+    view_i = RouteView(
+        selection=RouteSelection("101", "I", "1"),
+        stops=(stop("S010", "Delta"), stop("S011", "Epsilon")),
+        sequences=tuple(SequenceRecord("101", "I", "1", n, f"S01{n - 1}", record_kind="stop") for n in (1, 2)),
+        termini=(TerminusRecord("101-I", "101", "Epsilon"),),
+    )
+    fares = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O", company_code="KMB", route_name_en="101", full_fare="12.0", route_seq=1,
+                section_fares=(
+                    FareRecord("101-O", 1, 1, 1, 3, outbound_price),
+                    FareRecord("101-O", 1, 1, 2, 3, "5.4"),
+                ),
+            ),
+        ),
+        source_url="https://example.com/fares.json",
+        source_sha256="abc123",
+        cache_status="fresh",
+    )
+    return view_o, view_i, fares
+
+
+def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
+    temp_project_dir, temp_audio_dir, temp_asset_dir, tmp_path, monkeypatch
+):
+    import hashlib
+    from HOF import HOF_Hanover
+
+    monkeypatch.chdir(tmp_path)
+    view_o, view_i, fares = _paired_fare_scenario("8.2")
+    options = GenerationOptions(
+        display_system="Hanover",
+        families=frozenset({"hof", "audio"}),
+        audio_root=temp_audio_dir,
+        asset_root=temp_asset_dir,
+        project_root=temp_project_dir,
+        reviewed_hof_values={},
+    )
+    metadata = {"source_id": "wb", "sha256": "def", "cache_status": "fresh"}
+
+    def run(views, fare_dataset):
+        return run_generation_multi(
+            route_views=views, fare_dataset=fare_dataset, options=options, workbook_metadata=metadata
+        )
+
+    report = run((view_o, view_i), fares)
+    hof_dir = temp_project_dir / "hof"
+
+    db = HOF_Hanover()
+    db.load_from_db(str(hof_dir / "project_hof.db"))
+    for suffix in ("v1", "v2"):
+        reloaded = HOF_Hanover()
+        reloaded.load_from_hof(str(hof_dir / f"project_hof_{suffix}.hof"))
+        assert {s.name for s in reloaded.stopreporter} == {s.name for s in db.stopreporter}
+        assert [d.RTNO for d in reloaded.ddu] == ["101"]
+        raw = {s.name: (s._raw_Outbound_sectionfare, s._raw_Inbound_sectionfare) for s in reloaded.stopreporter}
+        assert raw["Alpha"] == (8.2, -1.0), suffix
+        assert raw["_Alpha"] == (-1.0, -1.0), suffix
+        assert raw["Bravo"] == (5.4, -1.0), suffix
+        assert raw["_Bravo"] == (-1.0, -1.0), suffix
+        assert raw["Gamma"] == (-1.0, -1.0), suffix
+
+    ids = [s.busstopID for s in db.stopreporter]
+    assert len(ids) == len(set(ids))
+    info = db.infosystem[0]
+    by_id = {s.busstopID: s.name for s in db.stopreporter}
+    for lst in (info.busstop_list1_class, info.busstop_list2_class):
+        assert len(lst._busstops) == len(lst.bustops_withid)
+        assert [by_id[i] for i in lst.bustops_withid] == list(lst._busstops)
+
+    sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    stems = {p.stem for p in sound.iterdir()}
+    assert stems == {f"{p}{n}" for p in ("", "_") for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
+

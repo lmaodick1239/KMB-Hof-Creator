@@ -69,6 +69,18 @@ def _resolve_audio_filename(
     
     # Handle URLs - download to temp location
     if filename.startswith(("http://", "https://")):
+        # Check if file with same basename exists in audio_root
+        url_path = filename.split('?')[0]  # Remove query params
+        url_filename = Path(url_path).name
+        if url_filename and audio_root:
+            cand = audio_root / url_filename
+            if cand.is_file():
+                return cand
+            for alt_ext in [".MP3", ".mp3", ".wav", ".WAV"]:
+                cand_alt = cand.with_suffix(alt_ext)
+                if cand_alt.is_file():
+                    return cand_alt
+
         # Create temp file for downloaded audio
         # temp_dir = Path(tempfile.gettempdir()) / "kmb_hof_audio_cache"
         project_root = Path(__file__).resolve().parent.parent

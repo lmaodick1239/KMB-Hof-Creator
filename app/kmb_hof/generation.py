@@ -2149,14 +2149,16 @@ def _fare_summary(
 
                 if on_seq is not None and off_seq is not None:
                     stop_idx = next((i for i, s in enumerate(served_stops) if s.sequence == off_seq), None)
-                    if stop_idx is not None and stop_idx < len(crawler_entry.fares):
+                    offset = 1 if len(crawler_entry.stop_ids) == len(served_stops) + 1 else 0
+                    fare_idx = (stop_idx + offset) if stop_idx is not None else None
+                    if fare_idx is not None and fare_idx < len(crawler_entry.fares):
                         resolved_fares.append({
                             "route_id": route_id,
                             "section_seq": section_seq,
                             "on_seq": on_seq,
                             "off_seq": off_seq,
                             "day_code": 1,
-                            "price": str(crawler_entry.fares[stop_idx]),
+                            "price": str(crawler_entry.fares[fare_idx]),
                             "last_update_date": "",
                         })
                     else:

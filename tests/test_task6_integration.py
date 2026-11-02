@@ -896,8 +896,10 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
         # The DB keeps only the display string for unknown fares, so the exact
         # (outbound, inbound) values, including the -1.0 sentinel, are checked on the text formats.
         raw = {s.name: (s._raw_Outbound_sectionfare, s._raw_Inbound_sectionfare) for s in reloaded.stopreporter}
-        assert raw["Alpha"] == raw["_Alpha"] == (8.2, -1.0), suffix
-        assert raw["Bravo"] == raw["_Bravo"] == (5.4, -1.0), suffix
+        assert raw["Alpha"] == (8.2, -1.0), suffix
+        assert raw["_Alpha"] == (-1.0, -1.0), suffix
+        assert raw["Bravo"] == (5.4, -1.0), suffix
+        assert raw["_Bravo"] == (-1.0, -1.0), suffix
         assert raw["Gamma"] == (-1.0, -1.0), suffix
         for name in ("Delta", "_Delta", "Epsilon", "_Epsilon"):
             assert raw[name] == (-1.0, -1.0), (suffix, name)

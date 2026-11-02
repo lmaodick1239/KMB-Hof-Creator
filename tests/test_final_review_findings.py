@@ -124,14 +124,14 @@ def test_repeated_stop_id_fare_by_occurrence():
     # Should have 4 reporters: 2 occurrences × (autoskip + ordinary)
     assert len(repeated_reporters) == 4, f"Expected 4 reporters for repeated stop, got {len(repeated_reporters)}"
 
-    # Group by sequence occurrence based on fare values
+    # Group by sequence occurrence based on fare values (nonautoskip carries fare)
     # First occurrence (seq 1): outbound fare from 1→4 = 5.0, inbound from 1→1 = N/A (origin)
     # Second occurrence (seq 3): outbound fare from 3→4 = 12.0, inbound from 1→3 = 3.0
     first_occurrence = [sr for sr in repeated_reporters if sr.Outbound_sectionfare == 5.0]
     second_occurrence = [sr for sr in repeated_reporters if sr.Outbound_sectionfare == 12.0]
 
-    assert len(first_occurrence) == 2, f"First occurrence should have 2 variants (autoskip+ordinary), got {len(first_occurrence)}"
-    assert len(second_occurrence) == 2, f"Second occurrence should have 2 variants (autoskip+ordinary), got {len(second_occurrence)}"
+    assert len(first_occurrence) == 1, f"First occurrence should have 1 ordinary variant with fare, got {len(first_occurrence)}"
+    assert len(second_occurrence) == 1, f"Second occurrence should have 1 ordinary variant with fare, got {len(second_occurrence)}"
 
     # Verify inbound fares differ too
     first_inbound = first_occurrence[0].Inbound_sectionfare

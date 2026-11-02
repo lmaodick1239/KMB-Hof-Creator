@@ -213,18 +213,18 @@ def test_opposite_view_stopreporter_fare_resolution():
     # Build stopreporter lookup by name
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
-    # Check that both autoskip and ordinary variants have correct fares
+    # Check that nonautoskip (ordinary) variants carry section fares, while autoskip carries stop name (-1.0)
     # Outbound direction (Y/route_seq=1) uses Outbound_sectionfare
-    assert stops_by_name["_StopA"].Outbound_sectionfare == 10.0
+    assert stops_by_name["_StopA"].Outbound_sectionfare == "_StopA"
     assert stops_by_name["StopA"].Outbound_sectionfare == 10.0
-    assert stops_by_name["_StopB"].Outbound_sectionfare == 6.0
+    assert stops_by_name["_StopB"].Outbound_sectionfare == "_StopB"
     assert stops_by_name["StopB"].Outbound_sectionfare == 6.0
     
     # Inbound direction (Z/route_seq=2) uses Inbound_sectionfare
-    # These are for the opposite view and should NOT be -1.0
-    assert stops_by_name["_StopC"].Inbound_sectionfare == 12.0
+    # These are for the opposite view and should NOT be -1.0 on ordinary variant
+    assert stops_by_name["_StopC"].Inbound_sectionfare == "_StopC"
     assert stops_by_name["StopC"].Inbound_sectionfare == 12.0
-    assert stops_by_name["_StopB"].Inbound_sectionfare == 7.5
+    assert stops_by_name["_StopB"].Inbound_sectionfare == "_StopB"
     assert stops_by_name["StopB"].Inbound_sectionfare == 7.5
 
 

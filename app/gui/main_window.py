@@ -502,7 +502,7 @@ class MainWindow(QMainWindow):
         selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
-            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset)
+            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list)
             
             # Update read-only preview
             if self.textEdit_route_preview:
@@ -577,7 +577,7 @@ class MainWindow(QMainWindow):
         selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
-            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset)
+            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list)
             
             # Update preview
             if self.textEdit_route_preview:

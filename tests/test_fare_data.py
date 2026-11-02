@@ -359,6 +359,38 @@ def test_find_route_fare_supports_government_route_id_with_bound():
     assert find_route_fare(dataset, "101", "O").route_id == "101"
 
 
+def test_find_route_fare_rejects_duplicate_composite():
+    """When multiple records share the same composite route_id-bound key,
+    find_route_fare should reject the ambiguous match instead of returning
+    the first one arbitrarily."""
+    fare_dataset = FareDataset(
+        routes=(
+            RouteFareRecord(
+                route_id="101-O",
+                route_seq=1,
+                full_fare="10.0",
+                section_fares=(),
+            ),
+            RouteFareRecord(
+                route_id="101-O",
+                route_seq=1,
+                full_fare="12.0",
+                section_fares=(),
+            ),
+            RouteFareRecord(
+                route_id="202-I",
+                route_seq=2,
+                full_fare="8.0",
+                section_fares=(),
+            ),
+        )
+    )
+    assert find_route_fare(fare_dataset, route_id="101", bound="O") is None
+    result_unique = find_route_fare(fare_dataset, route_id="202", bound="I")
+    assert result_unique is not None
+    assert result_unique.full_fare == "8.0"
+
+
 def test_fare_route_matches_accepts_bare_and_composite_ids():
     assert fare_route_matches(FareRecord("101", 1, 1, 1, 2, "5.4"), "101", 1)
     assert fare_route_matches(FareRecord("101-O", 1, 1, 1, 2, "5.4"), "101", 1, "101-O")

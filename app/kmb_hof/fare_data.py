@@ -189,7 +189,7 @@ def find_route_fare_list_entry(
                     or (direction != "unknown" and bound_class(entry.bound) == direction)
                     or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b)
                 )
-                and (not origin or entry.origin == origin)
+                and (not origin or entry.origin == origin or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b))
                 and (not destination or entry.destination == destination or (clean_b and entry.destination_tc and _clean_tc(entry.destination_tc) == clean_b))
             )]
             if len(matches) == 1:

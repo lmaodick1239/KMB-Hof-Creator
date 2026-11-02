@@ -10,6 +10,8 @@ from app.kmb_hof.models import (
     FareDataset,
     RouteFareRecord,
     FareRecord,
+    RouteFareList,
+    RouteFareListEntry,
 )
 from app.kmb_hof.route_data import (
     RouteDataError,
@@ -130,6 +132,34 @@ def test_annotation_classification():
     assert view.sequences[1].stop_id == "ATTEN_DELAY"
     assert view.sequences[2].record_kind == "annotation"
     assert view.sequences[2].stop_id == "NOTE_CONSTRUCTION"
+
+
+def test_chained_annotations_with_intermediate_sequence_numbers_are_annotations():
+    """Test chained annotations with non-999 sequence numbers (e.g. NOTEEH0003 at seq=24)."""
+    stops = (
+        StopRecord("EH01E10500", name_en="EASTERN HARBOUR|TUNNEL BBI"),
+        StopRecord("ATTEN10010", name_en="PLEASE HOLD THE|HANDRAIL"),
+        StopRecord("NOTEEH0003", name_en="EASTERN HARBOUR|TUNNEL BBI"),
+        StopRecord("BLANK00001", name_en=""),
+        StopRecord("LE03W12000", name_en="LAM TIN STATION"),
+    )
+    sequences = (
+        SequenceRecord("606", "彩雲豐盛街", "不上耀東", 23, "EH01E10500"),
+        SequenceRecord("606", "彩雲豐盛街", "不上耀東", 999, "ATTEN10010"),
+        SequenceRecord("606", "彩雲豐盛街", "不上耀東", 24, "NOTEEH0003"),
+        SequenceRecord("606", "彩雲豐盛街", "不上耀東", 999, "BLANK00001"),
+        SequenceRecord("606", "彩雲豐盛街", "不上耀東", 25, "LE03W12000"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    service = RouteDataService(dataset)
+
+    view = service.select(RouteSelection("606", "彩雲豐盛街", "不上耀東"))
+
+    assert len(view.stops) == 2
+    assert [s.stop_id for s in view.stops] == ["EH01E10500", "LE03W12000"]
+    assert view.sequences[1].record_kind == "annotation"
+    assert view.sequences[2].record_kind == "annotation"
+    assert view.sequences[3].record_kind == "annotation"
 
 
 def test_section_markers_excluded_from_served_stops():
@@ -568,6 +598,31 @@ def test_section_boundaries_without_fare_data():
     # Should show N/A for fare
     assert len(view.section_boundaries) == 1
     assert view.section_boundaries[0].fare_amount == "N/A"
+
+
+def test_section_boundaries_with_route_fare_list():
+    """Test section boundaries resolve fares from route_fare_list."""
+    stops = (
+        StopRecord("S001", name_en="Stop1"),
+        StopRecord("S002", name_en="Stop2"),
+        StopRecord("S003", name_en="Stop3"),
+    )
+    sequences = (
+        SequenceRecord("101R", "Y", "bus", 1, "S001"),
+        SequenceRecord("101R", "Y", "bus", 998, "SECT100010"),
+        SequenceRecord("101R", "Y", "bus", 2, "S002"),
+        SequenceRecord("101R", "Y", "bus", 3, "S003"),
+    )
+    dataset = Dataset(stops=stops, sequences=sequences)
+    feed = RouteFareList((
+        RouteFareListEntry("101R", "Y", "Stop1", "Stop3", "kmb",
+                          stop_ids=("S001", "S002", "S003"), fares=("10.0", "5.5")),
+    ), "test")
+    service = RouteDataService(dataset)
+    view = service.select(RouteSelection("101R", "Y", "bus"), route_fare_list=feed)
+    assert len(view.section_boundaries) == 1
+    assert view.section_boundaries[0].fare_amount == "$5.5"
+
 
 
 def test_section_boundary_preserves_source_order():
