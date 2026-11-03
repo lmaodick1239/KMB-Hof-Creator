@@ -253,13 +253,13 @@ def get_welcome_stop(route_view: RouteView) -> tuple[str, str] | None:
     )
     if not welcome:
         return None
-    base_id = welcome.start or _announcement_base_stop_id(welcome.stop_id)
-    candidates = [base_id] if base_id else []
-    if welcome.stop_id.endswith(("W", "G")):
-        candidates.append(welcome.stop_id[:-(len(route_view.selection.route) + 1)])
-    stop = next((s for s in route_view.stops if s.stop_id in candidates), None)
+    stop = next((s for s in route_view.stops if s.stop_id == welcome.stop_id), None)
     if stop is None:
-        stop = next((s for s in route_view.stops if s.stop_id == welcome.stop_id), None)
+        base_id = welcome.start or _announcement_base_stop_id(welcome.stop_id)
+        candidates = [base_id] if base_id else []
+        if welcome.stop_id.endswith(("W", "G")):
+            candidates.append(welcome.stop_id[:-(len(route_view.selection.route) + 1)])
+        stop = next((s for s in route_view.stops if s.stop_id in candidates), None)
     if not stop:
         return None
     return stop.name_tc, stop.name_en

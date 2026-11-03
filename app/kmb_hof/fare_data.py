@@ -2,13 +2,15 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+import re
+from difflib import SequenceMatcher
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Sequence
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
-from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord, RouteView, TerminusRecord
+from .models import FareDataset, FareRecord, RouteFareList, RouteFareListEntry, RouteFareRecord, RouteView, TerminusRecord, SequenceRecord, StopRecord
 
 
 DEFAULT_JSON_BUS_URL = "https://static.data.gov.hk/td/routes-fares-geojson/JSON_BUS.json"
@@ -60,7 +62,65 @@ def _clean_tc(text: str) -> str:
     return text.replace("(", "").replace(")", "").replace("（", "").replace("）", "").replace(" ", "").strip()
 
 
+DEFAULT_KMB_STOP_URL = "https://data.etabus.gov.hk/v1/transport/kmb/stop"
+
+
+def _normalize_stop_metadata(raw_bytes: bytes) -> dict[str, StopRecord]:
+    data = json.loads(raw_bytes)
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise FareDataError("Official stop metadata must contain a nonempty data array")
+    stops = {}
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("stop"), str)
+                or not row["stop"] or not isinstance(row.get("name_en"), str)
+                or not isinstance(row.get("name_tc"), str)
+                or not (row["name_en"].strip() or row["name_tc"].strip())):
+            raise FareDataError("Malformed official stop metadata")
+        stop = StopRecord(row["stop"], name_tc=row["name_tc"], name_en=row["name_en"])
+        if stop.stop_id in stops and stops[stop.stop_id] != stop:
+            raise FareDataError("Conflicting official stop metadata")
+        stops[stop.stop_id] = stop
+    return stops
+
+
+def fetch_stop_metadata(
+    url: str = DEFAULT_KMB_STOP_URL,
+    timeout: int = FETCH_TIMEOUT_SECONDS,
+    cache_dir: Path | None = None,
+) -> dict[str, StopRecord]:
+    """Fetch official bilingual stop names, falling back to validated cached bytes."""
+    cache_dir = cache_dir if cache_dir is not None else Path.home() / ".cache" / "kmb-hof-creator"
+    cache_path = _get_cache_path(cache_dir, url)
+    try:
+        raw_bytes = _fetch_url(url, timeout)
+        result = _normalize_stop_metadata(raw_bytes)
+        try:
+            _write_cache(cache_path, url, hashlib.sha256(raw_bytes).hexdigest(), raw_bytes)
+        except OSError:
+            pass  # Read-only cache must not discard successfully validated public data.
+        return result
+    except (OSError, ValueError, FareDataError) as error:
+        try:
+            return _normalize_stop_metadata(_read_cache(cache_path, url).raw_bytes)
+        except (OSError, ValueError, FareDataError):
+            raise FareDataError(f"Unable to fetch official stop metadata: {error}") from error
+
+
 def fetch_route_fare_list(
+    url: str = DEFAULT_ROUTE_FARE_LIST_URL,
+    timeout: int = FETCH_TIMEOUT_SECONDS,
+    cache_dir: Path | None = None,
+) -> RouteFareList:
+    """Load supplemental fares and optional official names; metadata outages are safe."""
+    result = _fetch_route_fare_list(url, timeout, cache_dir)
+    try:
+        return replace(result, stop_metadata=fetch_stop_metadata(timeout=timeout, cache_dir=cache_dir))
+    except FareDataError:
+        return result
+
+
+def _fetch_route_fare_list(
     url: str = DEFAULT_ROUTE_FARE_LIST_URL,
     timeout: int = FETCH_TIMEOUT_SECONDS,
     cache_dir: Path | None = None,
@@ -198,7 +258,7 @@ def find_route_fare_list_entry(
                 count_matches = [m for m in matches if len(m.fares) in (len(stop_ids), len(stop_ids) - 1)]
                 if len(count_matches) == 1:
                     return count_matches[0]
-                return matches[0]
+                return None
 
     return matches[0] if len(matches) == 1 else None
 
@@ -526,6 +586,174 @@ def fare_route_matches(
     }
 
 
+def fare_stop_offset(entry: RouteFareListEntry, sequences: Sequence[SequenceRecord]) -> int | None:
+    """Align ordinary stops with feed stops, including W/G endpoint rows."""
+    served = [seq for seq in sequences if seq.record_kind == "stop"]
+    if len(entry.fares) not in (len(entry.stop_ids), len(entry.stop_ids) - 1) or not served:
+        return None
+    difference = len(entry.stop_ids) - len(served)
+    if difference in (0, 1):
+        return difference
+    if difference == 2:
+        welcome = any(seq.record_kind == "announcement" and seq.sequence == 0
+                      and seq.stop_id.endswith("W") for seq in sequences)
+        thanks = any(seq.record_kind == "announcement" and seq.stop_id.endswith("G")
+                     and seq.sequence > served[-1].sequence for seq in sequences)
+        if welcome and thanks:
+            return 1
+    return None
+
+
+@dataclass(frozen=True)
+class ViewFareResolution:
+    entry: RouteFareListEntry
+    stop_indices: tuple[int, ...] | None
+
+
+def _normalized_stop_name(text: str, chinese: bool = False) -> str:
+    text = re.sub(r"\s*[(（][A-Z]+\d+[)）]\s*$", "", text.upper())
+    text = re.sub(r"[|@>~]", " ", text)
+    if chinese:
+        return re.sub(r"[\s（）()\-]", "", text).replace("巴士總站", "").replace("總站", "")
+    text = re.sub(r"[^A-Z0-9]+", " ", text).strip()
+    return re.sub(r"(?: BUS TERMINUS| BUS TERMINAL| B T| B TERMINUS| TERMINUS)$", "", text)
+
+
+def _stop_similarity(left: StopRecord, right: StopRecord) -> float:
+    scores = []
+    for a, b, chinese in ((left.name_en, right.name_en, False),
+                          (left.name_tc, right.name_tc, True)):
+        a, b = _normalized_stop_name(a, chinese), _normalized_stop_name(b, chinese)
+        if a and b:
+            scores.append(SequenceMatcher(None, a, b, autojunk=False).ratio())
+    return max(scores, default=0.0)
+
+
+def _ordered_fare_paths(entry: RouteFareListEntry, served: Sequence[SequenceRecord],
+                        stops: dict[str, StopRecord], metadata: Mapping[str, StopRecord],
+                        shared_ids: set[str]) -> list[tuple[float, tuple[int, ...]]]:
+    # Collapse only adjacent equivalent platforms. Exact workbook IDs retain their
+    # own platform; otherwise the later boarding platform owns the source fare.
+    groups: list[list[int]] = []
+    keys = []
+    workbook_ids = {seq.stop_id for seq in served}
+    for i, sid in enumerate(entry.stop_ids):
+        stop = metadata.get(sid)
+        key = ((_normalized_stop_name(stop.name_tc, True), _normalized_stop_name(stop.name_en))
+               if stop else None)
+        if (groups and key and any(key) and key == keys[-1]
+                and sid not in workbook_ids
+                and entry.stop_ids[groups[-1][-1]] not in workbook_ids):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+            keys.append(key)
+    states: dict[int, list[tuple[float, tuple[int, ...]]]] = {0: [(0.0, ())]}
+    for seq in served:
+        next_states: dict[int, list[tuple[float, tuple[int, ...]]]] = {}
+        for start, paths in states.items():
+            for j in range(start, len(groups)):
+                i = groups[j][-1]
+                sid = entry.stop_ids[i]
+                if seq.stop_id in shared_ids:
+                    similarity = 1.0 if seq.stop_id == sid else 0.0
+                else:
+                    left, right = stops.get(seq.stop_id), metadata.get(sid)
+                    similarity = _stop_similarity(left, right) if left and right else 0.0
+                if similarity < 0.74:
+                    continue
+                bucket = next_states.setdefault(j + 1, [])
+                bucket.extend((total + similarity - 0.12 * (j - start), path + (i,))
+                              for total, path in paths)
+        states = {end: sorted(set(paths), reverse=True)[:2] for end, paths in next_states.items()}
+    return sorted(((total - 0.12 * (len(groups) - end), path)
+                   for end, paths in states.items() for total, path in paths), reverse=True)[:2]
+
+
+def resolve_view_fares(dataset: RouteFareList, view: RouteView) -> ViewFareResolution | None:
+    """Resolve one entry and occurrence-index map for every production consumer.
+
+    Every ordinary stop must align in order. A 0.74 bilingual pair floor and
+    0.90 route score reject weak matches; the absolute 0.08 margin retains the
+    validated one-extra-stop (0.12) distinction without authorizing tied variants.
+    """
+    served = [seq for seq in view.sequences if seq.record_kind == "stop"]
+    if not served:
+        return None
+    direction = bound_class(view.selection.bound)
+    candidates = [entry for entry in dataset.entries
+                  if entry.route == view.selection.route and entry.operator == "kmb"
+                  and (direction == "unknown" or bound_class(entry.bound) == direction)]
+    ids = tuple(seq.stop_id for seq in served)
+    exact = [entry for entry in candidates if entry.stop_ids == ids]
+    if len(exact) == 1:
+        indices = (tuple(range(len(served))) if len(exact[0].fares) in
+                   (len(served), len(served) - 1) else None)
+        return ViewFareResolution(exact[0], indices)
+    if exact:
+        return None
+    feed_ids = {sid for entry in candidates for sid in entry.stop_ids}
+    shared = set(ids) & feed_ids
+    metadata = dataset.stop_metadata
+    complete = bool(candidates) and all(sid in metadata for entry in candidates for sid in entry.stop_ids)
+    if complete or shared:
+        ranked = []
+        stops = {stop.stop_id: stop for stop in view.stops}
+        for entry in candidates:
+            if len(entry.fares) not in (len(entry.stop_ids), len(entry.stop_ids) - 1):
+                continue
+            for score, indices in _ordered_fare_paths(entry, served, stops, metadata, shared):
+                ranked.append((score, entry, indices))
+        ranked.sort(key=lambda result: result[0], reverse=True)
+        if ranked and ranked[0][0] / len(served) >= 0.90:
+            best = ranked[0]
+            if len(ranked) == 1 or best[0] - ranked[1][0] >= 0.08 - 1e-9:
+                return ViewFareResolution(best[1], best[2])
+        # Complete evidence or shared IDs must not fall through to count guesses.
+        return None
+    entry = _legacy_view_fare_entry(dataset, view)
+    if entry is None:
+        return None
+    offset = fare_stop_offset(entry, view.sequences)
+    indices = tuple(i + offset for i in range(len(served))) if offset is not None else None
+    return ViewFareResolution(entry, indices)
+
+
+def find_view_fare_entry(dataset: RouteFareList, view: RouteView) -> RouteFareListEntry | None:
+    resolution = resolve_view_fares(dataset, view)
+    return resolution.entry if resolution else None
+
+
+def _legacy_view_fare_entry(dataset: RouteFareList, view: RouteView) -> RouteFareListEntry | None:
+    """Metadata-free endpoint/count compatibility, never an arbitrary variant."""
+    served = [seq for seq in view.sequences if seq.record_kind == "stop"]
+    stop_ids = tuple(seq.stop_id for seq in served)
+    entry = find_route_fare_list_entry(dataset, view.selection.route, view.selection.bound, stop_ids=stop_ids)
+    if entry is not None or not served:
+        return entry
+    feed_ids = {stop_id for candidate in dataset.entries
+                if candidate.route == view.selection.route for stop_id in candidate.stop_ids}
+    if set(stop_ids) & feed_ids:
+        return None
+    stops = {stop.stop_id: stop for stop in view.stops}
+    terminal = stops.get(served[-1].stop_id)
+    if terminal is None:
+        return None
+    import re
+
+    def endpoint(text: str) -> str:
+        words = re.sub(r"[^A-Z0-9]+", " ", text.upper()).strip()
+        return re.sub(r"(?: BUS TERMINUS| BUS TERMINAL| B T| B TERMINUS| TERMINUS)$", "", words)
+
+    matches = [entry for entry in dataset.entries
+               if entry.route == view.selection.route and entry.operator == "kmb"
+               and bound_class(view.selection.bound) in ("unknown", bound_class(entry.bound))
+               and endpoint(terminal.name_en) and endpoint(terminal.name_en) == endpoint(entry.destination)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def _fetch_url(url: str, timeout: int) -> bytes:
     """Fetch URL over HTTPS with bounded timeout."""
     if not url.startswith("https://"):
@@ -661,6 +889,11 @@ def _read_cache(cache_path: Path, expected_url: str) -> CacheEntry:
 
         # Read raw bytes
         raw_bytes = f.read()
+
+    if not isinstance(metadata, dict) or not all(
+        isinstance(metadata.get(key), str) for key in ("url", "timestamp", "sha256")
+    ):
+        raise FareDataError("Corrupt cache metadata fields")
 
     # Validate URL
     if metadata.get("url") != expected_url:

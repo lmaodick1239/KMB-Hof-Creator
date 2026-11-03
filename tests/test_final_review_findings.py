@@ -121,8 +121,8 @@ def test_repeated_stop_id_fare_by_occurrence():
     # Find all stopreporters for "Repeated Stop"
     repeated_reporters = [sr for sr in hof.stopreporter if "Repeated Stop" in sr.name]
 
-    # Should have 4 reporters: 2 occurrences × (autoskip + ordinary)
-    assert len(repeated_reporters) == 4, f"Expected 4 reporters for repeated stop, got {len(repeated_reporters)}"
+    # Shared autoskip plus two ordinary entries with distinct fares.
+    assert len(repeated_reporters) == 3
 
     # Group by sequence occurrence based on fare values (nonautoskip carries fare)
     # First occurrence (seq 1): outbound fare from 1→4 = 5.0, inbound from 1→1 = N/A (origin)

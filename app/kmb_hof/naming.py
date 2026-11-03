@@ -313,12 +313,18 @@ def thank_you_name(route: str, code: str) -> str:
     return "#" + trip_key(route, code)
 
 
-def stop_identities(stop: "StopRecord") -> list[tuple[Literal["autoskip", "ordinary"], NamingRecord]]:
-    """A stop's HOF identities in list order (spec section 4).
+def stop_identities(
+    stop: "StopRecord", *, control: bool = False
+) -> list[tuple[Literal["autoskip", "ordinary"], NamingRecord]]:
+    """Return autoskip-only control identities, or the usual served-stop identities.
 
-    The ordinary identity always exists; the autoskip twin ``_<...>`` precedes it
-    only when ``stop.autoskip``. Both carry the same ``display_name``.
+    Served stops retain an ordinary identity and an optional autoskip twin.
+    Control records always use a single autoskip identity with the same page code.
     """
+    if control:
+        return [("autoskip", stop_identity(
+            stop.name_en, stop.name_tc, autoskip=True, fallback_id=stop.stop_id
+        ))]
     ordinary = stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id)
     if not stop.autoskip:
         return [("ordinary", ordinary)]

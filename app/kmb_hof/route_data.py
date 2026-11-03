@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import Literal, Sequence
 
 from .models import Dataset, RouteSelection, RouteView, SequenceRecord, StopRecord, SectionBoundary, FareDataset, TerminusRecord, RouteFareList
-from .fare_data import bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound
+from .fare_data import bound_class, find_route_fare, resolve_view_fares, terminus_bound
 from .naming import hof_display, terminus_code, trip_key
 
 
@@ -14,6 +14,7 @@ def _build_section_boundaries(
     selection: RouteSelection,
     fare_dataset: FareDataset | None = None,
     route_fare_list: RouteFareList | None = None,
+    stops: Sequence[StopRecord] = (),
 ) -> tuple[SectionBoundary, ...]:
     """
     Build section boundary markers from SECT records and fare data.
@@ -34,11 +35,9 @@ def _build_section_boundaries(
     """
     boundaries: list[SectionBoundary] = []
     served = [s for s in classified_sequences if s.record_kind == "stop"]
-    crawler_entry = None
-    if route_fare_list is not None:
-        crawler_entry = find_route_fare_list_entry(
-            route_fare_list, selection.route, selection.bound, stop_ids=tuple(s.stop_id for s in served)
-        )
+    resolution = (resolve_view_fares(route_fare_list, RouteView(
+        selection, tuple(stops), tuple(classified_sequences))) if route_fare_list is not None else None)
+    crawler_entry = resolution.entry if resolution else None
     
     for idx, seq in enumerate(source_order_sequences):
         if seq.record_kind == "section":
@@ -65,9 +64,9 @@ def _build_section_boundaries(
             if fare_amount == "N/A" and crawler_entry is not None and next_stop_seq is not None:
                 stop_idx = next((i for i, s in enumerate(served) if s.sequence == next_stop_seq), None)
                 if stop_idx is not None:
-                    offset = 1 if len(crawler_entry.stop_ids) == len(served) + 1 else 0
-                    fare_idx = stop_idx + offset
-                    if fare_idx < len(crawler_entry.fares):
+                    indices = resolution.stop_indices if resolution else None
+                    fare_idx = indices[stop_idx] if indices is not None else None
+                    if fare_idx is not None and fare_idx < len(crawler_entry.fares):
                         fare_amount = f"${float(crawler_entry.fares[fare_idx]):.1f}"
             
             boundary = SectionBoundary(
@@ -308,7 +307,7 @@ class RouteDataService:
         
         # Build section boundaries using source order for correct association
         section_boundaries = _build_section_boundaries(
-            classified_sequences, source_order_sequences, selection, fare_dataset, route_fare_list
+            classified_sequences, source_order_sequences, selection, fare_dataset, route_fare_list, served_stops
         )
         
         return RouteView(

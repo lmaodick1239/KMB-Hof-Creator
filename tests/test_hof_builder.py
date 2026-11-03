@@ -1133,10 +1133,10 @@ def test_repeated_annotation_records_do_not_cause_duplicate_stopreporter_id():
     )
     result = build_hof_from_route(route_view=view)
     names = [r.name for r in result.hof.stopreporter]
-    assert names.count("PLEASE HOLD THE HANDRAIL") == 1
+    assert names.count("_PLEASE HOLD THE HANDRAIL") == 1
     infosys = result.hof.infosystem[0]
     busstops = infosys.busstop_list1_class._busstops
-    assert busstops.count("PLEASE HOLD THE HANDRAIL") == 2
+    assert busstops.count("_PLEASE HOLD THE HANDRAIL") == 2
 
 
 def test_interleaved_stop_expansion_order():
@@ -1865,7 +1865,7 @@ def test_phth_registered_once_per_hof():
 
 
 def test_infosystem_ids_handle_repeated_stop_names():
-    """Repeated stop names get distinct IDs based on occurrence order."""
+    """Identical repeated stops share one record and ID across occurrences."""
     stops = (
         StopRecord(stop_id="S001", name_en="Terminal"),
         StopRecord(stop_id="S002", name_en="Station A"),
@@ -1889,9 +1889,7 @@ def test_infosystem_ids_handle_repeated_stop_names():
     # Build occurrence-order mapping from stopreporter
     terminal_ids = [r.busstopID for r in result.hof.stopreporter if r.name == "Terminal"]
     
-    # Should have 2 distinct Terminal records with different UUIDs
-    assert len(terminal_ids) == 2
-    assert terminal_ids[0] != terminal_ids[1]
+    assert len(terminal_ids) == 1
     
     # Infosystem IDs should match occurrence order
     info = result.hof.infosystem[0]
@@ -1904,7 +1902,7 @@ def test_infosystem_ids_handle_repeated_stop_names():
     
     # IDs at those positions should match the occurrence-order stopreporter IDs
     assert stop_ids[terminal_positions[0]] == terminal_ids[0]
-    assert stop_ids[terminal_positions[1]] == terminal_ids[1]
+    assert stop_ids[terminal_positions[1]] == terminal_ids[0]
 
 
 def test_phth_not_duplicated_when_reusing_hof():
@@ -1976,12 +1974,12 @@ def test_infosystem_ids_scoped_to_current_route_on_hof_reuse():
     
     # Get second route's Central stopreporter ID
     central_records = [r for r in result2.hof.stopreporter if r.name == "Central"]
-    assert len(central_records) == 2, "Should have 2 Central records after both builds"
-    central_2_record = central_records[1]  # Second occurrence
+    assert len(central_records) == 1, "Matching stops are shared across routes"
+    central_2_record = central_records[0]
     central_2_id = central_2_record.busstopID
     
     # IDs must be different (different stop_id/sequence in salt)
-    assert central_1_id != central_2_id
+    assert central_1_id == central_2_id
     
     # Second route's infosystem should reference the NEW Central record (second occurrence)
     info = result2.hof.infosystem[1]  # Second infosystem entry (route 102)
@@ -2809,8 +2807,8 @@ def test_blank_and_control_rows_stay_in_hof_stoprecords(autoskip):
     result = build_hof_from_route(route_view=view)
 
     names = {record.name for record in result.hof.stopreporter}
-    plain = {"One", "Two", "BLANK00001", "Attention"}
-    assert names == plain | ({"_" + n for n in plain} if autoskip else set())
+    plain = {"One", "Two"}
+    assert names == plain | ({"_" + n for n in plain} if autoskip else set()) | {"_BLANK00001", "_Attention"}
 
 
 def _directional_view(route, bound, stop_ids, route_type="bus", names=None):
@@ -2901,8 +2899,8 @@ def test_same_route_and_bound_under_two_route_types_build_into_one_hof():
         view = _directional_view("202", "Y", ["S1"], route_type=route_type)
         hof = build_hof_from_route(view, termini=view.termini, hof=hof).hof
     welcomes = [r for r in hof.stopreporter if r.name.startswith("~")]
-    assert len(welcomes) == 2
-    assert welcomes[0].busstopID != welcomes[1].busstopID
+    assert len(welcomes) == 1
+    assert hof.infosystem[0].busstop_list1_class.bustops_withid[0] == welcomes[0].busstopID
     _assert_lists_resolve(hof, hof.infosystem[1])
 
 
@@ -3018,7 +3016,7 @@ def test_repeated_stop_and_non_contiguous_sequences_map_fares_per_occurrence():
     result = build_hof_from_route(route_view=view, fare_dataset=dataset, route_fare_list=feed)
 
     records = result.hof.stopreporter
-    assert sorted(r.Outbound_sectionfare for r in records if r.name == "Start") == [5.0, 7.0]
+    assert sorted(r.Outbound_sectionfare for r in records if r.name in ("Start", "Start2")) == [5.0, 7.0]
     assert [r.Outbound_sectionfare for r in records if r.name == "Mid"] == [8.0]
     assert [r.Outbound_sectionfare for r in records if r.name == "End"] == ["End"]
 
@@ -3146,9 +3144,9 @@ def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    assert by_name["BLANK00001"].ChiSeconds == 2
+    assert "BLANK00001" not in by_name
     assert by_name["_BLANK00001"].ChiSeconds == 2
-    assert (by_name["Attention"].ChiSeconds, by_name["Attention"].EngSeconds) == (0, 2)
+    assert (by_name["_Attention"].ChiSeconds, by_name["_Attention"].EngSeconds) == (0, 2)
     assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
 
 
@@ -3222,8 +3220,8 @@ def test_repeated_stop_id_fare_by_occurrence():
     )
     result = build_hof_from_route(route_view=view, fare_dataset=fare_dataset)
     repeated_reporters = [sr for sr in result.hof.stopreporter if "Repeated Stop" in sr.name]
-    assert len(repeated_reporters) == 4
-    # Only nonautoskip variant carries section fare (1 each per occurrence)
+    assert len(repeated_reporters) == 3
+    # Autoskip is shared; ordinary variants retain their distinct fares.
     first_occ = [sr for sr in repeated_reporters if sr.Outbound_sectionfare == 5.0]
     second_occ = [sr for sr in repeated_reporters if sr.Outbound_sectionfare == 12.0]
     assert len(first_occ) == 1
@@ -3291,12 +3289,12 @@ def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_i
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    plain = {"One", "S9", "BLANK00001", "ATTEN10010"}
-    assert set(by_name) == plain | ({"_" + n for n in plain} if autoskip else set())
+    plain = {"One", "S9"}
+    assert set(by_name) == plain | ({"_" + n for n in plain} if autoskip else set()) | {"_BLANK00001", "_ATTEN10010"}
     for name in ("BLANK00001", "ATTEN10010", "_BLANK00001", "_ATTEN10010"):
         if name in by_name:
             assert by_name[name].EngDisplay == ""
-    assert (by_name["BLANK00001"].ChiSeconds, by_name["ATTEN10010"].EngSeconds) == (2, 2)
+    assert (by_name["_BLANK00001"].ChiSeconds, by_name["_ATTEN10010"].EngSeconds) == (2, 2)
     # Spec 10 blank row: an unnamed stop keeps the stop id as its name, and EngDisplay is ""
     assert by_name["S9"].EngDisplay == ""
     _assert_lists_resolve(result.hof, result.hof.infosystem[0])

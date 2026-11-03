@@ -26,7 +26,7 @@ DPIP = GPS / "DPIP_data_Microsoft_JhengHei"
 # Hand-written from the spec for the fixture route below, not derived from the code under test.
 # S001 is autoskip (identities "_Origin" and "Origin"); S002 spans two pages (pagecode "!").
 EXPECTED = {
-    "Sound": [GPS / "Sound" / n for n in ("_Origin.wav", "Origin.wav", "!Mid Gate.wav", "Tai Po Centre.wav")],
+    "Sound": [GPS / "Sound" / n for n in ("_Origin.wav",)],
     "mon": [GPS / "mon" / n for n in ("_Origin.bmp", "Origin.bmp", "!Mid Gate.bmp", "!Mid Gate_2.bmp", "Tai Po Centre.bmp")],
     "6mon": [GPS / "6mon" / n for n in ("_Origin.bmp", "Origin.bmp", "!Mid Gate.bmp", "!Mid Gate_2.bmp", "Tai Po Centre.bmp")],
     "8_words_chi": [
@@ -86,7 +86,6 @@ def test_passes_when_every_file_exists(staged):
     "family, rel, subject",
     [
         ("Sound", EXPECTED["Sound"][0], "S001 (_Origin)"),  # autoskip twin
-        ("Sound", EXPECTED["Sound"][1], "S001 (Origin)"),  # ordinary identity
         ("mon", EXPECTED["mon"][3], "S002 (!Mid Gate)"),  # LED8 page 2
         ("6mon", EXPECTED["6mon"][3], "S002 (!Mid Gate)"),  # LED6 page 2
         ("8_words_chi", EXPECTED["8_words_chi"][3], "S002 (!Mid Gate)"),  # 8w page 2
@@ -163,7 +162,7 @@ def test_long_families_expect_a_second_page_past_41_stops(tmp_path):
 def test_run_generation_reports_a_skipped_file_as_a_failure(tmp_path, monkeypatch):
     """A generator that reports success but writes nothing for one stop is caught (I2), not published silently."""
     def skipping_audio(**kw):
-        if kw["target_path"].stem != "!Mid Gate":
+        if kw["target_path"].stem != "_Origin":
             kw["target_path"].parent.mkdir(parents=True, exist_ok=True)
             kw["target_path"].write_bytes(b"wav")
         return SimpleNamespace(status="complete", output_path=kw["target_path"], warnings=())
@@ -186,8 +185,8 @@ def test_run_generation_reports_a_skipped_file_as_a_failure(tmp_path, monkeypatc
     )
     failed = [i for i in report.items if i.family == "asset_completeness"]
     assert len(failed) == 1 and failed[0].status == "failed"
-    assert "S002 (!Mid Gate)" in failed[0].warnings[0]
-    assert str(project / EXPECTED["Sound"][2]) in failed[0].warnings[0]
+    assert "S001 (_Origin)" in failed[0].warnings[0]
+    assert str(project / EXPECTED["Sound"][0]) in failed[0].warnings[0]
 
 
 # --- review fixes -----------------------------------------------------------------------------

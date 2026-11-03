@@ -98,7 +98,8 @@ def test_route_fare_list_fetch_uses_https_fetcher_and_timeout(monkeypatch):
     monkeypatch.setattr(fare_data, "_fetch_url", lambda url, timeout: (calls.append((url, timeout)) or json.dumps(_route_fare_list_data()).encode()))
     result = fetch_route_fare_list("https://example.test/routes.json", timeout=7)
 
-    assert calls == [("https://example.test/routes.json", 7)]
+    assert calls == [("https://example.test/routes.json", 7),
+                     ("https://data.etabus.gov.hk/v1/transport/kmb/stop", 7)]
     assert result.source_url == "https://example.test/routes.json"
 
 

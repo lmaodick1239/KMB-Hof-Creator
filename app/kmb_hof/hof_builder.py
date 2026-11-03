@@ -10,7 +10,7 @@ from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
-from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, terminus_bound, terminus_owned_by
+from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, find_view_fare_entry, resolve_view_fares, terminus_bound, terminus_owned_by
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
 from .route_data import TerminusIdentityError, disambiguate_termini, terminal_stop
@@ -170,7 +170,8 @@ def _get_full_fare(
         stop_ids = ()
         if view is not None:
             stop_ids = tuple(s.stop_id for s in view.sequences if s.record_kind == "stop")
-        entry = find_route_fare_list_entry(route_fare_list, route_id, bound, stop_ids=stop_ids)
+        entry = (find_view_fare_entry(route_fare_list, view) if view is not None else
+                 find_route_fare_list_entry(route_fare_list, route_id, bound, stop_ids=stop_ids))
         if entry is not None and entry.fares:
             try:
                 return float(entry.fares[0])
@@ -203,22 +204,19 @@ def _supplemental_fares(
     served = [seq for seq in view.sequences if seq.record_kind == "stop" and seq.stop_id in stops]
     if not served:
         return {}, bound
-    entry = find_route_fare_list_entry(
-        route_fare_list,
-        view.selection.route,
-        bound,
-        stop_ids=tuple(seq.stop_id for seq in served),
-    )
-    if entry is None or len(entry.stop_ids) != len(entry.fares) + 1:
+    resolution = resolve_view_fares(route_fare_list, view)
+    if resolution is None:
         return {}, bound
-    if len(entry.stop_ids) not in (len(served), len(served) + 1):
+    entry = resolution.entry
+    if _bound_class(bound) == "unknown":
+        bound = entry.bound
+    indices = resolution.stop_indices
+    if indices is None:
         return {}, bound
-
-    offset = 1 if len(entry.stop_ids) == len(served) + 1 else 0
     fares: dict[tuple[str, int], float] = {}
 
     seq_0 = next((s for s in view.sequences if s.sequence == 0), None)
-    if seq_0 and offset == 1 and len(entry.fares) > 0:
+    if seq_0 and indices and indices[0] > 0 and len(entry.fares) > 0:
         try:
             fares[(seq_0.stop_id, seq_0.sequence)] = float(entry.fares[0])
             if seq_0.start:
@@ -226,8 +224,7 @@ def _supplemental_fares(
         except (TypeError, ValueError):
             pass
 
-    for i, seq in enumerate(served):
-        fare_idx = i + offset
+    for seq, fare_idx in zip((s for s in view.sequences if s.record_kind == "stop"), indices):
         if fare_idx < len(entry.fares):
             try:
                 fares[(seq.stop_id, seq.sequence)] = float(entry.fares[fare_idx])
@@ -569,8 +566,12 @@ def build_hof_from_route(
                     provided_id=phth_uuid
                 )
 
-        # Add stopreporter records for each sequence occurrence
-        # One ordinary identity per occurrence, plus the autoskip twin only when stop.autoskip
+        control_ids = {
+            seq.stop_id
+            for seq in dir1_view.sequences + (dir2_view.sequences if dir2_view else ())
+            if seq.record_kind in ("section", "annotation")
+        }
+        # Control records have only an autoskip identity; served stops retain arrivals.
         for stop_id, dir1_seq, dir2_seq in stop_occurrences:
             stop = stop_lookup.get(stop_id)
             if stop is None:
@@ -596,7 +597,7 @@ def build_hof_from_route(
                 dir2_fare_bound=dir2_fare_bound,
             )
 
-            for kind, identity in naming.stop_identities(stop):
+            for kind, identity in naming.stop_identities(stop, control=stop_id in control_ids):
                 eng_display = identity.display_name
                 # Only nonautoskip (ordinary) stops carry section fares so DDU does not count the same stop twice
                 out_fare = outbound_fare if kind == "ordinary" else -1.0
@@ -768,17 +769,7 @@ def build_hof_from_route(
 
             # Thank-you record: #<route>_<terminus-code>
             thankyou_name = naming.thank_you_name(route_code, terminus_code)
-            thankyou_display = _hof_display(terminus_rec.thank_you_display)
-
-            if not thankyou_display:
-                # Track unresolved if workbook display is missing
-                unresolved.append(UnresolvedField(
-                    field_name="thank_you_display",
-                    context=f"terminus {terminus_code}",
-                    reason="No thank-you display text from workbook",
-                    suggested_value=""
-                ))
-                thankyou_display = thankyou_name  # Fallback to synthetic name
+            thankyou_display = "THANK YOU@FOR TRAVELLING"
 
             thankyou_uuid = generate_busstop_uuid(
                 name=thankyou_name,
@@ -829,14 +820,7 @@ def build_hof_from_route(
                 ))
 
             def get_control_identity(stop: StopRecord) -> tuple[str, naming.NamingRecord]:
-                idents = naming.stop_identities(stop)
-                for k, ident in idents:
-                    if k == "autoskip":
-                        return k, ident
-                for k, ident in idents:
-                    if k == "ordinary":
-                        return k, ident
-                return idents[0]
+                return naming.stop_identities(stop, control=True)[0]
 
             seqs = [s for s in view.sequences if s.record_kind in ("stop", "annotation", "section")]
             n = len(seqs)
@@ -1076,6 +1060,50 @@ def build_hof_from_route(
             busstoplist1_ids=stop_ids_dir1,
             busstoplist2_ids=stop_ids_dir2
         )
+        # Resolve identities only after route lists have their occurrence-specific IDs.
+        reserved_names = {stop.name for stop in hof.stopreporter}
+        used_names = {stop.name for stop in hof.stopreporter[:stopreporter_mark]}
+        canonical = {}
+        replacements = {}
+        retained = []
+        for index, stop in enumerate(hof.stopreporter):
+            base_name = getattr(stop, '_dedup_base_name', stop.name)
+            prefix = base_name[:len(base_name) - len(base_name.lstrip('_!~'))]
+            key = (
+                stop.EngDisplay, prefix, base_name.endswith('!'),
+                base_name if not stop.EngDisplay or stop.comment in ('Welcome', 'Thank You') else None,
+                'dingdong' in base_name.lower(),
+                stop.ChiSeconds, stop.EngSeconds, stop.ManSeconds,
+                stop._raw_Outbound_sectionfare, stop._raw_Inbound_sectionfare,
+                stop.comment,
+            )
+            existing = canonical.get(key)
+            if index < stopreporter_mark:
+                canonical.setdefault(key, stop)
+                continue
+            if existing is None:
+                stop._dedup_base_name = base_name
+                candidate = base_name
+                number = 2
+                while candidate in used_names or (candidate != base_name and candidate in reserved_names):
+                    candidate = f'{base_name}{number}'
+                    number += 1
+                stop.name = candidate
+                used_names.add(candidate)
+                canonical[key] = stop
+                retained.append(stop)
+                existing = stop
+            replacements[stop.busstopID] = (existing.name, existing.busstopID)
+
+        for info in hof.infosystem[infosystem_mark:]:
+            for stop_list in (info.busstop_list1_class, info.busstop_list2_class):
+                resolved = [
+                    replacements.get(stop_id, (stop_name, stop_id))
+                    for stop_name, stop_id in zip(stop_list.db_export, stop_list.bustops_withid)
+                ]
+                stop_list.busstops = [name for name, _ in resolved]
+                stop_list.bustops_withid = [stop_id for _, stop_id in resolved]
+        hof.stopreporter[stopreporter_mark:] = retained
     except BaseException:
         del hof.termini[termini_mark:]
         del hof.stopreporter[stopreporter_mark:]

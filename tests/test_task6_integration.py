@@ -764,11 +764,9 @@ def test_run_generation_multi_assets_are_unique_with_seed_and_end_pages(
     for family in ("LONG_route", "LONG_base_color", "LONG_dot", "LONG_stop_list"):
         assert (dpip / family / f"{trip_key}.png").exists()
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
-    stems = {p.stem for p in sound.iterdir()}
-    # Spec 3.3: stem == HOF name; Origin has one ">" in name_tc -> pagecode "!"
-    # Spec 4: the default (unmarked) run writes one file per stop and no "_" twins.
-    plain = {"!Origin Gate", "Tai Po Centre"}
-    assert stems == plain | ({"_" + n for n in plain} if autoskip else set())
+    stems = {p.stem for p in sound.iterdir()} if sound.exists() else set()
+    # Audio is exported only for autoskip identities, preserving the page code.
+    assert stems == ({"_!Origin Gate", "_Tai Po Centre"} if autoskip else set())
     hof_names = {s.name for s in build_hof_from_route(view()).hof.stopreporter}
     assert stems <= hof_names
 
@@ -937,7 +935,7 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     # Assets: every generated Sound stem is a HOF record name.
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     stems = {p.stem for p in sound.iterdir()}
-    assert stems == {f"{p}{n}" for p in ("", "_") for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
+    assert stems == {f"_{n}" for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
     assert stems <= set(stops)
 
     # Manifest: hashes match published bytes; asset rows carry their view's route/bound/type.

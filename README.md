@@ -5,10 +5,13 @@ A GUI application for generating Hanover and Gorba HOF (IBIS) files for KMB bus 
 ## Features
 
 - **Route Management**: Load KMB route data from Excel workbook or cached copies
-- **HOF Generation**: Create Hanover or Gorba format HOF files with automatic ERIC encoding
+- **HOF Generation**: Create Hanover or Gorba format HOF files with automatic ERIC encoding. Generated bus stops with matching `EngDisplay` and all three audio durations share an entry when their autoskip/display markers, section fares, and comments also match. Distinct variants receive numeric name suffixes starting at `2`; route references follow the resolved names and IDs while displayed text stays unchanged. This also applies across routes accumulated in one generated HOF; importing and editing existing HOFs is unchanged.
 - **Fare Integration**: Automatic fare resolution from GeoJSON sources with section-level pricing
 - **Texture Generation**: Generate 9 different display textures (DPIP Basic, DPIP Long, LED)
-- **Audio Processing**: Multi-language audio with FFmpeg-powered normalization and timing preservation
+- **Audio Processing**: Multi-language audio with FFmpeg-powered normalization and timing preservation. Stop audio is exported only for autoskip identities, not ordinary arrival variants. Welcome and thank-you announcements are also exported using their HOF trip identities (`~<trip key>.wav` and `#<trip key>.wav`).
+- **Control Records (998/999)**: Section and annotation records use only autoskip HOF identities. LED8, LED6, and DPIP 8-word textures follow the same paging rules as ordinary stops, including `@`, `|`, `>`, and the six-word-only `~` separator.
+- **Welcome Screens**: Welcome textures prefer the exact W announcement record over the starting stop, retaining the existing trip identity for filenames. Generated English thank-you records display `THANK YOU@FOR TRAVELLING`.
+- **DDU Ordering**: Multi-route exports group by service variant in first-selected order. Opposite directions pair only within the same route and variant; unpaired variants remain separate, with destination strings unchanged.
 - **Unresolved Field Review**: Interactive review and resolution of missing or ambiguous data
 - **Comprehensive Manifest**: JSON output tracking every generated item with status and metadata
 
@@ -149,7 +152,7 @@ The application requires a KMB route/stop workbook in Excel format:
 
 ### Fare Data
 
-- **Automatic Full Fare**: Approved JSON_BUS GeoJSON supplies route full fare automatically
+- **Automatic Full Fare**: Approved JSON_BUS GeoJSON supplies route full fare automatically. The supplemental route feed can resolve destination aliases using the actual terminal stop when stop IDs use different namespaces. Fare alignment includes origin and terminal stops represented by W/G announcement rows, so their absence from the ordinary-stop list does not discard section fares. Other stop-count mismatches remain unresolved.
 - **Section Fares**: Section-level pricing resolves **only when** a separately approved or user-configured FARE source is provided. The GeoJSON source does **not** supply section FARE records.
 - **Unresolved Section Fares**: When section FARE source is unavailable, manifest records section fares as unresolved and UI review is required before HOF export
 - **Manual Review**: Unresolved fares can be reviewed and corrected in the UI
@@ -199,6 +202,10 @@ Generated outputs follow this structure:
 - Thank-you messages use `#<route>_<terminus-code>` (e.g., "#31_SL")
 
 **OMSI Integration**: The `GX7767Electronics/GX7767_GPSHoilun/` structure matches the paths expected by the GX7767 electronics scripts (`GPShoilun.osc`). Old generic `led8/` and `dpip_3stop/` folders are not generated.
+
+**Fare matching**: Supplemental route fares use official KMB bilingual stop metadata, fetched with a bounded timeout and a validated last-known-good cache in `~/.cache/kmb-hof-creator/` (or the supplied cache directory). Exact stop IDs take precedence. When workbook IDs differ, normalized English/Traditional Chinese names are aligned in route order with stdlib `SequenceMatcher`; every stop must match, with a 0.74 pair floor, 0.90 route score, and 0.08 margin over alternative alignments. This distinguishes normal/via-stop variants and endpoint aliases without choosing the first feed variant. Only consecutive equivalent platforms are grouped; their later platform supplies the fare, unless an exact workbook platform ID identifies an earlier platform. Source zero fares and missing terminal fares remain unchanged. HOF fares, full-fare selection, manifest sections, and route boundary fares share this resolution. Ambiguous matches remain unresolved; metadata outages retain safe unambiguous legacy endpoint/count matching. No manual fare window is added.
+
+For local verification of all 13 workbook variants (681, 680, 968, 263, 249X), set `KMB_FARE_WORKBOOK` and run `python -m pytest tests/test_cached_fare_integration.py`. Optionally set `KMB_FARE_FEED` to raw public route-fare JSON and `KMB_STOP_METADATA` to official API JSON or an ID-keyed metadata object for offline verification. Audio fields are blanked during this check; the workbook stays local.
 
 ## Templates and Fonts
 

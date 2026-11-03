@@ -109,6 +109,7 @@ class RouteFareListEntry:
 class RouteFareList:
     entries: tuple[RouteFareListEntry, ...]
     source_url: str
+    stop_metadata: Mapping[str, StopRecord] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

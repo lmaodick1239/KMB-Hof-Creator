@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from .audio import AudioAssemblyResult, assemble_audio
-from .fare_data import fare_route_matches, find_route_fare, find_route_fare_list_entry
+from .fare_data import fare_route_matches, find_route_fare, resolve_view_fares
 from . import naming
 from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
@@ -162,12 +162,12 @@ def _disambiguated_views(route_views: tuple[RouteView, ...]) -> tuple[RouteView,
 def _served_hof_stop_names(
     route_view: RouteView, include_controls: bool = False, include_blank: bool = True
 ) -> list[tuple[StopRecord, str]]:
-    """Return each served stop with its HOF identity names: ordinary, plus the autoskip twin only when ``stop.autoskip``."""
+    """Return served-stop identities and optionally autoskip-only control identities."""
     stops = {stop.stop_id: stop for stop in route_view.stops}
     kinds = ("stop",)
     if include_controls:
         stops.update({stop.stop_id: stop for stop in route_view.control_stops})
-        kinds = ("stop", "annotation")
+        kinds = ("stop", "annotation", "section")
     result = []
     seen = set()
     for sequence in route_view.sequences:
@@ -179,7 +179,7 @@ def _served_hof_stop_names(
         if sequence.record_kind == "annotation" and not include_blank:
             if stop.stop_id.startswith("BLANK") or not (stop.name_tc.strip() or stop.name_en.strip()):
                 continue
-        for _, identity in naming.stop_identities(stop):
+        for _, identity in naming.stop_identities(stop, control=sequence.record_kind != "stop"):
             name = identity.name
             key = (stop.stop_id, name)
             if key not in seen:
@@ -331,6 +331,8 @@ def _expected_assets(
 
     def stop_files(asset_family: str, with_controls: bool, pages_of, with_blank: bool = True) -> None:
         for stop, name, stem in _unique_asset_targets(route_view, include_controls=with_controls, include_blank=with_blank):
+            if asset_family == "Sound" and not name.startswith("_"):
+                continue
             base = runtime_asset_path(asset_family, stem, root)
             for page in pages_of(stop, name):
                 expected.append((f"stop {stop.stop_id} ({name})", asset_family, _page_path(base, page)))
@@ -342,6 +344,9 @@ def _expected_assets(
 
     if "audio" in families:
         stop_files("Sound", True, lambda stop, name: [1], with_blank=True)
+        for stop, name, stem in _announcement_audio_targets(route_view):
+            expected.append((f"announcement {stop.stop_id} ({name})", "Sound",
+                             runtime_asset_path("Sound", stem, root)))
     if "led8" in families:
         stop_files("mon", True, led(False), with_blank=False)
     if "led6" in families:
@@ -469,6 +474,21 @@ def _compute_file_hash(path: Path) -> str:
     return sha256.hexdigest()
 
 
+def _announcement_audio_targets(route_view: RouteView) -> list[tuple[StopRecord, str, str]]:
+    key = get_trip_key(route_view)
+    if key is None:
+        return []
+    stops = {stop.stop_id: stop for stop in route_view.stops}
+    targets = []
+    for suffix, prefix in (("W", "~"), ("G", "#")):
+        sequence = next((seq for seq in route_view.sequences
+                         if seq.record_kind == "announcement" and seq.stop_id.endswith(suffix)), None)
+        if sequence is not None and sequence.stop_id in stops:
+            name = prefix + key
+            targets.append((stops[sequence.stop_id], name, naming.asset_stem(name)))
+    return targets
+
+
 def _run_audio_family(
     route_view: RouteView,
     audio_root: Path,
@@ -486,7 +506,10 @@ def _run_audio_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True):
+    targets = [target for target in _unique_asset_targets(route_view, include_controls=True)
+               if target[1].startswith("_")]
+    targets.extend(_announcement_audio_targets(route_view))
+    for stop, runtime_name, output_stem in targets:
         target_path = runtime_asset_path("Sound", output_stem, staging_dir)
         try:
             audio_result = assemble_audio(
@@ -1742,7 +1765,10 @@ def run_generation_multi(
                 if all_results[index].selection is None:
                     all_results[index] = replace(all_results[index], selection=selection)
 
-        for route_view in route_views:
+        variant_order = {variant: index for index, variant in enumerate(
+            dict.fromkeys(view.selection.route_type for view in route_views)
+        )}
+        for route_view in sorted(route_views, key=lambda view: variant_order[view.selection.route_type]):
             view_start = len(all_results)
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
             trip_ok = id(route_view) not in trip_blocked
@@ -2122,14 +2148,8 @@ def _fare_summary(
     served_stops = [seq for seq in route_view.sequences if seq.record_kind == "stop"]
 
     # 1. Primary: crawler feed (RouteFareList)
-    crawler_entry = None
-    if route_fare_list is not None:
-        crawler_entry = find_route_fare_list_entry(
-            route_fare_list,
-            route_view.selection.route,
-            route_view.selection.bound,
-            stop_ids=tuple(s.stop_id for s in served_stops),
-        )
+    resolution = resolve_view_fares(route_fare_list, route_view) if route_fare_list is not None else None
+    crawler_entry = resolution.entry if resolution else None
 
     if crawler_entry is not None and crawler_entry.fares:
         full_fare = str(crawler_entry.fares[0])
@@ -2147,10 +2167,17 @@ def _fare_summary(
                         off_seq = next_seq.sequence
                         break
 
+                indices = resolution.stop_indices if resolution else None
+                if indices is None:
+                    unresolved_fares.append({
+                        "route_id": route_id, "section_seq": section_seq,
+                        "on_seq": on_seq, "off_seq": off_seq,
+                        "reason": "Crawler stop mapping does not align with workbook; section fare requires review",
+                    })
+                    continue
                 if on_seq is not None and off_seq is not None:
                     stop_idx = next((i for i, s in enumerate(served_stops) if s.sequence == off_seq), None)
-                    offset = 1 if len(crawler_entry.stop_ids) == len(served_stops) + 1 else 0
-                    fare_idx = (stop_idx + offset) if stop_idx is not None else None
+                    fare_idx = indices[stop_idx] if stop_idx is not None else None
                     if fare_idx is not None and fare_idx < len(crawler_entry.fares):
                         resolved_fares.append({
                             "route_id": route_id,

@@ -200,7 +200,7 @@ def test_run_generation_success_audio_only(
     
     assert report.run_id
     assert report.selection.route == "101"
-    assert len(report.items) == 4  # Both runtime identities are assembled per stop
+    assert len(report.items) == 2  # Only autoskip identities need audio
     
     # Check manifest exists
     assert report.manifest_path.exists()
@@ -213,15 +213,15 @@ def test_run_generation_success_audio_only(
     assert manifest["route"] == "101"
     assert manifest["bound"] == "O"
     assert manifest["enabled_families"] == ["audio"]
-    assert len(manifest["output_items"]) == 4
+    assert len(manifest["output_items"]) == 2
     
     # Check audio files published to OMSI runtime path structure
     sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     assert sound_dir.exists()
-    assert (sound_dir / "Central Ferry Pier.wav").exists()
-    assert (sound_dir / "Central Ferry Pier.wav").exists()
-    assert (sound_dir / "Admiralty Station.wav").exists()
-    assert (sound_dir / "Admiralty Station.wav").exists()
+    assert (sound_dir / "_Central Ferry Pier.wav").exists()
+    assert (sound_dir / "_Central Ferry Pier.wav").exists()
+    assert (sound_dir / "_Admiralty Station.wav").exists()
+    assert (sound_dir / "_Admiralty Station.wav").exists()
 
 
 def test_hof_runtime_markers_are_preserved_in_generated_sound_and_mon_paths(
@@ -239,7 +239,7 @@ def test_hof_runtime_markers_are_preserved_in_generated_sound_and_mon_paths(
     run_generation(sample_route_view, sample_fare_dataset, options, workbook_metadata)
 
     runtime_root = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun"
-    assert (runtime_root / "Sound" / "Central Ferry Pier.wav").exists()
+    assert (runtime_root / "Sound" / "_Central Ferry Pier.wav").exists()
 
 
 def test_run_generation_passes_route_fare_list_to_hof_builder(
@@ -510,8 +510,8 @@ def test_run_generation_partial_item_publishing(
     
     # Check audio files still published to OMSI runtime path
     sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
-    assert (sound_dir / "Central Ferry Pier.wav").exists()
-    assert (sound_dir / "Admiralty Station.wav").exists()
+    assert (sound_dir / "_Central Ferry Pier.wav").exists()
+    assert (sound_dir / "_Admiralty Station.wav").exists()
     
     # Check manifest records partial status
     with open(report.manifest_path, encoding="utf-8") as f:
@@ -688,7 +688,7 @@ def test_run_generation_missing_assets_fails_texture_families(
     
     # Check audio items succeeded
     audio_items = [item for item in report.items if item.family == "audio"]
-    assert len(audio_items) == 4
+    assert len(audio_items) == 2
     assert all(item.status in ("complete", "partial") for item in audio_items)
     
     # Check texture families failed with asset errors
@@ -1399,7 +1399,7 @@ def test_run_generation_multi_texture_families_separate(
     
     # Check audio items for both routes
     audio_items = [item for item in report.items if item.family == "audio"]
-    assert len(audio_items) == 4  # Autoskip and ordinary HOF identities per stop
+    assert len(audio_items) == 2  # Only autoskip HOF identities need audio
     
     # Check long color items (one per route)
     long_color_items = [item for item in report.items if item.family == "dpip_long_color"]
@@ -1408,8 +1408,8 @@ def test_run_generation_multi_texture_families_separate(
     # Check outputs published to OMSI runtime path
     sound_dir = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     assert sound_dir.exists()
-    assert (sound_dir / "Central Ferry Pier.wav").exists()
-    assert (sound_dir / "Admiralty Station.wav").exists()
+    assert (sound_dir / "_Central Ferry Pier.wav").exists()
+    assert (sound_dir / "_Admiralty Station.wav").exists()
 
 
 def test_run_generation_multi_manifest_route_level_fares(
@@ -2117,7 +2117,7 @@ def test_failed_publication_is_not_reported_as_current_output(
     options = _audio_options(temp_project_dir, temp_audio_dir, temp_asset_dir)
     kwargs = dict(route_view=sample_route_view, fare_dataset=sample_fare_dataset, options=options, workbook_metadata=workbook_metadata)
     run_generation(**kwargs)
-    previous = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "Central Ferry Pier.wav"
+    previous = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "_Central Ferry Pier.wav"
     assert previous.exists()
     previous_bytes = previous.read_bytes()
 
@@ -2356,5 +2356,5 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
 
     sound = temp_project_dir / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
     stems = {p.stem for p in sound.iterdir()}
-    assert stems == {f"{p}{n}" for p in ("", "_") for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
+    assert stems == {f"_{n}" for n in ("Alpha", "Bravo", "Gamma", "Delta", "Epsilon")}
 

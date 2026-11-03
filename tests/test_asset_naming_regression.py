@@ -363,13 +363,13 @@ class TestRuntimeAssetStems:
         monkeypatch.setattr(generation, "assemble_audio", fake)
         return stems
 
-    def test_autoskip_and_ordinary_audio_stems_are_distinct(self, tmp_path, monkeypatch):
+    def test_audio_omits_ordinary_identity(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
 
         stems = self._capture_audio(monkeypatch)
         view = _stem_view([StopRecord("S001", name_tc="一", name_en="Pier|Gate", autoskip=True)])
         generation._run_audio_family(view, tmp_path, tmp_path)
-        assert stems == ["_Pier Gate", "Pier Gate"]
+        assert stems == ["_Pier Gate"]
 
     def test_one_audio_output_per_semantic_identity(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
@@ -380,7 +380,7 @@ class TestRuntimeAssetStems:
             StopRecord("S002", name_tc="二", name_en="Pier", autoskip=True),
         ])
         generation._run_audio_family(view, tmp_path, tmp_path)
-        assert stems == ["_Pier", "Pier"]
+        assert stems == ["_Pier"]
 
     def test_welcome_stem_follows_trip_identity_not_welcome_text(self, tmp_path, monkeypatch):
         from app.kmb_hof import generation
@@ -484,8 +484,8 @@ class TestStemCollisionsAndTripKeys:
         ])
         results = generation._run_audio_family(view, tmp_path, tmp_path)
         # A reserved name falls back to its stop id (spec 3.3), which here is another stop's identity
-        assert stems == ["S001"]
-        assert [r.status for r in results] == ["complete"]
+        assert stems == []
+        assert results == []
         conflicts = generation._stem_conflicts(view)
         assert [(r.family, r.status, r.item_key) for r in conflicts] == [("asset_stem", "failed", "31_O_bus:S002:S001")]
         assert "S001" in conflicts[0].warnings[0] and "S002" in conflicts[0].warnings[0]
