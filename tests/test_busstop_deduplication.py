@@ -25,7 +25,13 @@ def test_generated_duplicates_share_entry_and_route_reference(display_system):
 
 @pytest.mark.parametrize("field", ["ChiSeconds", "EngSeconds", "ManSeconds"])
 def test_duration_variants_are_numbered_and_reused(monkeypatch, field):
-    monkeypatch.setattr("app.kmb_hof.hof_builder._audio_seconds", lambda audio, root, name, stop, unresolved: 4 if name == field and stop.stop_id == "S1" else 3)
+    monkeypatch.setattr(
+        "app.kmb_hof.hof_builder._audio_seconds",
+        lambda stop, root, unresolved: tuple(
+            4 if name == field and stop.stop_id == "S1" else 3
+            for name in ("ChiSeconds", "EngSeconds", "ManSeconds")
+        ),
+    )
     hof = build_hof_from_route(make_view("1", ("Central", "Central", "Central2"))).hof
     assert [s.name for s in hof.stopreporter] == ["Central", "Central3", "Central2"]
     assert [s.EngDisplay for s in hof.stopreporter] == ["Central", "Central", "Central2"]

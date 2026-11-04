@@ -191,6 +191,11 @@ def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
         return None, 0.0
 
 
+def _padded_language_duration_ms(duration_sec: float) -> int:
+    """Duration of a Cantonese/English slot, including its trailing silence."""
+    return round(duration_sec * 1000) // 1000 * 1000 + 2000
+
+
 def assemble_audio(
     cantonese_file: str,
     english_file: str,
@@ -203,9 +208,9 @@ def assemble_audio(
     
     Matches try.py timing behavior:
     - 1000ms leading silence
-    - Cantonese clip + 4ms + inter-language silence (round Cantonese up to next second + 2000ms)
-    - English clip + 4ms + inter-language silence (round English up to next second + 2000ms)
-    - Mandarin clip + 4ms
+    - Cantonese and English slots: floor(clip milliseconds / 1000) + 2 seconds each
+    - Mandarin clip without trailing padding
+    - Legacy +4 dB gain operations (these do not add milliseconds)
     
     Inserts silence for missing language clips, marks result partial.
     
@@ -259,19 +264,15 @@ def assemble_audio(
         mandarin_seg = AudioSegment.silent(duration=0)
         mandarin_dur = 0.0
     
-    # Calculate inter-language silences (match try.py lines 160-163)
-    # Formula: ((duration_ms) // 1000 * 1000) - duration_ms + 2000
-    # This rounds DOWN to previous second boundary, adds remaining to next + 2000ms
-    canton_silence_ms = ((canton_dur * 1000) // 1000) * 1000 - (canton_dur * 1000) + 2000
-    english_silence_ms = ((english_dur * 1000) // 1000) * 1000 - (english_dur * 1000) + 2000
+    canton_silence_ms = _padded_language_duration_ms(canton_dur) - round(canton_dur * 1000)
+    english_silence_ms = _padded_language_duration_ms(english_dur) - round(english_dur * 1000)
     
     # Create silence segments
     leading_silence = AudioSegment.silent(duration=1000)  # 1000ms lead
     canton_inter_silence = AudioSegment.silent(duration=int(canton_silence_ms))
     english_inter_silence = AudioSegment.silent(duration=int(english_silence_ms))
     
-    # Assemble: leading + canton + 4ms + silence + english + 4ms + silence + mandarin + 4ms
-    # Note: AudioSegment + int adds milliseconds
+    # Preserve legacy gain: AudioSegment + int applies dB, not milliseconds.
     try:
         combined = (
             leading_silence

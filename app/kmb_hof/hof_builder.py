@@ -286,29 +286,58 @@ def _resolve_fares_for_stop_occurrence(
 
 
 def _audio_seconds(
-    filename: str,
-    audio_root: Path | None,
-    field_name: str,
     stop: StopRecord,
+    audio_root: Path | None,
     unresolved: list[UnresolvedField],
-) -> int:
-    if not audio_root or not filename:
-        return 0
-    try:
-        segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
-    except AudioValidationError as exc:
-        reason = str(exc)
-    else:
-        if segment is not None:
-            return int(duration)
-        reason = f"Audio file not found: {filename}"
-    unresolved.append(UnresolvedField(
-        field_name=field_name,
-        context=f"stop {stop.stop_id} ({stop.name_en})",
-        reason=reason,
-        suggested_value="0"
-    ))
-    return 0
+) -> tuple[int, int, int]:
+    """Match exported WAV slots, preserving zero for unavailable languages."""
+    from math import ceil
+    from .audio import _padded_language_duration_ms
+
+    durations = [0.0, 0.0, 0.0]
+    available = [False, False, False]
+    if not audio_root:
+        return (0, 0, 0)
+    for index, (filename, field_name) in enumerate(zip(
+        (stop.audio_tc, stop.audio_en, stop.audio_pth),
+        ("ChiSeconds", "EngSeconds", "ManSeconds"),
+    )):
+        if not filename:
+            continue
+        try:
+            segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+        except AudioValidationError as exc:
+            reason = str(exc)
+        else:
+            if segment is not None:
+                durations[index] = duration
+                available[index] = True
+                continue
+            reason = f"Audio file not found: {filename}"
+        unresolved.append(UnresolvedField(
+            field_name=field_name,
+            context=f"stop {stop.stop_id} ({stop.name_en})",
+            reason=reason,
+            suggested_value="0"
+        ))
+
+    slots_ms = [
+        1000 + _padded_language_duration_ms(durations[0]),
+        _padded_language_duration_ms(durations[1]),
+        ceil(durations[2] * 1000),
+    ]
+    seconds = [0, 0, 0]
+    pending_ms = 0
+    last_available = None
+    for index, slot_ms in enumerate(slots_ms):
+        pending_ms += slot_ms
+        if available[index]:
+            seconds[index] = ceil(pending_ms / 1000)
+            pending_ms = 0
+            last_available = index
+    if last_available is not None:
+        seconds[last_available] += ceil(pending_ms / 1000)
+    return tuple(seconds)
 
 
 def build_hof_from_route(
@@ -578,9 +607,7 @@ def build_hof_from_route(
                 warnings.append(f"Stop {stop_id} not found in dataset")
                 continue
 
-            chi_seconds = _audio_seconds(stop.audio_tc, audio_root, "ChiSeconds", stop, unresolved)
-            eng_seconds = _audio_seconds(stop.audio_en, audio_root, "EngSeconds", stop, unresolved)
-            man_seconds = _audio_seconds(stop.audio_pth, audio_root, "ManSeconds", stop, unresolved)
+            chi_seconds, eng_seconds, man_seconds = _audio_seconds(stop, audio_root, unresolved)
 
             # Resolve fares for this specific occurrence using the helper
             outbound_fare, inbound_fare = _resolve_fares_for_stop_occurrence(
@@ -705,14 +732,8 @@ def build_hof_from_route(
             thankyou_stop = _get_thankyou_stop_for_view(rec_view, route_code)
 
             if welcome_stop is not None:
-                welcome_chi_seconds = _audio_seconds(
-                    welcome_stop.audio_tc, audio_root, "ChiSeconds", welcome_stop, unresolved
-                )
-                welcome_eng_seconds = _audio_seconds(
-                    welcome_stop.audio_en, audio_root, "EngSeconds", welcome_stop, unresolved
-                )
-                welcome_man_seconds = _audio_seconds(
-                    welcome_stop.audio_pth, audio_root, "ManSeconds", welcome_stop, unresolved
+                welcome_chi_seconds, welcome_eng_seconds, welcome_man_seconds = _audio_seconds(
+                    welcome_stop, audio_root, unresolved
                 )
             else:
                 welcome_chi_seconds = 0
@@ -753,14 +774,8 @@ def build_hof_from_route(
                 )
 
             if thankyou_stop is not None:
-                thankyou_chi_seconds = _audio_seconds(
-                    thankyou_stop.audio_tc, audio_root, "ChiSeconds", thankyou_stop, unresolved
-                )
-                thankyou_eng_seconds = _audio_seconds(
-                    thankyou_stop.audio_en, audio_root, "EngSeconds", thankyou_stop, unresolved
-                )
-                thankyou_man_seconds = _audio_seconds(
-                    thankyou_stop.audio_pth, audio_root, "ManSeconds", thankyou_stop, unresolved
+                thankyou_chi_seconds, thankyou_eng_seconds, thankyou_man_seconds = _audio_seconds(
+                    thankyou_stop, audio_root, unresolved
                 )
             else:
                 thankyou_chi_seconds = 0

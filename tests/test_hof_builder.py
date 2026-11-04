@@ -3090,6 +3090,45 @@ def _audio_view(stops, control_stops=()):
                      sequences=sequences, control_stops=tuple(control_stops))
 
 
+@pytest.mark.parametrize(
+    ("durations_ms", "expected"),
+    [
+        ((1500, 2300, 1800), (4, 4, 2)),
+        ((2000, 2000, 2000), (5, 4, 2)),
+        ((400, 600, 200), (3, 2, 1)),
+        ((None, 2300, 1800), (0, 7, 2)),
+        ((1500, None, 1800), (4, 0, 4)),
+        ((1500, None, None), (6, 0, 0)),
+        ((None, 2300, None), (0, 7, 0)),
+        ((None, None, 1800), (0, 0, 7)),
+        ((None, None, None), (0, 0, 0)),
+    ],
+)
+def test_hof_seconds_include_exported_silence(tmp_path, durations_ms, expected):
+    import math
+    import wave
+    from app.kmb_hof.audio import assemble_audio
+
+    filenames = []
+    for language, duration in zip(("tc", "en", "pth"), durations_ms):
+        filename = f"{language}.wav" if duration is not None else ""
+        if filename:
+            _wav(tmp_path / filename, duration)
+        filenames.append(filename)
+    stop = StopRecord("S1", name_en="Timing", audio_tc=filenames[0],
+                      audio_en=filenames[1], audio_pth=filenames[2])
+    result = build_hof_from_route(_audio_view((stop,)), audio_root=tmp_path)
+    record = next(r for r in result.hof.stopreporter if r.name == "Timing")
+    actual = (record.ChiSeconds, record.EngSeconds, record.ManSeconds)
+    assert actual == expected
+    if any(filenames):
+        audio = assemble_audio(*filenames, tmp_path, target_path=tmp_path / "combined.wav")
+        with wave.open(str(audio.output_path)) as wav:
+            duration_sec = wav.getnframes() / wav.getframerate()
+        assert sum(actual) == math.ceil(duration_sec)
+
+
+
 def test_invalid_audio_degrades_only_its_field(tmp_path):
     _wav(tmp_path / "en.wav")
     _wav(tmp_path / "tc2.wav")
@@ -3101,8 +3140,8 @@ def test_invalid_audio_degrades_only_its_field(tmp_path):
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    assert (by_name["One"].ChiSeconds, by_name["One"].EngSeconds) == (0, 2)
-    assert (by_name["Two"].ChiSeconds, by_name["Two"].EngSeconds) == (2, 2)
+    assert (by_name["One"].ChiSeconds, by_name["One"].EngSeconds) == (0, 7)
+    assert (by_name["Two"].ChiSeconds, by_name["Two"].EngSeconds) == (5, 4)
     audio_unresolved = [u for u in result.unresolved if u.field_name.endswith("Seconds")]
     assert [(u.field_name, u.context) for u in audio_unresolved] == [("ChiSeconds", "stop S1 (One)")]
     assert "../escape.wav" in audio_unresolved[0].reason
@@ -3145,8 +3184,8 @@ def test_control_row_keeps_valid_audio_and_survives_invalid_audio(tmp_path):
 
     by_name = {r.name: r for r in result.hof.stopreporter}
     assert "BLANK00001" not in by_name
-    assert by_name["_BLANK00001"].ChiSeconds == 2
-    assert (by_name["_Attention"].ChiSeconds, by_name["_Attention"].EngSeconds) == (0, 2)
+    assert by_name["_BLANK00001"].ChiSeconds == 7
+    assert (by_name["_Attention"].ChiSeconds, by_name["_Attention"].EngSeconds) == (0, 7)
     assert [u.context for u in result.unresolved if u.field_name == "ChiSeconds"] == ["stop ATTEN10010 (Attention)"]
 
 
@@ -3159,7 +3198,7 @@ def test_subsecond_audio_file_is_accepted_without_unresolved_warning(tmp_path):
     result = build_hof_from_route(route_view=view, audio_root=tmp_path)
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    assert by_name["One"].ChiSeconds == 0
+    assert by_name["One"].ChiSeconds == 5
     audio_unresolved = [u for u in result.unresolved if u.field_name.endswith("Seconds")]
     assert audio_unresolved == []
 
@@ -3294,7 +3333,7 @@ def test_control_rows_have_empty_display_but_keep_audio_and_unnamed_stops_keep_i
     for name in ("BLANK00001", "ATTEN10010", "_BLANK00001", "_ATTEN10010"):
         if name in by_name:
             assert by_name[name].EngDisplay == ""
-    assert (by_name["_BLANK00001"].ChiSeconds, by_name["_ATTEN10010"].EngSeconds) == (2, 2)
+    assert (by_name["_BLANK00001"].ChiSeconds, by_name["_ATTEN10010"].EngSeconds) == (7, 7)
     # Spec 10 blank row: an unnamed stop keeps the stop id as its name, and EngDisplay is ""
     assert by_name["S9"].EngDisplay == ""
     _assert_lists_resolve(result.hof, result.hof.infosystem[0])
@@ -3350,16 +3389,16 @@ def test_welcome_and_thankyou_audio_durations_detected_single_view(tmp_path):
     by_name = {r.name: r for r in result.hof.stopreporter}
 
     welcome_rec = by_name["~13X_POT"]
-    assert welcome_rec.ChiSeconds == 4
-    assert welcome_rec.EngSeconds == 5
+    assert welcome_rec.ChiSeconds == 7
+    assert welcome_rec.EngSeconds == 7
     assert welcome_rec.ManSeconds == 3
-    assert welcome_rec.Line2String == "04 05 12"
+    assert welcome_rec.Line2String == "07 07 17"
 
     thankyou_rec = by_name["#13X_POT"]
-    assert thankyou_rec.ChiSeconds == 2
-    assert thankyou_rec.EngSeconds == 3
+    assert thankyou_rec.ChiSeconds == 5
+    assert thankyou_rec.EngSeconds == 5
     assert thankyou_rec.ManSeconds == 1
-    assert thankyou_rec.Line2String == "02 03 06"
+    assert thankyou_rec.Line2String == "05 05 11"
 
 
 def test_welcome_and_thankyou_audio_durations_paired_views(tmp_path):
@@ -3411,20 +3450,20 @@ def test_welcome_and_thankyou_audio_durations_paired_views(tmp_path):
     by_name = {r.name: r for r in result.hof.stopreporter}
 
     welcome_pot = by_name["~13X_POT"]
-    assert (welcome_pot.ChiSeconds, welcome_pot.EngSeconds, welcome_pot.ManSeconds) == (4, 5, 3)
-    assert welcome_pot.Line2String == "04 05 12"
+    assert (welcome_pot.ChiSeconds, welcome_pot.EngSeconds, welcome_pot.ManSeconds) == (7, 7, 3)
+    assert welcome_pot.Line2String == "07 07 17"
 
     thankyou_pot = by_name["#13X_POT"]
-    assert (thankyou_pot.ChiSeconds, thankyou_pot.EngSeconds, thankyou_pot.ManSeconds) == (2, 3, 1)
-    assert thankyou_pot.Line2String == "02 03 06"
+    assert (thankyou_pot.ChiSeconds, thankyou_pot.EngSeconds, thankyou_pot.ManSeconds) == (5, 5, 1)
+    assert thankyou_pot.Line2String == "05 05 11"
 
     welcome_tste = by_name["~13X_TSTE"]
-    assert (welcome_tste.ChiSeconds, welcome_tste.EngSeconds, welcome_tste.ManSeconds) == (6, 7, 5)
-    assert welcome_tste.Line2String == "06 07 18"
+    assert (welcome_tste.ChiSeconds, welcome_tste.EngSeconds, welcome_tste.ManSeconds) == (9, 9, 5)
+    assert welcome_tste.Line2String == "09 09 23"
 
     thankyou_tste = by_name["#13X_TSTE"]
-    assert (thankyou_tste.ChiSeconds, thankyou_tste.EngSeconds, thankyou_tste.ManSeconds) == (4, 4, 2)
-    assert thankyou_tste.Line2String == "04 04 10"
+    assert (thankyou_tste.ChiSeconds, thankyou_tste.EngSeconds, thankyou_tste.ManSeconds) == (7, 6, 2)
+    assert thankyou_tste.Line2String == "07 06 15"
 
 
 def test_welcome_and_thankyou_audio_durations_url_matches_local_audio_root(tmp_path):
@@ -3474,16 +3513,16 @@ def test_welcome_and_thankyou_audio_durations_url_matches_local_audio_root(tmp_p
     by_name = {r.name: r for r in result.hof.stopreporter}
 
     welcome_rec = by_name["~13X_POT"]
-    assert welcome_rec.ChiSeconds == 3
-    assert welcome_rec.EngSeconds == 4
+    assert welcome_rec.ChiSeconds == 6
+    assert welcome_rec.EngSeconds == 6
     assert welcome_rec.ManSeconds == 0
-    assert welcome_rec.Line2String == "03 04"
+    assert welcome_rec.Line2String == "06 06"
 
     thankyou_rec = by_name["#13X_POT"]
-    assert thankyou_rec.ChiSeconds == 2
+    assert thankyou_rec.ChiSeconds == 7
     assert thankyou_rec.EngSeconds == 0
     assert thankyou_rec.ManSeconds == 0
-    assert thankyou_rec.Line2String == "02 NS"
+    assert thankyou_rec.Line2String == "07 NS"
 
 
 def test_welcome_and_thankyou_audio_durations_none_audio_root():
