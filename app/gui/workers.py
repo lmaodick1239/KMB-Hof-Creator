@@ -185,7 +185,8 @@ class GenerationWorker(QRunnable):
                 self.signals.cancelled.emit()
                 return
             
-            total_steps = 3 if self.build_hof else 2
+            generation_steps = (len(self.options.families) + 4) * 1000
+            total_steps = generation_steps + 1000 * int(self.build_hof)
             current_step = 0
             
             # Step 1: Build HOF if requested
@@ -199,7 +200,7 @@ class GenerationWorker(QRunnable):
                     audio_root=self.options.audio_root,
                     route_fare_list=self.route_fare_list,
                 )
-                current_step += 1
+                current_step += 1000
                 
                 if self._is_cancelled:
                     self.signals.cancelled.emit()
@@ -214,13 +215,16 @@ class GenerationWorker(QRunnable):
                 self.options,
                 self.workbook_metadata,
                 route_fare_list=self.route_fare_list,
+                progress_callback=lambda current, total, message: self.signals.progress.emit(
+                    current + current_step, total + current_step, message,
+                ),
             )
             
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
             
-            current_step += 1
+            current_step = total_steps
             
             # Step 3: Complete
             self.signals.progress.emit(
@@ -278,7 +282,7 @@ class GenerationMultiWorker(QRunnable):
                 self.signals.cancelled.emit()
                 return
             
-            total_steps = 2
+            total_steps = (len(self.route_views) * (len(self.options.families) + 1) + 4) * 1000
             current_step = 0
             
             # Step 1: Run generation
@@ -290,13 +294,14 @@ class GenerationMultiWorker(QRunnable):
                 self.options,
                 self.workbook_metadata,
                 route_fare_list=self.route_fare_list,
+                progress_callback=self.signals.progress.emit,
             )
             
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
             
-            current_step += 1
+            current_step = total_steps
             
             # Step 2: Complete
             self.signals.progress.emit(

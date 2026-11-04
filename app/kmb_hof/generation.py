@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Callable, Literal, Sequence
 
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare, resolve_view_fares
@@ -493,6 +493,7 @@ def _run_audio_family(
     route_view: RouteView,
     audio_root: Path,
     staging_dir: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run audio generation family.
     
@@ -509,7 +510,7 @@ def _run_audio_family(
     targets = [target for target in _unique_asset_targets(route_view, include_controls=True)
                if target[1].startswith("_")]
     targets.extend(_announcement_audio_targets(route_view))
-    for stop, runtime_name, output_stem in targets:
+    for stop, runtime_name, output_stem in _progress_items(targets, progress_callback):
         target_path = runtime_asset_path("Sound", output_stem, staging_dir)
         try:
             audio_result = assemble_audio(
@@ -548,6 +549,7 @@ def _run_led8_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run LED8 generation family.
     
@@ -562,7 +564,7 @@ def _run_led8_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True, include_blank=False):
+    for stop, runtime_name, output_stem in _progress_items(_unique_asset_targets(route_view, include_controls=True, include_blank=False), progress_callback):
         target_path = runtime_asset_path("mon", output_stem, staging_dir)
         try:
             
@@ -608,6 +610,7 @@ def _run_led6_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run LED6 generation family.
     
@@ -622,7 +625,7 @@ def _run_led6_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True, include_blank=False):
+    for stop, runtime_name, output_stem in _progress_items(_unique_asset_targets(route_view, include_controls=True, include_blank=False), progress_callback):
         target_path = runtime_asset_path("6mon", output_stem, staging_dir)
         try:
             
@@ -669,6 +672,7 @@ def _run_dpip_8word_family(
     templates: TemplateAssets,
     staging_dir: Path,
     include_welcome: bool = True,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run DPIP 8-word generation family.
     
@@ -705,7 +709,7 @@ def _run_dpip_8word_family(
         except Exception as exc:
             results.append(GenerationItemResult("dpip_8word", f"{route_view.selection.route}:welcome", "failed", (welcome_path,), (str(exc),)))
     
-    for stop, runtime_name, output_stem in _unique_asset_targets(route_view, include_controls=True, include_blank=False):
+    for stop, runtime_name, output_stem in _progress_items(_unique_asset_targets(route_view, include_controls=True, include_blank=False), progress_callback):
         target_path = runtime_asset_path("8_words_chi", output_stem, staging_dir)
         try:
             dpip_result = generate_dpip_8word_item(
@@ -755,6 +759,7 @@ def _run_dpip_3stop_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run DPIP 3-stop generation family.
     
@@ -798,7 +803,7 @@ def _run_dpip_3stop_family(
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
     page_idx = FIRST_STOP_PAGE
     last_page = 0
-    for seq in _trip_sequences(route_view):
+    for seq in _progress_items(_trip_sequences(route_view), progress_callback):
         # Find corresponding stop record
         stop = next(
             (s for s in route_view.stops if s.stop_id == seq.stop_id),
@@ -863,6 +868,7 @@ def _run_dpip_5stop_family(
     fonts: FontAssets,
     templates: TemplateAssets,
     staging_dir: Path,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[GenerationItemResult]:
     """Run DPIP 5-stop generation family (LONG_5_stop).
     
@@ -901,7 +907,7 @@ def _run_dpip_5stop_family(
     # page_idx corresponds to DPIP_busstop (1-based position among actual stops)
     page_idx = FIRST_STOP_PAGE
     last_page = 0
-    for seq in _trip_sequences(route_view):
+    for seq in _progress_items(_trip_sequences(route_view), progress_callback):
         # Find corresponding stop record
         stop = next(
             (s for s in route_view.stops if s.stop_id == seq.stop_id),
@@ -1383,12 +1389,40 @@ def _run_hof_family(
         ]
 
 
+def _progress_items(items, progress_callback):
+    for current, item in enumerate(items, 1):
+        yield item
+        if progress_callback is not None:
+            progress_callback(current, len(items))
+
+
+def _generation_progress(total: int, callback: Callable[[int, int, str], None] | None):
+    completed = 0
+    if callback is not None:
+        callback(0, total * 1000, "Preparing generation...")
+
+    def advance(message: str) -> None:
+        nonlocal completed
+        completed += 1
+        if callback is not None:
+            callback(completed * 1000, total * 1000, message)
+
+    def item_progress(current: int, count: int) -> None:
+        if callback is not None:
+            # Leave the family boundary for its final validation and result collection.
+            callback(completed * 1000 + current * 999 // count, total * 1000,
+                     f"Generating assets: {current}/{count} items")
+
+    return advance, item_progress
+
+
 def run_generation(
     route_view: RouteView,
     fare_dataset: FareDataset,
     options: GenerationOptions,
     workbook_metadata: dict,
     route_fare_list: RouteFareList | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> GenerationReport:
     """Orchestrate generation families and publish manifest.
     
@@ -1400,6 +1434,7 @@ def run_generation(
         fare_dataset: Fare dataset with routes and section fares
         options: Generation options with families, paths, display system
         workbook_metadata: Workbook metadata (id, sha256, cache_status)
+        progress_callback: Optional completed-step, total-step, and status callback
         
     Returns:
         GenerationReport with run ID, items, and manifest path
@@ -1407,6 +1442,7 @@ def run_generation(
     Raises:
         GenerationError: If generation setup fails
     """
+    advance, item_progress = _generation_progress(len(options.families) + 4, progress_callback)
     run_id = str(uuid.uuid4())
     
     # Create staging directory
@@ -1456,6 +1492,8 @@ def run_generation(
         else:
             preflight_results = []
         
+        advance("Asset preflight complete")
+
         # Run families
         all_results = list(preflight_results)
         if options.families & {"audio", "led8", "led6", "dpip_8word"}:
@@ -1464,7 +1502,7 @@ def run_generation(
         # Audio family
         if "audio" in options.families:
             try:
-                audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
+                audio_results = _run_audio_family(route_view, options.audio_root, staging_dir, progress_callback=item_progress)
                 all_results.extend(audio_results)
             except Exception as exc:
                 all_results.append(
@@ -1476,11 +1514,13 @@ def run_generation(
                         warnings=(f"Audio family failed: {exc}",),
                     )
                 )
+        if "audio" in options.families:
+            advance("Processed audio")
         
         # LED8 family
         if "led8" in options.families and fonts and templates:
             try:
-                led8_results = _run_led8_family(route_view, fonts, templates, staging_dir)
+                led8_results = _run_led8_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                 all_results.extend(led8_results)
             except Exception as exc:
                 all_results.append(
@@ -1492,11 +1532,13 @@ def run_generation(
                         warnings=(f"LED8 family failed: {exc}",),
                     )
                 )
+        if "led8" in options.families:
+            advance("Processed or skipped led8")
         
         # LED6 family
         if "led6" in options.families and fonts and templates:
             try:
-                led6_results = _run_led6_family(route_view, fonts, templates, staging_dir)
+                led6_results = _run_led6_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                 all_results.extend(led6_results)
             except Exception as exc:
                 all_results.append(
@@ -1508,11 +1550,13 @@ def run_generation(
                         warnings=(f"LED6 family failed: {exc}",),
                     )
                 )
+        if "led6" in options.families:
+            advance("Processed or skipped led6")
         
         # DPIP 8-word family
         if "dpip_8word" in options.families and fonts and templates:
             try:
-                dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir)
+                dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                 all_results.extend(dpip_8word_results)
             except Exception as exc:
                 all_results.append(
@@ -1524,11 +1568,13 @@ def run_generation(
                         warnings=(f"DPIP 8-word family failed: {exc}",),
                     )
                 )
+        if "dpip_8word" in options.families:
+            advance("Processed or skipped dpip_8word")
         
         # DPIP 3-stop family
         if "dpip_3stop" in options.families and fonts and templates:
             try:
-                dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
+                dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                 all_results.extend(dpip_3stop_results)
             except Exception as exc:
                 all_results.append(
@@ -1540,11 +1586,13 @@ def run_generation(
                         warnings=(f"DPIP 3-stop family failed: {exc}",),
                     )
                 )
+        if "dpip_3stop" in options.families:
+            advance("Processed or skipped dpip_3stop")
         
         # DPIP 5-stop family
         if "dpip_5stop" in options.families and fonts and templates:
             try:
-                dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
+                dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                 all_results.extend(dpip_5stop_results)
             except Exception as exc:
                 all_results.append(
@@ -1556,6 +1604,8 @@ def run_generation(
                         warnings=(f"DPIP 5-stop family failed: {exc}",),
                     )
                 )
+        if "dpip_5stop" in options.families:
+            advance("Processed or skipped dpip_5stop")
         
         # DPIP long-route family
         if "dpip_long_route" in options.families and fonts and templates:
@@ -1572,6 +1622,8 @@ def run_generation(
                         warnings=(f"DPIP long-route family failed: {exc}",),
                     )
                 )
+        if "dpip_long_route" in options.families:
+            advance("Processed or skipped dpip_long_route")
         
         # DPIP long-color family
         if "dpip_long_color" in options.families and templates:
@@ -1588,6 +1640,8 @@ def run_generation(
                         warnings=(f"DPIP long-color family failed: {exc}",),
                     )
                 )
+        if "dpip_long_color" in options.families:
+            advance("Processed or skipped dpip_long_color")
         
         # DPIP long-dot family
         if "dpip_long_dot" in options.families and templates:
@@ -1604,6 +1658,8 @@ def run_generation(
                         warnings=(f"DPIP long-dot family failed: {exc}",),
                     )
                 )
+        if "dpip_long_dot" in options.families:
+            advance("Processed or skipped dpip_long_dot")
         
         # DPIP long-stop-list family
         if "dpip_long_stop_list" in options.families and fonts and templates:
@@ -1620,6 +1676,8 @@ def run_generation(
                         warnings=(f"DPIP long-stop-list family failed: {exc}",),
                     )
                 )
+        if "dpip_long_stop_list" in options.families:
+            advance("Processed or skipped dpip_long_stop_list")
         
         # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
         # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
@@ -1627,6 +1685,8 @@ def run_generation(
             route_view, options.families, staging_dir, options.project_root,
             assets_ok=bool(templates), reported=all_results,
         ))
+
+        advance("Asset completeness check complete")
 
         # HOF family
         if "hof" in options.families:
@@ -1643,10 +1703,14 @@ def run_generation(
                         warnings=(f"HOF family failed: {exc}",),
                     )
                 )
+        if "hof" in options.families:
+            advance("Processed hof")
         
         # Publish valid items to stable folders and get updated paths
         published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
+        advance("Generated files published")
+
         # Write manifest
         manifest_path = options.project_root / "manifest.json"
         _write_manifest(
@@ -1660,6 +1724,8 @@ def run_generation(
             route_fare_list=route_fare_list,
         )
         
+        advance("Generation complete: manifest written")
+
         return GenerationReport(
             run_id=run_id,
             selections=(route_view.selection,),
@@ -1680,6 +1746,7 @@ def run_generation_multi(
     options: GenerationOptions,
     workbook_metadata: dict,
     route_fare_list: RouteFareList | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> GenerationReport:
     """Orchestrate generation families for multiple routes and publish manifest.
     
@@ -1692,6 +1759,7 @@ def run_generation_multi(
         fare_dataset: Fare dataset with routes and section fares
         options: Generation options with families, paths, display system
         workbook_metadata: Workbook metadata (id, sha256, cache_status)
+        progress_callback: Optional completed-step, total-step, and status callback
         
     Returns:
         GenerationReport with run ID, selections, items, and manifest path
@@ -1703,6 +1771,9 @@ def run_generation_multi(
         raise GenerationError("No route views provided")
     route_views = _disambiguated_views(route_views)
     
+    advance, item_progress = _generation_progress(
+        len(route_views) * (len(options.families) + 1) + 4, progress_callback,
+    )
     run_id = str(uuid.uuid4())
     
     # Create staging directory
@@ -1746,6 +1817,8 @@ def run_generation_multi(
                         )
                     )
         
+        advance("Asset preflight complete")
+
         # Process each route view
         accumulated_hof = None  # For project-level HOF accumulation
         hof_warnings = []
@@ -1778,7 +1851,7 @@ def run_generation_multi(
             # Audio family
             if "audio" in options.families:
                 try:
-                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir)
+                    audio_results = _run_audio_family(route_view, options.audio_root, staging_dir, progress_callback=item_progress)
                     all_results.extend(audio_results)
                 except Exception as exc:
                     all_results.append(
@@ -1791,11 +1864,14 @@ def run_generation_multi(
                         )
                     )
             
+            if "audio" in options.families:
+                advance(f"Processed audio for {route_prefix}")
+
             # LED families (only if assets validated)
             if fonts and templates:
                 if "led8" in options.families:
                     try:
-                        led8_results = _run_led8_family(route_view, fonts, templates, staging_dir)
+                        led8_results = _run_led8_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                         all_results.extend(led8_results)
                     except Exception as exc:
                         all_results.append(
@@ -1808,9 +1884,12 @@ def run_generation_multi(
                             )
                         )
                 
+                if "led8" in options.families:
+                    advance(f"Processed led8 for {route_prefix}")
+
                 if "led6" in options.families:
                     try:
-                        led6_results = _run_led6_family(route_view, fonts, templates, staging_dir)
+                        led6_results = _run_led6_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                         all_results.extend(led6_results)
                     except Exception as exc:
                         all_results.append(
@@ -1823,10 +1902,13 @@ def run_generation_multi(
                             )
                         )
                 
+                if "led6" in options.families:
+                    advance(f"Processed led6 for {route_prefix}")
+
                 # DPIP families
                 if "dpip_8word" in options.families:
                     try:
-                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir, include_welcome=trip_ok)
+                        dpip_8word_results = _run_dpip_8word_family(route_view, fonts, templates, staging_dir, include_welcome=trip_ok, progress_callback=item_progress)
                         all_results.extend(dpip_8word_results)
                     except Exception as exc:
                         all_results.append(
@@ -1839,9 +1921,12 @@ def run_generation_multi(
                             )
                         )
                 
+                if "dpip_8word" in options.families:
+                    advance(f"Processed dpip_8word for {route_prefix}")
+
                 if "dpip_3stop" in options.families and trip_ok:
                     try:
-                        dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir)
+                        dpip_3stop_results = _run_dpip_3stop_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                         all_results.extend(dpip_3stop_results)
                     except Exception as exc:
                         all_results.append(
@@ -1854,9 +1939,12 @@ def run_generation_multi(
                             )
                         )
                 
+                if "dpip_3stop" in options.families:
+                    advance(f"Processed dpip_3stop for {route_prefix}")
+
                 if "dpip_5stop" in options.families and trip_ok:
                     try:
-                        dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir)
+                        dpip_5stop_results = _run_dpip_5stop_family(route_view, fonts, templates, staging_dir, progress_callback=item_progress)
                         all_results.extend(dpip_5stop_results)
                     except Exception as exc:
                         all_results.append(
@@ -1869,6 +1957,9 @@ def run_generation_multi(
                             )
                         )
                 
+                if "dpip_5stop" in options.families:
+                    advance(f"Processed dpip_5stop for {route_prefix}")
+
                 if "dpip_long_route" in options.families and trip_ok:
                     try:
                         dpip_long_route_results = _run_dpip_long_route_family(route_view, fonts, templates, staging_dir)
@@ -1884,6 +1975,9 @@ def run_generation_multi(
                             )
                         )
                 
+                if "dpip_long_route" in options.families:
+                    advance(f"Processed dpip_long_route for {route_prefix}")
+
                 if "dpip_long_stop_list" in options.families and trip_ok:
                     try:
                         dpip_long_stop_list_results = _run_dpip_long_stop_list_family(route_view, fonts, templates, staging_dir)
@@ -1899,6 +1993,14 @@ def run_generation_multi(
                             )
                         )
             
+            if "dpip_long_stop_list" in options.families:
+                advance(f"Processed dpip_long_stop_list for {route_prefix}")
+
+            if not (fonts and templates):
+                for family in ("led8", "led6", "dpip_8word", "dpip_3stop", "dpip_5stop", "dpip_long_route"):
+                    if family in options.families:
+                        advance(f"Skipped {family} for {route_prefix}: assets unavailable")
+
             # DPIP long families
             if "dpip_long_color" in options.families and trip_ok and templates:
                 try:
@@ -1915,6 +2017,9 @@ def run_generation_multi(
                         )
                     )
             
+            if "dpip_long_color" in options.families:
+                advance(f"Processed dpip_long_color for {route_prefix}")
+
             if "dpip_long_dot" in options.families and trip_ok and templates:
                 try:
                     dpip_long_dot_results = _run_dpip_long_dot_family(route_view, fonts, templates, staging_dir)
@@ -1930,12 +2035,17 @@ def run_generation_multi(
                         )
                     )
             
+            if "dpip_long_dot" in options.families:
+                advance(f"Processed dpip_long_dot for {route_prefix}")
+
             # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
             # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
             all_results.extend(check_asset_completeness(
                 route_view, options.families, staging_dir, options.project_root,
                 assets_ok=bool(templates), trip_ok=trip_ok, reported=all_results[view_start:],
             ))
+
+            advance(f"Asset completeness check complete for {route_prefix}")
 
             # HOF family - accumulate into project-level HOF
             # For paired routes, process only once (on the first route of the pair)
@@ -1991,6 +2101,9 @@ def run_generation_multi(
                         )
                     )
 
+            if "hof" in options.families:
+                advance(f"Processed hof for {route_prefix}")
+
             tag(view_start, route_view.selection)
         
         # Export accumulated project-level HOF
@@ -2038,9 +2151,13 @@ def run_generation_multi(
                     )
                 )
         
+        advance("Project HOF export processed")
+
         # Publish valid items and get updated paths
         published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
+        advance("Generated files published")
+
         # Write manifest
         manifest_path = options.project_root / "manifest.json"
         _write_manifest_multi(
@@ -2054,6 +2171,8 @@ def run_generation_multi(
             route_fare_list=route_fare_list,
         )
         
+        advance("Generation complete: manifest written")
+
         return GenerationReport(
             run_id=run_id,
             selections=tuple(rv.selection for rv in route_views),

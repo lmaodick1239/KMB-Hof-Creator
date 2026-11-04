@@ -14,6 +14,7 @@ A GUI application for generating Hanover and Gorba HOF (IBIS) files for KMB bus 
 - **DDU Ordering**: Multi-route exports group by service variant in first-selected order. Opposite directions pair only within the same route and variant; unpaired variants remain separate, with destination strings unchanged.
 - **Unresolved Field Review**: Interactive review and resolution of missing or ambiguous data
 - **Comprehensive Manifest**: JSON output tracking every generated item with status and metadata
+- **Generation Progress**: Live updates after stop audio and texture items, family processing, validation, and file publication for single- and multi-route runs. The bar reaches 100% after the manifest is written; it tracks completed work rather than elapsed time.
 
 ## Requirements
 
