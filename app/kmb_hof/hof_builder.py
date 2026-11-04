@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from HOF import HOF_Hanover, create_hof
-from .models import FareDataset, RouteFareList, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
+from .models import FareDataset, RouteFareList, RouteSelection, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
 from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, find_view_fare_entry, resolve_view_fares, terminus_bound, terminus_owned_by
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
@@ -26,12 +26,23 @@ class UnresolvedField:
 
 
 @dataclass(frozen=True)
+class HOFAssetBinding:
+    """Source identity and final runtime name for one consuming route."""
+
+    selection: RouteSelection
+    stop: StopRecord
+    source_name: str
+    runtime_name: str
+
+
+@dataclass(frozen=True)
 class UnresolvedHOFResult:
     """HOF object with list of unresolved fields requiring manual input."""
 
     hof: HOF_Hanover
     unresolved: tuple[UnresolvedField, ...] = ()
     warnings: tuple[str, ...] = ()
+    asset_bindings: tuple[HOFAssetBinding, ...] = ()
 
 
 class HOFBuilderError(Exception):
@@ -485,6 +496,7 @@ def build_hof_from_route(
         hof = create_hof(hof_type=display_system, name=hof_name, servicetrip=servicetrip)
     termini_mark = len(hof.termini)
     stopreporter_mark = len(hof.stopreporter)
+    pending_bindings = []
     ddu_mark = len(hof.ddu)
     infosystem_mark = len(hof.infosystem)
 
@@ -637,9 +649,23 @@ def build_hof_from_route(
             for seq in dir1_view.sequences + (dir2_view.sequences if dir2_view else ())
             if seq.record_kind in ("section", "annotation")
         }
+        direction_stops = {
+            1: {stop.stop_id: stop for stop in dir1_view.stops + dir1_view.control_stops},
+            2: {stop.stop_id: stop for stop in dir2_view.stops + dir2_view.control_stops} if dir2_view else {},
+        }
+        source_occurrences = []
+        for stop_id, first_seq, second_seq in stop_occurrences:
+            first = direction_stops[1].get(stop_id) if first_seq is not None else None
+            second = direction_stops[2].get(stop_id) if second_seq is not None else None
+            if first is not None and second is not None and first != second:
+                occurrence_pairs[(1, stop_id, first_seq)] = (first_seq, None)
+                occurrence_pairs[(2, stop_id, second_seq)] = (None, second_seq)
+                source_occurrences.extend(((stop_id, first_seq, None, first), (stop_id, None, second_seq, second)))
+            else:
+                source_occurrences.append((stop_id, first_seq, second_seq, first or second or stop_lookup.get(stop_id)))
+
         # Control records have only an autoskip identity; served stops retain arrivals.
-        for stop_id, dir1_seq, dir2_seq in stop_occurrences:
-            stop = stop_lookup.get(stop_id)
+        for stop_id, dir1_seq, dir2_seq, stop in source_occurrences:
             if stop is None:
                 warnings.append(f"Stop {stop_id} not found in dataset")
                 continue
@@ -671,6 +697,11 @@ def build_hof_from_route(
                         salt=_stop_salt(salt_scope, stop.stop_id, kind, dir1_seq, dir2_seq)
                     )
                 )
+                record = hof.stopreporter[-1]
+                record._asset_inputs = (stop.name_tc, stop.name_en, stop.audio_tc, stop.audio_en, stop.audio_pth)
+                for source_view, sequence in ((dir1_view, dir1_seq), (dir2_view, dir2_seq)):
+                    if source_view is not None and sequence is not None:
+                        pending_bindings.append((source_view.selection, stop, identity.name, record.busstopID))
 
         # Helpers to resolve welcome and thank-you announcement stops for a terminus
         def _get_view_for_terminus(term: TerminusRecord) -> RouteView:
@@ -713,8 +744,8 @@ def build_hof_from_route(
                     (s for s in view.sequences if s.sequence == 0),
                     None,
                 )
-            if w_seq is not None and w_seq.stop_id in stop_lookup:
-                return stop_lookup[w_seq.stop_id]
+            if w_seq is not None:
+                return next((stop for stop in view.stops if stop.stop_id == w_seq.stop_id), None)
             found = next((s for s in view.stops if s.stop_id.endswith("W")), None)
             if found is not None:
                 return found
@@ -733,8 +764,8 @@ def build_hof_from_route(
                     (s for s in reversed(view.sequences) if s.record_kind == "announcement" and s.sequence != 0),
                     None,
                 )
-            if g_seq is not None and g_seq.stop_id in stop_lookup:
-                return stop_lookup[g_seq.stop_id]
+            if g_seq is not None:
+                return next((stop for stop in view.stops if stop.stop_id == g_seq.stop_id), None)
             found = next((s for s in reversed(view.stops) if s.stop_id.endswith("G")), None)
             if found is not None:
                 return found
@@ -743,17 +774,11 @@ def build_hof_from_route(
                 None,
             )
 
-        # Add synthetic welcome/thank-you stopreporter records for each terminus.
-        # A terminus whose identity another already produced has identical text
-        # (disambiguate_termini guarantees it), so its records are skipped.
-        trip_names_added: set[str] = set()
+        # Keep each direction's announcement sources until content-aware deduplication.
+        announcement_ids = {}
         for terminus_rec in termini:
             route_code = terminus_rec.route
             terminus_code = terminus_rec.code
-            if naming.welcome_name(route_code, terminus_code) in trip_names_added:
-                continue
-            trip_names_added.add(naming.welcome_name(route_code, terminus_code))
-
             rec_view = _get_view_for_terminus(terminus_rec)
             welcome_stop = _get_welcome_stop_for_view(rec_view, route_code)
             thankyou_stop = _get_thankyou_stop_for_view(rec_view, route_code)
@@ -784,7 +809,7 @@ def build_hof_from_route(
             welcome_uuid = generate_busstop_uuid(
                 name=welcome_name,
                 eng_display=welcome_display,
-                salt=f"welcome_{salt_scope}_{terminus_code}"
+                salt=f"welcome_{salt_scope}_{terminus_code}_{rec_view.selection.bound}"
             )
 
             if not any(r.busstopID == welcome_uuid for r in hof.stopreporter):
@@ -816,7 +841,7 @@ def build_hof_from_route(
             thankyou_uuid = generate_busstop_uuid(
                 name=thankyou_name,
                 eng_display=thankyou_display,
-                salt=f"thankyou_{salt_scope}_{terminus_code}"
+                salt=f"thankyou_{salt_scope}_{terminus_code}_{rec_view.selection.bound}"
             )
 
             if not any(r.busstopID == thankyou_uuid for r in hof.stopreporter):
@@ -832,9 +857,18 @@ def build_hof_from_route(
                     provided_id=thankyou_uuid
                 )
 
-        # Build infosystem records - needs to be before DDU to extract destinations
-        # Build stop name lists for infosystem using normalized directions
+            announcement_ids[(rec_view.selection, welcome_name)] = welcome_uuid
+            announcement_ids[(rec_view.selection, thankyou_name)] = thankyou_uuid
+            for source, runtime_name, source_id in (
+                (welcome_stop, welcome_name, welcome_uuid),
+                (thankyou_stop, thankyou_name, thankyou_uuid),
+            ):
+                if source is not None:
+                    record = next(r for r in hof.stopreporter if r.busstopID == source_id)
+                    record._asset_inputs = (source.name_tc, source.name_en, source.audio_tc, source.audio_en, source.audio_pth)
+                    pending_bindings.append((rec_view.selection, source, runtime_name, source_id))
 
+        # Build infosystem records before DDU to extract destinations.
         # Create lookup of stopreporter names to busstopIDs (Issue #3)
         # For repeated names, also track by (name, stop_id) for occurrence matching
         name_to_busstopid = {stop.name: stop.busstopID for stop in hof.stopreporter}
@@ -959,9 +993,9 @@ def build_hof_from_route(
                 welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
                 thankyou_name = naming.thank_you_name(terminus_rec.route, terminus_rec.code)
                 stop_names_dir1.insert(0, welcome_name)
-                stop_ids_dir1.insert(0, name_to_busstopid[welcome_name])
+                stop_ids_dir1.insert(0, announcement_ids[(dir1_view.selection, welcome_name)])
                 stop_names_dir1.append(thankyou_name)
-                stop_ids_dir1.append(name_to_busstopid[thankyou_name])
+                stop_ids_dir1.append(announcement_ids[(dir1_view.selection, thankyou_name)])
 
         # Build direction 2 list
         if dir2_view is not None:
@@ -973,9 +1007,9 @@ def build_hof_from_route(
                     welcome_name = naming.welcome_name(terminus_rec.route, terminus_rec.code)
                     thankyou_name = naming.thank_you_name(terminus_rec.route, terminus_rec.code)
                     stop_names_dir2.insert(0, welcome_name)
-                    stop_ids_dir2.insert(0, name_to_busstopid[welcome_name])
+                    stop_ids_dir2.insert(0, announcement_ids[(dir2_view.selection, welcome_name)])
                     stop_names_dir2.append(thankyou_name)
-                    stop_ids_dir2.append(name_to_busstopid[thankyou_name])
+                    stop_ids_dir2.append(announcement_ids[(dir2_view.selection, thankyou_name)])
         else:
             # Single direction: empty list and report unresolved (Issue #4)
             stop_names_dir2 = []
@@ -1118,6 +1152,7 @@ def build_hof_from_route(
                 stop.ChiSeconds, stop.EngSeconds, stop.ManSeconds,
                 stop._raw_Outbound_sectionfare, stop._raw_Inbound_sectionfare,
                 stop.comment,
+                getattr(stop, '_asset_inputs', None),
             )
             existing = canonical.get(key)
             if index < stopreporter_mark:
@@ -1156,5 +1191,10 @@ def build_hof_from_route(
     return UnresolvedHOFResult(
         hof=hof,
         unresolved=tuple(unresolved),
-        warnings=tuple(warnings)
+        warnings=tuple(warnings),
+        asset_bindings=tuple(
+            HOFAssetBinding(selection, stop, source_name, replacements[source_id][0])
+            for selection, stop, source_name, source_id in pending_bindings
+            if source_id in replacements
+        ),
     )

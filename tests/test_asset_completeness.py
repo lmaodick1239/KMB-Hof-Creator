@@ -329,7 +329,7 @@ def test_over_100_stops_expects_only_the_page_the_generator_fails_on(tmp_path):
 
 
 def test_multi_call_site_passes_trip_ok_false_for_the_view_that_lost_the_trip_key(tmp_path, monkeypatch):
-    """Two views share trip key 101_A: only the first runs the trip families and is checked against them."""
+    """Different trip content with key 101_A blocks the later view and its completeness check."""
     monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
     monkeypatch.setattr(generation, "check_template_assets", lambda _: SimpleNamespace())
     monkeypatch.setattr(generation, "generate_dpip_3stop_item", lambda **kw: (_ for _ in ()).throw(RuntimeError("no render")))
@@ -346,7 +346,7 @@ def test_multi_call_site_passes_trip_ok_false_for_the_view_that_lost_the_trip_ke
     def view(route_type):
         return RouteView(
             selection=RouteSelection("101", "O", route_type),
-            stops=(StopRecord("S001", name_tc="甲", name_en="A"),),
+            stops=(StopRecord("S001", name_tc="甲" if route_type == "1" else "乙", name_en="A"),),
             sequences=(SequenceRecord("101", "O", route_type, 1, "S001", record_kind="stop"),),
             termini=(),
         )

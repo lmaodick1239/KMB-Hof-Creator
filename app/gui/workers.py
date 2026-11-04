@@ -184,15 +184,11 @@ class GenerationWorker(QRunnable):
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
-            
-            generation_steps = (len(self.options.families) + 4) * 1000
-            total_steps = generation_steps + 1000 * int(self.build_hof)
-            current_step = 0
-            
+
             # Step 1: Build HOF if requested
             unresolved_hof = None
             if self.build_hof:
-                self.signals.progress.emit(current_step, total_steps, "Building HOF structure...")
+                self.signals.progress.emit(0, 0, "Building HOF structure...")
                 unresolved_hof = build_hof_from_route(
                     route_view=self.route_view,
                     fare_dataset=self.fare_dataset,
@@ -200,14 +196,13 @@ class GenerationWorker(QRunnable):
                     audio_root=self.options.audio_root,
                     route_fare_list=self.route_fare_list,
                 )
-                current_step += 1000
                 
                 if self._is_cancelled:
                     self.signals.cancelled.emit()
                     return
             
             # Step 2: Run generation
-            self.signals.progress.emit(current_step, total_steps, "Generating assets...")
+            self.signals.progress.emit(0, 0, "Preparing asset generation...")
             
             report = run_generation(
                 self.route_view,
@@ -215,23 +210,12 @@ class GenerationWorker(QRunnable):
                 self.options,
                 self.workbook_metadata,
                 route_fare_list=self.route_fare_list,
-                progress_callback=lambda current, total, message: self.signals.progress.emit(
-                    current + current_step, total + current_step, message,
-                ),
+                progress_callback=self.signals.progress.emit,
             )
             
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
-            
-            current_step = total_steps
-            
-            # Step 3: Complete
-            self.signals.progress.emit(
-                current_step,
-                total_steps,
-                f"Generation complete: {len(report.items)} items"
-            )
             
             result = GenerationWorkerResult(
                 report=report,
@@ -281,12 +265,9 @@ class GenerationMultiWorker(QRunnable):
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
-            
-            total_steps = (len(self.route_views) * (len(self.options.families) + 1) + 4) * 1000
-            current_step = 0
-            
+
             # Step 1: Run generation
-            self.signals.progress.emit(current_step, total_steps, f"Generating assets for {len(self.route_views)} routes...")
+            self.signals.progress.emit(0, 0, f"Preparing assets for {len(self.route_views)} routes...")
             
             report = run_generation_multi(
                 self.route_views,
@@ -300,15 +281,6 @@ class GenerationMultiWorker(QRunnable):
             if self._is_cancelled:
                 self.signals.cancelled.emit()
                 return
-            
-            current_step = total_steps
-            
-            # Step 2: Complete
-            self.signals.progress.emit(
-                current_step,
-                total_steps,
-                f"Generation complete: {len(report.items)} items for {len(self.route_views)} routes"
-            )
             
             result = GenerationWorkerResult(
                 report=report,

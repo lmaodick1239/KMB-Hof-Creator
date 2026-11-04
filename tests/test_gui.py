@@ -698,17 +698,23 @@ def test_generation_worker_progress_signals(qapp, temp_project_dir):
     
     # Mock run_generation to avoid actual generation
     with patch('app.gui.workers.run_generation') as mock_gen:
-        mock_gen.return_value = GenerationReport(
+        report = GenerationReport(
             run_id="test",
             selections=(route_view.selection,),
             items=(),
             manifest_path=temp_project_dir / "manifest.json"
         )
-        
+
+        def generate(*args, progress_callback, **kwargs):
+            progress_callback(0, 7, "Generating assets: 0/4 jobs completed")
+            progress_callback(7, 7, "Generation complete: manifest written")
+            return report
+
+        mock_gen.side_effect = generate
         worker.run()
-        
-        # Verify progress signals emitted
-        assert progress_spy.call_count >= 2  # At least start and finish
+
+        assert progress_spy.call_args.args == (7, 7, "Generation complete: manifest written")
+        assert [call.args[:2] for call in progress_spy.call_args_list] == [(0, 0), (0, 7), (7, 7)]
 
 
 def test_family_checkbox_mapping(qapp):

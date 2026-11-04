@@ -8,10 +8,13 @@ import hashlib
 import json
 import tempfile
 import uuid
+from contextvars import ContextVar
+from functools import partial
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal, Sequence
 
+from .asset_jobs import AssetJob, AssetJobs
 from .audio import AudioAssemblyResult, assemble_audio
 from .fare_data import fare_route_matches, find_route_fare, resolve_view_fares
 from . import naming
@@ -53,6 +56,19 @@ from .textures.dpip_long import (
 )
 from .textures.led import LEDItemResult, generate_led6_item, generate_led8_item, led_written_pages
 from .textures.dpip_long_input import build_long_input
+
+
+_ASSET_BINDINGS = ContextVar("hof_asset_bindings", default=())
+_PLANNED_JOBS = ContextVar("hof_asset_jobs", default=None)
+
+
+def _runtime_names(route_view, stop, source_name):
+    names = tuple(dict.fromkeys(
+        binding.runtime_name for binding in _ASSET_BINDINGS.get()
+        if binding.selection == route_view.selection and binding.stop == stop
+        and binding.source_name == source_name
+    ))
+    return names or (source_name,)
 
 
 class GenerationError(Exception):
@@ -180,11 +196,11 @@ def _served_hof_stop_names(
             if stop.stop_id.startswith("BLANK") or not (stop.name_tc.strip() or stop.name_en.strip()):
                 continue
         for _, identity in naming.stop_identities(stop, control=sequence.record_kind != "stop"):
-            name = identity.name
-            key = (stop.stop_id, name)
-            if key not in seen:
-                seen.add(key)
-                result.append((stop, name))
+            for name in _runtime_names(route_view, stop, identity.name):
+                key = (stop, name)
+                if key not in seen:
+                    seen.add(key)
+                    result.append((stop, name))
     return result
 
 
@@ -200,6 +216,8 @@ def _scan_asset_stems(route_view: RouteView, include_controls: bool = False, inc
             targets.append((stop, runtime_name, stem))
         elif owner[1] != runtime_name:
             conflicts.append((stop, runtime_name, stem, owner))
+        elif owner[0] != stop and _PLANNED_JOBS.get() is not None:
+            targets.append((stop, runtime_name, stem))
     return targets, conflicts
 
 
@@ -236,14 +254,15 @@ def _stem_conflicts(route_view: RouteView) -> list[GenerationItemResult]:
 
 
 def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, GenerationItemResult]:
-    """Map id(view) to a failed item for views whose trip texture key an earlier view already uses."""
-    seen: set[str] = set()
+    """Reject later views that claim an existing trip key with different inputs."""
+    seen = {}
     conflicts = {}
     for view in route_views:
         key = get_dpip_stop_name(view)
         if key is None:
             continue
-        if key in seen:
+        inputs = _trip_asset_inputs(view)
+        if key in seen and seen[key] != inputs:
             selection = view.selection
             conflicts[id(view)] = GenerationItemResult(
                 family="dpip_trip_key",
@@ -254,14 +273,34 @@ def _trip_key_conflicts(route_views: tuple[RouteView, ...]) -> dict[int, Generat
                 selection=selection,
             )
         else:
-            seen.add(key)
+            seen[key] = inputs
     return conflicts
+
+
+def _trip_asset_inputs(view):
+    return (
+        view.selection.route, view.stops, view.control_stops,
+        tuple((seq.sequence, seq.stop_id, seq.record_kind) for seq in view.sequences),
+        view.termini,
+    )
 
 
 def _welcome_stem(route_view: RouteView) -> str:
     """Asset stem of the 8-word welcome page: ``~<trip key>``, or ``~<route>`` without a terminal stop."""
     key = get_trip_key(route_view)
     return naming.asset_stem(f"~{key}" if key else f"~{route_view.selection.route}")
+
+
+def _welcome_targets(route_view, include_welcome=True):
+    bound = [binding for binding in _ASSET_BINDINGS.get()
+             if binding.selection == route_view.selection and binding.source_name.startswith("~")]
+    if bound:
+        return list(dict.fromkeys((binding.stop, binding.runtime_name) for binding in bound))
+    welcome = get_welcome_stop(route_view)
+    if welcome and include_welcome:
+        tc, en = welcome
+        return [(StopRecord("welcome", name_tc=tc, name_en=en), _welcome_stem(route_view))]
+    return []
 
 
 def _seed_trip_result(
@@ -357,10 +396,9 @@ def _expected_assets(
             lambda stop, name: range(1, len(dpip_8word_pages(name, stop.name_tc.replace("~", ""))) + 1),
             with_blank=False,
         )
-        welcome = get_welcome_stop(route_view)
-        if welcome and include_welcome:
-            stem = _welcome_stem(route_view)
-            count = len(dpip_8word_pages(f"~{route_view.selection.route}W", welcome[0].replace("~", "")))
+        for welcome, name in _welcome_targets(route_view, include_welcome):
+            stem = naming.asset_stem(name)
+            count = len(dpip_8word_pages(name, welcome.name_tc.replace("~", "")))
             for page in range(1, count + 1):
                 expected.append((f"welcome {stem}", "8_words_chi",
                                  _page_path(runtime_asset_path("8_words_chi", stem, root), page)))
@@ -484,11 +522,33 @@ def _announcement_audio_targets(route_view: RouteView) -> list[tuple[StopRecord,
         sequence = next((seq for seq in route_view.sequences
                          if seq.record_kind == "announcement" and seq.stop_id.endswith(suffix)), None)
         if sequence is not None and sequence.stop_id in stops:
-            name = prefix + key
-            targets.append((stops[sequence.stop_id], name, naming.asset_stem(name)))
+            stop = stops[sequence.stop_id]
+            bound_names = tuple(dict.fromkeys(
+                binding.runtime_name for binding in _ASSET_BINDINGS.get()
+                if binding.selection == route_view.selection and binding.stop == stop
+                and binding.source_name.startswith(prefix)
+            ))
+            for name in bound_names or _runtime_names(route_view, stop, prefix + key):
+                targets.append((stop, name, naming.asset_stem(name)))
     return targets
 
 
+def _planned_family(family):
+    def decorate(runner):
+        from functools import wraps
+
+        @wraps(runner)
+        def run(route_view, *args, **kwargs):
+            if _PLANNED_JOBS.get() is None:
+                return runner(route_view, *args, **kwargs)
+            _collect_family(family, runner, route_view, args, kwargs)
+            return []
+        return run
+
+    return decorate
+
+
+@_planned_family("audio")
 def _run_audio_family(
     route_view: RouteView,
     audio_root: Path,
@@ -544,6 +604,7 @@ def _run_audio_family(
     return results
 
 
+@_planned_family("led8")
 def _run_led8_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -605,6 +666,7 @@ def _run_led8_family(
     return results
 
 
+@_planned_family("led6")
 def _run_led6_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -666,6 +728,7 @@ def _run_led6_family(
     return results
 
 
+@_planned_family("dpip_8word")
 def _run_dpip_8word_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -754,6 +817,7 @@ def _run_dpip_8word_family(
     return results
 
 
+@_planned_family("dpip_3stop")
 def _run_dpip_3stop_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -863,6 +927,7 @@ def _run_dpip_3stop_family(
     return results
 
 
+@_planned_family("dpip_5stop")
 def _run_dpip_5stop_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -969,6 +1034,7 @@ def _run_dpip_5stop_family(
     return results
 
 
+@_planned_family("dpip_long_route")
 def _run_dpip_long_route_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -1043,6 +1109,7 @@ def _run_dpip_long_route_family(
         ]
 
 
+@_planned_family("dpip_long_color")
 def _run_dpip_long_color_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -1129,6 +1196,7 @@ def _run_dpip_long_color_family(
         ]
 
 
+@_planned_family("dpip_long_dot")
 def _run_dpip_long_dot_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -1213,6 +1281,7 @@ def _run_dpip_long_dot_family(
         ]
 
 
+@_planned_family("dpip_long_stop_list")
 def _run_dpip_long_stop_list_family(
     route_view: RouteView,
     fonts: FontAssets,
@@ -1298,6 +1367,78 @@ def _run_dpip_long_stop_list_family(
         ]
 
 
+
+def _render_stop_asset(family, stop, runtime_name, stem, fonts, templates, audio_root, root):
+    asset_family = {"audio": "Sound", "led8": "mon", "led6": "6mon", "dpip_8word": "8_words_chi"}[family]
+    target = runtime_asset_path(asset_family, stem, root)
+    if family == "audio":
+        result = assemble_audio(cantonese_file=stop.audio_tc, english_file=stop.audio_en,
+                                mandarin_file=stop.audio_pth, audio_root=audio_root, target_path=target)
+        return [GenerationItemResult(family, f"{stop.stop_id}:{runtime_name}", result.status,
+                                     (result.output_path,), result.warnings)]
+    if family in ("led8", "led6"):
+        lead, text = _led_pages(stop.name_tc, family == "led6")
+        renderer = generate_led6_item if family == "led6" else generate_led8_item
+        generated = renderer(stop_name=lead, chi_text=text, output_stem=stem,
+                             target_path=target, fonts=fonts, templates=templates)
+    else:
+        generated = generate_dpip_8word_item(
+            stop_name=runtime_name, eng_text=stop.name_en, chi_text=stop.name_tc.replace("~", ""),
+            output_stem=stem, target_path=target, fonts=fonts, templates=templates,
+        )
+    return [GenerationItemResult(
+        family, f"{stop.stop_id}:{runtime_name}",
+        "complete" if all(item.status == "complete" for item in generated) else "partial",
+        tuple(item.output_path for item in generated), tuple(w for item in generated for w in item.warnings),
+    )]
+
+
+def _collect_family(family, runner, route_view, args, kwargs):
+    jobs = _PLANNED_JOBS.get()
+    if family == "audio":
+        audio_root, root = args[:2]
+        fonts = templates = None
+    else:
+        fonts, templates, root = args[:3]
+        audio_root = None
+    if family in {"audio", "led8", "led6", "dpip_8word"}:
+        targets = _unique_asset_targets(route_view, include_controls=True, include_blank=family == "audio")
+        if family == "audio":
+            targets = [target for target in targets if target[1].startswith("_")]
+            targets.extend(_announcement_audio_targets(route_view))
+        if family == "dpip_8word":
+            targets.extend((stop, name, naming.asset_stem(name))
+                           for stop, name in _welcome_targets(route_view, kwargs.get("include_welcome", True)))
+        for stop, name, stem in targets:
+            asset_family = {"audio": "Sound", "led8": "mon", "led6": "6mon", "dpip_8word": "8_words_chi"}[family]
+            base = runtime_asset_path(asset_family, stem, root)
+            if family == "audio":
+                inputs = (stop.audio_tc, stop.audio_en, stop.audio_pth)
+                pages = [1]
+            elif family in {"led8", "led6"}:
+                lead, text = _led_pages(stop.name_tc, family == "led6")
+                inputs = (stop.name_tc, stop.name_en)
+                pages = led_written_pages(lead, text, family == "led6")
+            else:
+                inputs = (stop.name_tc, stop.name_en, name.upper().startswith("_DINGDONG"), name.startswith("~"))
+                pages = range(1, len(dpip_8word_pages(name, stop.name_tc.replace("~", ""))) + 1)
+            jobs.add(AssetJob(family, f"{stop.stop_id}:{name}", inputs,
+                              tuple(_page_path(base, page) for page in pages), route_view.selection,
+                              partial(_render_stop_asset, family, stop, name, stem, fonts, templates, audio_root, root)))
+    else:
+        paths = [path for _, _, path in _expected_assets(route_view, frozenset({family}), root, True)]
+        if family in {"dpip_3stop", "dpip_5stop"}:
+            key = get_dpip_stop_name(route_view)
+            if key and _numbered_trip_stops(route_view):
+                asset_family = "3_stop_mon" if family == "dpip_3stop" else "LONG_5_stop"
+                last = FIRST_STOP_PAGE + len(_trip_sequences(route_view)) - 1
+                indices = ([0, 1] + list(range(last + 1, last + 3))) if family == "dpip_3stop" else ([0] + list(range(last + 1, last + 5)))
+                paths.extend(runtime_asset_path(asset_family, key, root, page_index=page) for page in indices)
+        inputs = _trip_asset_inputs(route_view)
+        jobs.add(AssetJob(family, route_view.selection.route, inputs, tuple(paths), route_view.selection,
+                          partial(runner, route_view, *args, **{key: value for key, value in kwargs.items() if key != "progress_callback"})))
+
+
 def _run_hof_family(
     route_view: RouteView,
     fare_dataset: FareDataset,
@@ -1345,6 +1486,7 @@ def _run_hof_family(
             reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
         )
         
+        _ASSET_BINDINGS.set(_ASSET_BINDINGS.get() + tuple(getattr(hof_result, "asset_bindings", ())))
         # Create output directory
         output_dir = staging_dir / "hof"
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -1396,22 +1538,27 @@ def _progress_items(items, progress_callback):
             progress_callback(current, len(items))
 
 
-def _generation_progress(total: int, callback: Callable[[int, int, str], None] | None):
+def _generation_progress(finalization_steps: int, callback: Callable[[int, int, str], None] | None):
     completed = 0
+    total = 0
     if callback is not None:
-        callback(0, total * 1000, "Preparing generation...")
+        callback(0, 0, "Preparing generation...")
 
     def advance(message: str) -> None:
         nonlocal completed
-        completed += 1
+        if total:
+            completed += 1
+        elif message.startswith("Processed "):
+            message = "Planned " + message[len("Processed "):]
         if callback is not None:
-            callback(completed * 1000, total * 1000, message)
+            callback(completed, total, message)
 
     def item_progress(current: int, count: int) -> None:
+        nonlocal completed, total
+        completed = current
+        total = count + finalization_steps
         if callback is not None:
-            # Leave the family boundary for its final validation and result collection.
-            callback(completed * 1000 + current * 999 // count, total * 1000,
-                     f"Generating assets: {current}/{count} items")
+            callback(completed, total, f"Generating assets: {current}/{count} jobs completed")
 
     return advance, item_progress
 
@@ -1442,13 +1589,16 @@ def run_generation(
     Raises:
         GenerationError: If generation setup fails
     """
-    advance, item_progress = _generation_progress(len(options.families) + 4, progress_callback)
+    advance, item_progress = _generation_progress(3, progress_callback)
     run_id = str(uuid.uuid4())
     
     # Create staging directory
     staging_dir = options.project_root / f".staging_{run_id}"
     staging_dir.mkdir(parents=True, exist_ok=True)
     
+    binding_token = _ASSET_BINDINGS.set(())
+    jobs = AssetJobs()
+    job_token = _PLANNED_JOBS.set(jobs)
     try:
         # Preflight asset checks
         fonts = None
@@ -1496,6 +1646,24 @@ def run_generation(
 
         # Run families
         all_results = list(preflight_results)
+        # HOF family
+        if "hof" in options.families:
+            try:
+                hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir, route_fare_list)
+                all_results.extend(hof_results)
+            except Exception as exc:
+                all_results.append(
+                    GenerationItemResult(
+                        family="hof",
+                        item_key="family",
+                        status="failed",
+                        output_paths=(),
+                        warnings=(f"HOF family failed: {exc}",),
+                    )
+                )
+        if "hof" in options.families:
+            advance("Processed hof")
+
         if options.families & {"audio", "led8", "led6", "dpip_8word"}:
             all_results.extend(_stem_conflicts(route_view))
         
@@ -1679,6 +1847,9 @@ def run_generation(
         if "dpip_long_stop_list" in options.families:
             advance("Processed or skipped dpip_long_stop_list")
         
+        _PLANNED_JOBS.set(None)
+        all_results.extend(jobs.run(item_progress))
+
         # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
         # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
         all_results.extend(check_asset_completeness(
@@ -1688,24 +1859,6 @@ def run_generation(
 
         advance("Asset completeness check complete")
 
-        # HOF family
-        if "hof" in options.families:
-            try:
-                hof_results = _run_hof_family(route_view, fare_dataset, options, staging_dir, route_fare_list)
-                all_results.extend(hof_results)
-            except Exception as exc:
-                all_results.append(
-                    GenerationItemResult(
-                        family="hof",
-                        item_key="family",
-                        status="failed",
-                        output_paths=(),
-                        warnings=(f"HOF family failed: {exc}",),
-                    )
-                )
-        if "hof" in options.families:
-            advance("Processed hof")
-        
         # Publish valid items to stable folders and get updated paths
         published_results = _publish_valid_items(staging_dir, options.project_root, all_results)
         
@@ -1734,6 +1887,8 @@ def run_generation(
         )
     
     finally:
+        _PLANNED_JOBS.reset(job_token)
+        _ASSET_BINDINGS.reset(binding_token)
         # Clean up staging directory
         import shutil
         if staging_dir.exists():
@@ -1772,7 +1927,7 @@ def run_generation_multi(
     route_views = _disambiguated_views(route_views)
     
     advance, item_progress = _generation_progress(
-        len(route_views) * (len(options.families) + 1) + 4, progress_callback,
+        len(route_views) + 3, progress_callback,
     )
     run_id = str(uuid.uuid4())
     
@@ -1780,6 +1935,9 @@ def run_generation_multi(
     staging_dir = options.project_root / f".staging_{run_id}"
     staging_dir.mkdir(parents=True, exist_ok=True)
     
+    binding_token = _ASSET_BINDINGS.set(())
+    jobs = AssetJobs()
+    job_token = _PLANNED_JOBS.set(jobs)
     try:
         # Preflight asset checks
         fonts = None
@@ -1863,6 +2021,68 @@ def run_generation_multi(
         variant_order = {variant: index for index, variant in enumerate(
             dict.fromkeys(view.selection.route_type for view in route_views)
         )}
+        for route_view in sorted(route_views, key=lambda view: variant_order[view.selection.route_type]):
+            route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
+            # HOF family - accumulate into project-level HOF
+            # For paired routes, process only once (on the first route of the pair)
+            if "hof" in options.families and id(route_view) not in hof_processed_views:
+                try:
+                    opposite_view = _unique_opposite_view(route_view, route_views)
+                    if opposite_view is not None:
+                        hof_processed_views.add(id(opposite_view))
+
+                    # Collect all termini from both directions for paired routes
+                    all_termini = route_view.termini
+                    if opposite_view is not None:
+                        all_termini = route_view.termini + opposite_view.termini
+
+                    scope = _reviewed_scope(route_view, opposite_view)
+                    reviewed = {k: v for k, v in options.reviewed_hof_values.items() if k != "full_fare"}
+                    if f"full_fare@{scope}" in reviewed:
+                        reviewed["full_fare"] = reviewed[f"full_fare@{scope}"]
+
+                    hof_result = build_hof_from_route(
+                        route_view=route_view,
+                        fare_dataset=fare_dataset,
+                        route_fare_list=route_fare_list,
+                        termini=all_termini,  # Pass all termini for paired routes
+                        display_system=options.display_system,
+                        audio_root=options.audio_root,
+                        hof=accumulated_hof,  # Pass accumulated HOF
+                        name="Project HOF" if accumulated_hof is None else None,
+                        reviewed_hof_values=reviewed,
+                        opposite_view=opposite_view,
+                        hof_route=hof_routes[(route_view.selection.route, route_view.selection.route_type)],
+                    )
+
+                    hof_processed_views.add(id(route_view))
+
+                    # Store accumulated HOF for next route
+                    accumulated_hof = hof_result.hof
+                    _ASSET_BINDINGS.set(_ASSET_BINDINGS.get() + tuple(getattr(hof_result, "asset_bindings", ())))
+
+                    # Collect warnings and unresolved fields
+                    hof_warnings.extend(hof_result.warnings)
+                    hof_unresolved.extend(
+                        replace(u, field_name=f"full_fare@{scope}") if u.field_name == "full_fare" else u
+                        for u in hof_result.unresolved
+                    )
+
+                except Exception as exc:
+                    all_results.append(
+                        GenerationItemResult(
+                            family="hof",
+                            item_key=f"{route_prefix}_all",
+                            status="failed",
+                            output_paths=(),
+                            warnings=(f"HOF accumulation failed for {route_prefix}: {exc}",),
+                        )
+                    )
+
+            if "hof" in options.families:
+                advance(f"Processed hof for {route_prefix}")
+
+
         for route_view in sorted(route_views, key=lambda view: variant_order[view.selection.route_type]):
             view_start = len(all_results)
             route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
@@ -2060,75 +2280,23 @@ def run_generation_multi(
             if "dpip_long_dot" in options.families:
                 advance(f"Processed dpip_long_dot for {route_prefix}")
 
+            tag(view_start, route_view.selection)
+
+        _PLANNED_JOBS.set(None)
+        all_results.extend(jobs.run(item_progress))
+        for route_view in route_views:
+            route_prefix = f"{route_view.selection.route}_{route_view.selection.bound}_{route_view.selection.route_type}"
+            trip_ok = id(route_view) not in trip_blocked
             # Asset completeness (I2). Report-only BY OPERATOR DECISION: a missing file becomes a
             # failed item but never blocks or rolls back the HOF, which still publishes. Do not add a gate.
             all_results.extend(check_asset_completeness(
                 route_view, options.families, staging_dir, options.project_root,
-                assets_ok=bool(templates), trip_ok=trip_ok, reported=all_results[view_start:],
+                assets_ok=bool(templates), trip_ok=trip_ok, reported=[item for item in all_results if item.selection == route_view.selection],
             ))
 
             advance(f"Asset completeness check complete for {route_prefix}")
 
-            # HOF family - accumulate into project-level HOF
-            # For paired routes, process only once (on the first route of the pair)
-            if "hof" in options.families and id(route_view) not in hof_processed_views:
-                try:
-                    opposite_view = _unique_opposite_view(route_view, route_views)
-                    if opposite_view is not None:
-                        hof_processed_views.add(id(opposite_view))
 
-                    # Collect all termini from both directions for paired routes
-                    all_termini = route_view.termini
-                    if opposite_view is not None:
-                        all_termini = route_view.termini + opposite_view.termini
-
-                    scope = _reviewed_scope(route_view, opposite_view)
-                    reviewed = {k: v for k, v in options.reviewed_hof_values.items() if k != "full_fare"}
-                    if f"full_fare@{scope}" in reviewed:
-                        reviewed["full_fare"] = reviewed[f"full_fare@{scope}"]
-
-                    hof_result = build_hof_from_route(
-                        route_view=route_view,
-                        fare_dataset=fare_dataset,
-                        route_fare_list=route_fare_list,
-                        termini=all_termini,  # Pass all termini for paired routes
-                        display_system=options.display_system,
-                        audio_root=options.audio_root,
-                        hof=accumulated_hof,  # Pass accumulated HOF
-                        name="Project HOF" if accumulated_hof is None else None,
-                        reviewed_hof_values=reviewed,
-                        opposite_view=opposite_view,
-                        hof_route=hof_routes[(route_view.selection.route, route_view.selection.route_type)],
-                    )
-
-                    hof_processed_views.add(id(route_view))
-
-                    # Store accumulated HOF for next route
-                    accumulated_hof = hof_result.hof
-
-                    # Collect warnings and unresolved fields
-                    hof_warnings.extend(hof_result.warnings)
-                    hof_unresolved.extend(
-                        replace(u, field_name=f"full_fare@{scope}") if u.field_name == "full_fare" else u
-                        for u in hof_result.unresolved
-                    )
-
-                except Exception as exc:
-                    all_results.append(
-                        GenerationItemResult(
-                            family="hof",
-                            item_key=f"{route_prefix}_all",
-                            status="failed",
-                            output_paths=(),
-                            warnings=(f"HOF accumulation failed for {route_prefix}: {exc}",),
-                        )
-                    )
-
-            if "hof" in options.families:
-                advance(f"Processed hof for {route_prefix}")
-
-            tag(view_start, route_view.selection)
-        
         # Export accumulated project-level HOF
         if "hof" in options.families and accumulated_hof is not None:
             try:
@@ -2205,6 +2373,8 @@ def run_generation_multi(
         )
     
     finally:
+        _PLANNED_JOBS.reset(job_token)
+        _ASSET_BINDINGS.reset(binding_token)
         # Clean up staging directory
         import shutil
         if staging_dir.exists():
@@ -2230,6 +2400,7 @@ def _publish_valid_items(
     import shutil
     
     published_items = []
+    published_files = {}
     
     for item in items:
         if item.status == "failed" and item.output_paths:
@@ -2243,15 +2414,25 @@ def _publish_valid_items(
         warnings = list(item.warnings)
         for output_path in item.output_paths:
             target_path = project_root / output_path.relative_to(staging_dir)
+            if output_path in published_files:
+                error = published_files[output_path]
+                if error is None:
+                    published_paths.append(target_path)
+                else:
+                    warnings.append(error)
+                continue
             temp_target = target_path.with_name(f"{target_path.name}.{uuid.uuid4().hex}.tmp")
             try:
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(output_path, temp_target)
                 os.replace(temp_target, target_path)
                 published_paths.append(target_path)
+                published_files[output_path] = None
             except OSError as exc:
                 temp_target.unlink(missing_ok=True)
-                warnings.append(f"Not published: {target_path.name}: {exc}")
+                error = f"Not published: {target_path.name}: {exc}"
+                warnings.append(error)
+                published_files[output_path] = error
         if not published_paths:
             status = "failed"
         elif len(published_paths) < len(item.output_paths):

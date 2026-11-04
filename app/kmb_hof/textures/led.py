@@ -3,6 +3,7 @@
 Generates BMP files with LED pixel simulation matching reference marker rules.
 """
 
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -195,15 +196,16 @@ def _render_led_bmp(
     Raises:
         LEDGenerationError: If rendering fails
     """
+    images = ExitStack()
     try:
         # Render text to 1-bit image
-        newimg = Image.new(mode="1", size=text_size, color=0)
+        newimg = images.enter_context(closing(Image.new(mode="1", size=text_size, color=0)))
         draw = ImageDraw.Draw(newimg)
         draw.text((text_anchor_x, -1), word, font=font, fill=1, anchor="ma")
         
         # Load LED pixel template
-        template = Image.open(led_pixel_template)
-        led_img = Image.new(mode="RGB", size=canvas_size)
+        template = images.enter_context(closing(Image.open(led_pixel_template)))
+        led_img = images.enter_context(closing(Image.new(mode="RGB", size=canvas_size)))
         
         # Apply pixel template to lit bits
         cx = 0
@@ -221,6 +223,8 @@ def _render_led_bmp(
         
     except Exception as exc:
         raise LEDGenerationError(f"Failed to render LED BMP: {exc}") from exc
+    finally:
+        images.close()
 
 
 def generate_led8_item(

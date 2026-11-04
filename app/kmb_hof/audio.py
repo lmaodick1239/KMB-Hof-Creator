@@ -11,9 +11,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from pydub import AudioSegment
+
+
+_AUDIO_DOWNLOAD_LOCK = Lock()
 
 
 class AudioError(Exception):
@@ -94,31 +98,34 @@ def _resolve_audio_filename(
         ext = Path(url_path).suffix if Path(url_path).suffix else '.mp3'
         temp_path = temp_dir / f"audio_{url_hash}{ext}"
         
-        # Download if not cached
-        if not temp_path.exists():
-            # Try original URL first
-            try:
-                urllib.request.urlretrieve(filename, temp_path)
-                return temp_path
-            except urllib.error.HTTPError as http_err:
-                # If 404, try with capitalized extension
-                if http_err.code == 404 and ext:
-                    # Try capitalized extension
-                    ext_upper = ext.upper()
-                    if ext_upper != ext:
-                        fallback_url = filename[:-len(ext)] + ext_upper
-                        try:
-                            urllib.request.urlretrieve(fallback_url, temp_path)
-                            return temp_path
-                        except Exception:
-                            # Fallback also failed, raise original error
-                            pass
-                # Re-raise original error
-                raise AudioValidationError(f"Failed to download URL '{filename}': {http_err}") from http_err
-            except Exception as exc:
-                raise AudioValidationError(f"Failed to download URL '{filename}': {exc}") from exc
-        
-        return temp_path
+        with _AUDIO_DOWNLOAD_LOCK:
+            # Download if not cached
+            if not temp_path.exists():
+                # Try original URL first
+                try:
+                    urllib.request.urlretrieve(filename, temp_path)
+                    return temp_path
+                except urllib.error.HTTPError as http_err:
+                    # If 404, try with capitalized extension
+                    if http_err.code == 404 and ext:
+                        # Try capitalized extension
+                        ext_upper = ext.upper()
+                        if ext_upper != ext:
+                            fallback_url = filename[:-len(ext)] + ext_upper
+                            try:
+                                urllib.request.urlretrieve(fallback_url, temp_path)
+                                return temp_path
+                            except Exception:
+                                # Fallback also failed, raise original error
+                                pass
+                    temp_path.unlink(missing_ok=True)
+                    # Re-raise original error
+                    raise AudioValidationError(f"Failed to download URL '{filename}': {http_err}") from http_err
+                except Exception as exc:
+                    temp_path.unlink(missing_ok=True)
+                    raise AudioValidationError(f"Failed to download URL '{filename}': {exc}") from exc
+
+            return temp_path
     
     # Reject absolute paths
     if os.path.isabs(filename):

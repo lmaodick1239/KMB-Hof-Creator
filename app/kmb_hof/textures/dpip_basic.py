@@ -4,6 +4,7 @@ Generates PNG files matching reference canvas dimensions and template selection.
 """
 
 import shutil
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -168,10 +169,10 @@ def generate_dpip_8word_item(
         try:
             if font_chi is None:
                 font_chi = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=135)
-            base_8word = Image.new(mode="RGB", size=(1080, 181), color="#e1e6ed")
-            draw_8word = ImageDraw.Draw(base_8word)
-            draw_8word.text((540, 34), text=word, font=font_chi, fill="black", anchor="mt")
-            base_8word.save(str(output_path))
+            with closing(Image.new(mode="RGB", size=(1080, 181), color="#e1e6ed")) as base_8word:
+                draw_8word = ImageDraw.Draw(base_8word)
+                draw_8word.text((540, 34), text=word, font=font_chi, fill="black", anchor="mt")
+                base_8word.save(str(output_path))
             results.append(DPIPItemResult(output_path=output_path, status="complete"))
         except Exception as exc:
             results.append(DPIPItemResult(
@@ -179,6 +180,9 @@ def generate_dpip_8word_item(
                 status="failed",
                 warnings=(f"Failed to render 8-word page: {exc}",),
             ))
+        finally:
+            # ImageDraw also retains the pixel buffer between pages.
+            draw_8word = None
     
     return results
 
@@ -257,11 +261,11 @@ def generate_dpip_3stop_item(
             font_eng = ImageFont.truetype(str(fonts.ms_jhenghei_bold), size=size)
         
         # Render
-        base_3stop = Image.new(mode="RGB", size=(2598, 558), color="#e1e6ed")
-        draw_3stop = ImageDraw.Draw(base_3stop)
-        draw_3stop.text((14, 164), text=inputChi, font=font_chi, fill="black", anchor="lm")
-        draw_3stop.text((21, 463), text=inputEng, font=font_eng, fill="black", anchor="lm")
-        base_3stop.save(str(output_path))
+        with closing(Image.new(mode="RGB", size=(2598, 558), color="#e1e6ed")) as base_3stop:
+            draw_3stop = ImageDraw.Draw(base_3stop)
+            draw_3stop.text((14, 164), text=inputChi, font=font_chi, fill="black", anchor="lm")
+            draw_3stop.text((21, 463), text=inputEng, font=font_eng, fill="black", anchor="lm")
+            base_3stop.save(str(output_path))
         
         return DPIPItemResult(output_path=output_path, status="complete")
         
@@ -314,8 +318,10 @@ def generate_dpip_5stop_item(
     
     inputChi = normalize_dpip_chinese(chi_text)
     
+    images = ExitStack()
     try:
-        base_5stop = Image.open(templates.dpip_5stop_base).convert("RGB")
+        with closing(Image.open(templates.dpip_5stop_base)) as template:
+            base_5stop = images.enter_context(closing(template.convert("RGB")))
         
         # Select font size for Chinese text
         size = 121
@@ -386,6 +392,8 @@ def generate_dpip_5stop_item(
             status="failed",
             warnings=(f"Failed to render 5-stop: {exc}",),
         )
+    finally:
+        images.close()
 
 
 FIRST_STOP_PAGE = 2
@@ -408,8 +416,10 @@ def seed_dpip_trip_pages(
         written.append(blank)
     if end_on_last:
         last = trip_dir / f"{last_page:02d}.png"
-        with Image.open(last) as opened, Image.open(templates.dpip_5stop_end) as end:
-            page = opened.convert("RGB")
-            page.paste(end.convert("RGB"), END_OVERLAY_ORIGIN)
-        page.save(last)
+        with ExitStack() as images:
+            with closing(Image.open(last)) as opened, closing(Image.open(templates.dpip_5stop_end)) as end:
+                page = images.enter_context(closing(opened.convert("RGB")))
+                with closing(end.convert("RGB")) as overlay:
+                    page.paste(overlay, END_OVERLAY_ORIGIN)
+            page.save(last)
     return written

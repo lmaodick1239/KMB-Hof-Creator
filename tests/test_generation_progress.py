@@ -26,7 +26,7 @@ def test_generation_reports_completed_work(tmp_path, multi, families):
 
     def progress(current, total, message):
         updates.append((current, total, message))
-        if current == total:
+        if total and current == total:
             assert (tmp_path / "manifest.json").is_file()
         else:
             assert not (tmp_path / "manifest.json").exists()
@@ -38,10 +38,11 @@ def test_generation_reports_completed_work(tmp_path, multi, families):
     assert report.manifest_path.is_file()
     assert updates[0][0] == 0
     assert len(updates) >= len(families) + 5
-    totals = {total for _, total, _ in updates}
+    totals = {total for _, total, _ in updates if total}
     assert len(totals) == 1
     total = totals.pop()
-    values = [current for current, _, _ in updates]
+    assert all(current == 0 for current, total, _ in updates if not total)
+    values = [current for current, total, _ in updates if total]
     assert values == sorted(values)
     assert len(set(values)) == len(values)
     assert updates[-1][0] == total
@@ -73,6 +74,7 @@ def test_worker_forwards_live_progress_and_finishes_at_maximum(tmp_path, multi, 
     assert len(updates) > 3
     assert any("audio" in message.lower() for _, _, message in updates)
     assert updates[-1][0] == updates[-1][1]
+    assert len({total for _, total, _ in updates if total}) == 1
     fractions = [current / total for current, total, _ in updates if total]
     assert fractions == sorted(fractions)
 
@@ -106,7 +108,67 @@ def test_progress_advances_between_audio_items(tmp_path, monkeypatch, multi):
     generate((view,) if multi else view, FareDataset(), options, {},
              progress_callback=lambda *args: updates.append(args))
 
-    assert len(before_items) == 2
-    assert before_items[1] > before_items[0]
-    assert before_items[1] < updates[-1][1]
+    # These jobs have identical audio inputs and share one rendered result.
+    assert len(before_items) == 1
+    assert before_items[0] < updates[-1][1]
+    assert any("Generating assets" in message for _, _, message in updates)
     assert all(left[0] <= right[0] for left, right in zip(updates, updates[1:]))
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_progress_counts_completed_unique_jobs_before_finalization(tmp_path, monkeypatch, multi):
+    from app.kmb_hof import generation
+    from app.kmb_hof.audio import AudioAssemblyResult
+
+    stops = tuple(StopRecord(f"S{i}", name_en=f"STOP {i}", audio_tc=f"clip{i}.wav", autoskip=True) for i in range(6))
+    view = RouteView(RouteSelection("101", "O", "1"), stops,
+                     tuple(SequenceRecord("101", "O", "1", i, stop.stop_id) for i, stop in enumerate(stops, 1)))
+    settings = GenerationOptions("Hanover", frozenset({"audio"}), tmp_path, tmp_path, tmp_path)
+    updates, completed = [], []
+
+    def render(**kwargs):
+        # Queuing families must not advance the bar before any job completes.
+        if not completed:
+            assert not any(current > 0 for current, _, _ in updates)
+        target = kwargs["target_path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"audio")
+        completed.append(target)
+        return AudioAssemblyResult(target, "complete", 0, 0, 0)
+
+    def progress(current, total, message):
+        updates.append((current, total, message))
+        if total and current == total:
+            assert (tmp_path / "manifest.json").is_file()
+
+    monkeypatch.setattr(generation, "assemble_audio", render)
+    if multi:
+        other = replace(view, selection=replace(view.selection, route="102"))
+        generation.run_generation_multi((view, other), FareDataset(), settings, {}, progress_callback=progress)
+    else:
+        generation.run_generation(view, FareDataset(), settings, {}, progress_callback=progress)
+
+    assert len(completed) == 6
+    rendering = [(current, total) for current, total, message in updates if "Generating assets" in message and current > 0]
+    assert [current for current, _ in rendering] == [1, 2, 3, 4, 5, 6]
+    expected_total = 11 if multi else 9
+    assert {total for _, total in rendering} == {expected_total}
+    assert updates[-1][:2] == (expected_total, expected_total)
+    assert {total for _, total, _ in updates if total} == {expected_total}
+
+
+def test_asset_queue_progress_counts_conflicts_and_zero_jobs(tmp_path):
+    from app.kmb_hof.asset_jobs import AssetJob, AssetJobs
+
+    empty_updates = []
+    assert AssetJobs().run(lambda *args: empty_updates.append(args)) == []
+    assert empty_updates == [(0, 0)]
+
+    jobs = AssetJobs()
+    for value in ("first", "second"):
+        jobs.add(AssetJob("audio", value, value, (tmp_path / "same.wav",),
+                          RouteSelection("101", "O", "1"), lambda: pytest.fail("Conflicting job rendered")))
+    updates = []
+    results = jobs.run(lambda *args: updates.append(args))
+    assert [item.status for item in results] == ["failed", "failed"]
+    assert updates == [(0, 2), (1, 2), (2, 2)]

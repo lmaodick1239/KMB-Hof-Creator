@@ -2008,20 +2008,19 @@ def test_multi_route_report_identifies_each_route_outcome(
 
     from app.kmb_hof import generation
 
-    real_audio = generation._run_audio_family
+    real_audio = generation.assemble_audio
 
-    def audio_fails_on_102(route_view, *args, **kw):
-        results = real_audio(route_view, *args, **kw)
-        if route_view.selection.route != "102":
-            return results
-        return [replace(r, status="failed", output_paths=(), warnings=("route 102 audio failed",)) for r in results]
+    def audio_fails_on_102(**kwargs):
+        if kwargs["cantonese_file"] == "route102.mp3":
+            raise RuntimeError("route 102 audio failed")
+        return real_audio(**kwargs)
 
-    monkeypatch.setattr(generation, "_run_audio_family", audio_fails_on_102)
+    monkeypatch.setattr(generation, "assemble_audio", audio_fails_on_102)
 
     def view(route):
         return RouteView(
             selection=RouteSelection(route=route, bound="O", route_type="1"),
-            stops=sample_stops[:1],
+            stops=(replace(sample_stops[0], name_en="Route 102", audio_tc="route102.mp3"),) if route == "102" else sample_stops[:1],
             sequences=(SequenceRecord(route=route, bound="O", route_type="1", sequence=1, stop_id="S001", record_kind="stop"),),
         )
 
@@ -2147,17 +2146,15 @@ def test_missing_staged_output_is_not_reported_as_published(
 ):
     from app.kmb_hof import generation
 
-    real_audio = generation._run_audio_family
+    real_audio = generation.assemble_audio
 
-    def audio_then_lose_staged(*args, **kw):
-        results = real_audio(*args, **kw)
-        for item in results:
-            if item.item_key.startswith("S001:"):
-                for p in item.output_paths:
-                    p.unlink()
-        return results
+    def audio_then_lose_staged(**kwargs):
+        result = real_audio(**kwargs)
+        if "Central Ferry Pier" in result.output_path.name:
+            result.output_path.unlink()
+        return result
 
-    monkeypatch.setattr(generation, "_run_audio_family", audio_then_lose_staged)
+    monkeypatch.setattr(generation, "assemble_audio", audio_then_lose_staged)
     report = run_generation(
         route_view=sample_route_view,
         fare_dataset=sample_fare_dataset,

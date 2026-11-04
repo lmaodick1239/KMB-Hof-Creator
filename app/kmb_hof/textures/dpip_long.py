@@ -10,6 +10,7 @@ Accepts DPIPLongInput for color/dot/stop-list to preserve GenList control lines,
 raw line indices, roll points, and effective-stop duplication.
 """
 
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -154,10 +155,11 @@ def generate_dpip_long_route(
     dest_chi = normalize_dpip_chinese(destination_tc)
     dest_eng = normalize_dpip_english(destination_en).upper()
 
+    images = ExitStack()
     try:
         # Open base template (reference: Image.open('Template 2023/longRoute_Base.png'))
-        with Image.open(templates.dpip_long_route_base) as template:
-            base = template.copy()
+        with closing(Image.open(templates.dpip_long_route_base)) as template:
+            base = images.enter_context(closing(template.copy()))
         draw = ImageDraw.Draw(base)
 
         font_path = str(fonts.ms_jhenghei_bold)
@@ -216,6 +218,8 @@ def generate_dpip_long_route(
             status="failed",
             warnings=(f"Failed to render long-route: {exc}",),
         )
+    finally:
+        images.close()
 
 
 def generate_dpip_long_color(
@@ -260,13 +264,14 @@ def generate_dpip_long_color(
             warnings=("No lines, cannot generate long-color",),
         )]
 
+    images = ExitStack()
     try:
         # Get step list with roll gaps and effective-stop duplication
         step_list = dpip_input.steps("color")
 
         # Open base template (reference: Image.open('Template 2023/longColor_Base.png'))
-        with Image.open(templates.dpip_long_color_base) as template:
-            img_base = template.copy()
+        with closing(Image.open(templates.dpip_long_color_base)) as template:
+            img_base = images.enter_context(closing(template.copy()))
         grey = (116, 120, 119)
 
         # Draw grey columns based on step values (reference lines 50-56)
@@ -296,6 +301,8 @@ def generate_dpip_long_color(
             status="failed",
             warnings=(f"Failed to render long-color: {exc}",),
         )]
+    finally:
+        images.close()
 
 
 def generate_dpip_long_dot(
@@ -340,16 +347,17 @@ def generate_dpip_long_dot(
             warnings=("No lines, cannot generate long-dot",),
         )]
 
+    images = ExitStack()
     try:
         # Get step list with roll offset and effective-stop duplication
         step_list = dpip_input.steps("dot")
 
         # Create transparent base canvas (reference line 45)
-        img_base = Image.new(mode="RGBA", size=(2048, 7200), color=(0, 0, 0, 0))
+        img_base = images.enter_context(closing(Image.new(mode="RGBA", size=(2048, 7200), color=(0, 0, 0, 0))))
 
         # Open dot template (reference line 46)
-        with Image.open(templates.dpip_long_dot) as template:
-            img_dot = template.copy()
+        with closing(Image.open(templates.dpip_long_dot)) as template:
+            img_dot = images.enter_context(closing(template.copy()))
 
         # Place dots based on step values (reference lines 48-52)
         pos_y = 144
@@ -376,6 +384,8 @@ def generate_dpip_long_dot(
             status="failed",
             warnings=(f"Failed to render long-dot: {exc}",),
         )]
+    finally:
+        images.close()
 
 
 def generate_dpip_long_stop_list(
@@ -444,6 +454,7 @@ def generate_dpip_long_stop_list(
             warnings=("No lines, cannot generate long-stop-list",),
         )]
 
+    images = ExitStack()
     try:
         # Reference heights for each row (from texGen_longStopList.py line 11)
         height_list = [
@@ -458,8 +469,8 @@ def generate_dpip_long_stop_list(
         for path in (templates.dpip_long_stop_head, templates.dpip_long_stop_stop,
                      templates.dpip_long_stop_pass, templates.dpip_long_stop_end,
                      templates.dpip_long_stop_row):
-            with Image.open(path) as template:
-                parts.append(template.copy())
+            with closing(Image.open(path)) as template:
+                parts.append(images.enter_context(closing(template.copy())))
         paste_head, paste_stop, paste_pass, paste_end, paste_row = parts
 
         # Split lines into pages (41 per page, reference lines 51-63)
@@ -481,79 +492,81 @@ def generate_dpip_long_stop_list(
 
         for set_dex, itn in enumerate(set_process):
             # Create base canvas (reference line 68)
-            img_base = Image.new(mode="RGBA", size=(1906, 3002), color=(225, 230, 237, 255))
-            draw_base = ImageDraw.Draw(img_base)
+            with closing(Image.new(mode="RGBA", size=(1906, 3002), color=(225, 230, 237, 255))) as img_base:
+                draw_base = ImageDraw.Draw(img_base)
 
-            # Track whether inside a stop block (reference line 70-73)
-            inside = (set_dex != 0)
+                # Track whether inside a stop block (reference line 70-73)
+                inside = (set_dex != 0)
 
-            for itn_ct in range(len(itn)):
-                if itn_ct >= len(height_list):
-                    break
+                for itn_ct in range(len(itn)):
+                    if itn_ct >= len(height_list):
+                        break
 
-                # Paste row separator if inside and height difference is 72 (reference line 75-76)
-                if inside and itn_ct > 0 and (height_list[itn_ct] - height_list[itn_ct - 1] == 72):
-                    img_base.paste(paste_row, (0, height_list[itn_ct] - 1))
+                    # Paste row separator if inside and height difference is 72 (reference line 75-76)
+                    if inside and itn_ct > 0 and (height_list[itn_ct] - height_list[itn_ct - 1] == 72):
+                        img_base.paste(paste_row, (0, height_list[itn_ct] - 1))
 
-                line = itn[itn_ct].rstrip('\r\n')
+                    line = itn[itn_ct].rstrip('\r\n')
 
-                # Handle control markers (reference lines 77-100)
-                if line == '-':
-                    # Start of stop block
-                    inside = True
-                    img_base.paste(paste_stop, (0, height_list[itn_ct]))
-                    img_base.paste(paste_head, (0, height_list[itn_ct] - 29))
+                    # Handle control markers (reference lines 77-100)
+                    if line == '-':
+                        # Start of stop block
+                        inside = True
+                        img_base.paste(paste_stop, (0, height_list[itn_ct]))
+                        img_base.paste(paste_head, (0, height_list[itn_ct] - 29))
 
-                elif line == '=':
-                    # End of stop block
-                    inside = False
-                    img_base.paste(paste_end, (0, height_list[itn_ct] - 6))
+                    elif line == '=':
+                        # End of stop block
+                        inside = False
+                        img_base.paste(paste_end, (0, height_list[itn_ct] - 6))
 
-                elif line == '':
-                    # Pass row (newline within stop block)
-                    if inside:
-                        img_base.paste(paste_pass, (0, height_list[itn_ct]))
+                    elif line == '':
+                        # Pass row (newline within stop block)
+                        if inside:
+                            img_base.paste(paste_pass, (0, height_list[itn_ct]))
 
-                elif inside:
-                    # Stop or dot row
-                    img_base.paste(paste_stop, (0, height_list[itn_ct]))
+                    elif inside:
+                        # Stop or dot row
+                        img_base.paste(paste_stop, (0, height_list[itn_ct]))
 
-                    if line == '.':
-                        # Dot row (reference line 87-88)
-                        font_chi = _auto_scale_text(".", 50, 790, font_path, bbox_width=True)
-                        draw_base.text((131, height_list[itn_ct] + 35), text=".", font=font_chi, fill=(0, 0, 0, 0), anchor="lm")
+                        if line == '.':
+                            # Dot row (reference line 87-88)
+                            font_chi = _auto_scale_text(".", 50, 790, font_path, bbox_width=True)
+                            draw_base.text((131, height_list[itn_ct] + 35), text=".", font=font_chi, fill=(0, 0, 0, 0), anchor="lm")
 
-                        font_eng = _auto_scale_text(".", 48, 790, font_path, bbox_width=True)
-                        draw_base.text((1080, height_list[itn_ct] + 35), text=".", font=font_eng, fill=(0, 0, 0, 0), anchor="lm")
-                    else:
-                        # Stop name row (reference line 90-96)
-                        try:
-                            chi_name, eng_name = dpip_input.translations[line]
-                            chi_name = chi_name.replace('@', '')
-                            eng_name = eng_name.replace('@', ' ')
-                        except KeyError:
-                            chi_name, eng_name = '-', '-'
+                            font_eng = _auto_scale_text(".", 48, 790, font_path, bbox_width=True)
+                            draw_base.text((1080, height_list[itn_ct] + 35), text=".", font=font_eng, fill=(0, 0, 0, 0), anchor="lm")
+                        else:
+                            # Stop name row (reference line 90-96)
+                            try:
+                                chi_name, eng_name = dpip_input.translations[line]
+                                chi_name = chi_name.replace('@', '')
+                                eng_name = eng_name.replace('@', ' ')
+                            except KeyError:
+                                chi_name, eng_name = '-', '-'
 
-                        font_chi = _auto_scale_text(chi_name, 50, 790, font_path, bbox_width=True)
-                        draw_base.text((131, height_list[itn_ct] + 35), text=chi_name, font=font_chi, fill=(0, 0, 0, 0), anchor="lm")
+                            font_chi = _auto_scale_text(chi_name, 50, 790, font_path, bbox_width=True)
+                            draw_base.text((131, height_list[itn_ct] + 35), text=chi_name, font=font_chi, fill=(0, 0, 0, 0), anchor="lm")
 
-                        font_eng = _auto_scale_text(eng_name, 48, 790, font_path, bbox_width=True)
-                        draw_base.text((1080, height_list[itn_ct] + 35), text=eng_name, font=font_eng, fill=(0, 0, 0, 0), anchor="lm")
+                            font_eng = _auto_scale_text(eng_name, 48, 790, font_path, bbox_width=True)
+                            draw_base.text((1080, height_list[itn_ct] + 35), text=eng_name, font=font_eng, fill=(0, 0, 0, 0), anchor="lm")
 
-            # Save page with appropriate naming (reference lines 102-111)
-            if use_numbered_pages:
-                # Runtime export: numbered pages (01.png, 02.png, ...)
-                output_path = base_dir / f"{set_dex + 1:02d}.png"
-            else:
-                # Legacy mode: suffixed names
-                if set_dex == 2:
-                    output_path = base_dir / f"{output_stem}_3.png"
-                elif set_dex == 1:
-                    output_path = base_dir / f"{output_stem}_2.png"
+                # Save page with appropriate naming (reference lines 102-111)
+                if use_numbered_pages:
+                    # Runtime export: numbered pages (01.png, 02.png, ...)
+                    output_path = base_dir / f"{set_dex + 1:02d}.png"
                 else:
-                    output_path = base_dir / f"{output_stem}.png"
+                    # Legacy mode: suffixed names
+                    if set_dex == 2:
+                        output_path = base_dir / f"{output_stem}_3.png"
+                    elif set_dex == 1:
+                        output_path = base_dir / f"{output_stem}_2.png"
+                    else:
+                        output_path = base_dir / f"{output_stem}.png"
 
-            img_base.save(str(output_path))
+                img_base.save(str(output_path))
+            # ImageDraw also retains the pixel buffer between pages.
+            draw_base = None
             results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
 
         return results
@@ -568,3 +581,5 @@ def generate_dpip_long_stop_list(
             status="failed",
             warnings=(f"Failed to render long-stop-list: {exc}",),
         )]
+    finally:
+        images.close()

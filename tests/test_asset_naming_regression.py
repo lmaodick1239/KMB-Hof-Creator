@@ -542,9 +542,12 @@ class TestStemCollisionsAndTripKeys:
             )
 
         first, second = view("1"), view("2")
-        conflicts = generation._trip_key_conflicts((first, second))
-        assert list(conflicts) == [id(second)]
-        assert (conflicts[id(second)].status, conflicts[id(second)].item_key) == ("failed", "101_O_2")
+        assert generation._trip_key_conflicts((first, second)) == {}
+        from dataclasses import replace
+        changed = replace(second, stops=(replace(second.stops[0], name_tc="不同起點"), *second.stops[1:]))
+        conflicts = generation._trip_key_conflicts((first, changed))
+        assert list(conflicts) == [id(changed)]
+        assert (conflicts[id(changed)].status, conflicts[id(changed)].item_key) == ("failed", "101_O_2")
         assert generation._trip_key_conflicts((first,)) == {}
 
 
