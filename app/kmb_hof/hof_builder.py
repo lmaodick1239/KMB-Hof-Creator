@@ -285,6 +285,33 @@ def _resolve_fares_for_stop_occurrence(
     return (-1.0, dir1_fare) if _bound_class(dir1_fare_bound) == "inbound" else (dir1_fare, -1.0)
 
 
+def _ddu_section_fares(
+    view: RouteView,
+    fare_bound: str,
+    supplemental: dict[tuple[str, int], float],
+    fare_dataset: FareDataset | None,
+    route_fare_list: RouteFareList | None,
+) -> tuple[dict[tuple[str, int], float], int]:
+    """DDU scans dollar-prefixed fares, including its full-fare header as section 1."""
+    previous = _get_full_fare(view.selection.route, fare_dataset, fare_bound, route_fare_list, view)
+    changes = {}
+    known = previous is not None
+    for seq in view.sequences:
+        if seq.record_kind != "stop":
+            continue
+        price = _own_direction_fare(
+            view.selection.route, seq.stop_id, seq.sequence, view,
+            fare_bound, supplemental, fare_dataset,
+        )
+        if price == -1.0:
+            continue
+        known = True
+        if price != previous:
+            changes[(seq.stop_id, seq.sequence)] = price
+        previous = price
+    return changes, 1 + len(changes) if known else len(view.section_boundaries)
+
+
 def _audio_seconds(
     stop: StopRecord,
     audio_root: Path | None,
@@ -352,6 +379,7 @@ def build_hof_from_route(
     hof: HOF_Hanover | None = None,
     reviewed_hof_values: dict[str, str] | None = None,
     route_fare_list: RouteFareList | None = None,
+    hof_route: str | None = None,
 ) -> UnresolvedHOFResult:
     """
     Build HOF object from canonical route data without inventing required values.
@@ -372,6 +400,7 @@ def build_hof_from_route(
         hof: Optional existing HOF to append to (for project-level accumulation)
         reviewed_hof_values: Optional manual overrides for HOF field values
         route_fare_list: Optional supplemental directional route fare data
+        hof_route: Unique DDU/infosystem lookup identifier for a project service variant
 
     Returns:
         UnresolvedHOFResult with HOF object and list of unresolved fields
@@ -468,6 +497,14 @@ def build_hof_from_route(
         supplemental_fares_dir1, dir1_fare_bound = _supplemental_fares(dir1_view, route_fare_list)
         supplemental_fares_dir2, dir2_fare_bound = (
             _supplemental_fares(dir2_view, route_fare_list) if dir2_view is not None else ({}, "")
+        )
+
+        ddu_fares_dir1, ddu_count_dir1 = _ddu_section_fares(
+            dir1_view, dir1_fare_bound, supplemental_fares_dir1, fare_dataset, route_fare_list,
+        )
+        ddu_fares_dir2, ddu_count_dir2 = (
+            _ddu_section_fares(dir2_view, dir2_fare_bound, supplemental_fares_dir2, fare_dataset, route_fare_list)
+            if dir2_view is not None else ({}, 0)
         )
 
         # Add terminus records
@@ -609,20 +646,10 @@ def build_hof_from_route(
 
             chi_seconds, eng_seconds, man_seconds = _audio_seconds(stop, audio_root, unresolved)
 
-            # Resolve fares for this specific occurrence using the helper
-            outbound_fare, inbound_fare = _resolve_fares_for_stop_occurrence(
-                route_id=route_view.selection.route,
-                stop_id=stop_id,
-                dir1_seq=dir1_seq,
-                dir2_seq=dir2_seq,
-                dir1_view=dir1_view,
-                dir2_view=dir2_view,
-                fare_dataset=fare_dataset,
-                supplemental_fares_dir1=supplemental_fares_dir1,
-                supplemental_fares_dir2=supplemental_fares_dir2,
-                dir1_fare_bound=dir1_fare_bound,
-                dir2_fare_bound=dir2_fare_bound,
-            )
+            outbound_fare = ddu_fares_dir1.get((stop_id, dir1_seq), -1.0)
+            inbound_fare = ddu_fares_dir2.get((stop_id, dir2_seq), -1.0)
+            if dir2_view is None and _bound_class(dir1_fare_bound) == "inbound":
+                outbound_fare, inbound_fare = -1.0, outbound_fare
 
             for kind, identity in naming.stop_identities(stop, control=stop_id in control_ids):
                 eng_display = identity.display_name
@@ -1031,10 +1058,10 @@ def build_hof_from_route(
             }
         outbound_full_fare, inbound_full_fare = own_prices["outbound"], own_prices["inbound"]
 
-        dir1_count = len(dir1_view.section_boundaries)
+        dir1_count = ddu_count_dir1
         if dir2_view is not None:
             outbound_dir, inbound_dir = dir1_dest, dir2_dest
-            sectiontimes_y, sectiontimes_z = dir1_count, len(dir2_view.section_boundaries)
+            sectiontimes_y, sectiontimes_z = dir1_count, ddu_count_dir2
         elif slot == "inbound":
             outbound_dir, inbound_dir = "(unresolved)", dir1_dest
             sectiontimes_y, sectiontimes_z = -1, dir1_count
@@ -1043,7 +1070,7 @@ def build_hof_from_route(
             sectiontimes_y, sectiontimes_z = dir1_count, -1
 
         hof.add_ddu(
-            RTNO=route_id,
+            RTNO=hof_route or route_id,
             Outbound_dir=outbound_dir,
             Inbound_dir=inbound_dir,
             Outbound_price=outbound_full_fare if outbound_full_fare else -1.0,
@@ -1067,7 +1094,7 @@ def build_hof_from_route(
         hof.add_infosystem(
             hasid=True,
             single_or_dual_dir=True,
-            route=route_id,
+            route=hof_route or route_id,
             dir1=outbound_dir,
             dir2=inbound_dir,
             bustoplist1=stop_names_dir1,

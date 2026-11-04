@@ -46,9 +46,9 @@ def test_ddu_groups_by_variant_preserving_unpaired_rows_and_labels(tmp_path):
     assert [line.split("\t")[:3] for line in lines] == [
         ["249X", "A        0", "B        0"],
         ["49X", "D        0", "E        0"],
-        ["249X", "C        0", "(unresolved)        -1"],
-        ["49X", "F        0", "(unresolved)        -1"],
-        ["49X", "F        0", "(unresolved)        -1"],
+        ["2491", "C        0", "(unresolved)        -1"],
+        ["492", "F        0", "(unresolved)        -1"],
+        ["491", "F        0", "(unresolved)        -1"],
     ]
     manifest = json.loads(report.manifest_path.read_text())
     assert len(manifest["routes"]) == len(views)

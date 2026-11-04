@@ -98,7 +98,8 @@ def test_route_fare_list_I_bound_only_populates_inbound_fares(sample_route_view)
     
     # Inbound fares for I-bound route (nonautoskip only)
     assert stops_by_name["_Central"].Inbound_sectionfare == "_Central"
-    assert stops_by_name["Central"].Inbound_sectionfare == 6.1
+    assert stops_by_name["Central"].Inbound_sectionfare == "Central"
+    assert result.hof.ddu[0].Inbound_price == 6.1
     assert stops_by_name["_Admiralty"].Inbound_sectionfare == "_Admiralty"
     assert stops_by_name["Admiralty"].Inbound_sectionfare == 9.3
     assert stops_by_name["_Wan Chai"].Inbound_sectionfare == "_Wan Chai"
@@ -190,12 +191,14 @@ def test_route_fare_list_paired_directions_with_distinct_feed_entries_and_non_re
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
     # Outbound fares from O-bound feed entry
-    assert stops_by_name["Start"].Outbound_sectionfare == 5.0
+    assert stops_by_name["Start"].Outbound_sectionfare == "Start"
+    assert result.hof.ddu[0].Outbound_price == 5.0
     assert stops_by_name["Mid"].Outbound_sectionfare == 8.0
     assert stops_by_name["End"].Outbound_sectionfare == "End"
     
     # Inbound fares from I-bound feed entry  
-    assert stops_by_name["ReturnStart"].Inbound_sectionfare == 6.0
+    assert stops_by_name["ReturnStart"].Inbound_sectionfare == "ReturnStart"
+    assert result.hof.ddu[0].Inbound_price == 6.0
     assert stops_by_name["ReturnMid"].Inbound_sectionfare == 9.0
     assert stops_by_name["ReturnEnd"].Inbound_sectionfare == "ReturnEnd"
     
@@ -380,7 +383,8 @@ def test_route_fare_list_overlapping_stops_distinct_directional_fares(sample_far
     
     # Each stop should receive its direction-specific fare from correctly ordered feed
     # Shared1 (S301): O-bound 1st fare (10.0), I-bound 3rd position (destination, name)
-    assert stops_by_name["Shared1"].Outbound_sectionfare == 10.0
+    assert stops_by_name["Shared1"].Outbound_sectionfare == "Shared1"
+    assert result.hof.ddu[0].Outbound_price == 10.0
     assert stops_by_name["Shared1"].Inbound_sectionfare == "Shared1"
     
     # Shared2 (S302): O-bound 2nd fare (15.0), I-bound 2nd fare (18.0)
@@ -389,7 +393,8 @@ def test_route_fare_list_overlapping_stops_distinct_directional_fares(sample_far
     
     # Shared3 (S303): O-bound 3rd position (destination, name), I-bound 1st fare (12.0)
     assert stops_by_name["Shared3"].Outbound_sectionfare == "Shared3"
-    assert stops_by_name["Shared3"].Inbound_sectionfare == 12.0
+    assert stops_by_name["Shared3"].Inbound_sectionfare == "Shared3"
+    assert result.hof.ddu[0].Inbound_price == 12.0
 
 
 @pytest.fixture
@@ -1300,7 +1305,8 @@ def test_stopreporter_section_fares_from_exact_fare_records():
     # Stop 1 (seq 1): outbound 1→3=$12.0, inbound N/A (origin)
     # Only nonautoskip (ordinary) variant carries section fare
     assert result.hof.stopreporter[0].Outbound_sectionfare == "_Stop 1"  # _Stop 1 (autoskip)
-    assert result.hof.stopreporter[1].Outbound_sectionfare == 12.0       # Stop 1 (ordinary)
+    assert result.hof.stopreporter[1].Outbound_sectionfare == "Stop 1"  # Full fare is in the DDU header
+    assert result.hof.ddu[0].Outbound_price == 12.0
     
     # Stop 2 (seq 2): outbound 2→3=$8.2, inbound 1→2=$5.4
     assert result.hof.stopreporter[2].Outbound_sectionfare == "_Stop 2"  # _Stop 2 (autoskip)
@@ -1448,7 +1454,8 @@ def test_stopreporter_section_fares_partial_matches():
     
     # Stop 1 (seq=1): outbound 1→3=$12.0 on ordinary, inbound 1→1 (no match)
     assert stops_by_name["_Stop 1"].Outbound_sectionfare == "_Stop 1"
-    assert stops_by_name["Stop 1"].Outbound_sectionfare == 12.0
+    assert stops_by_name["Stop 1"].Outbound_sectionfare == "Stop 1"
+    assert result.hof.ddu[0].Outbound_price == 12.0
     assert stops_by_name["_Stop 1"].Inbound_sectionfare == "_Stop 1"  # Autoskip returns autoskip name
     assert stops_by_name["Stop 1"].Inbound_sectionfare == "Stop 1"
     
@@ -1511,7 +1518,8 @@ def test_stopreporter_section_fares_with_non_contiguous_sequences():
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     
     assert stops_by_name["_Stop 1"].Outbound_sectionfare == "_Stop 1"
-    assert stops_by_name["Stop 1"].Outbound_sectionfare == 15.0  # 1→10
+    assert stops_by_name["Stop 1"].Outbound_sectionfare == "Stop 1"
+    assert result.hof.ddu[0].Outbound_price == 15.0
     assert stops_by_name["_Stop 5"].Outbound_sectionfare == "_Stop 5"
     assert stops_by_name["Stop 5"].Outbound_sectionfare == 10.0  # 5→10
     assert stops_by_name["_Stop 5"].Inbound_sectionfare == "_Stop 5"
@@ -1564,7 +1572,8 @@ def test_stopreporter_section_fares_ignore_section_markers():
     # Fare lookup should work correctly (1→2, not affected by seq=998) - check by name (ordinary only)
     stops_by_name = {stop.name: stop for stop in result.hof.stopreporter}
     assert stops_by_name["_Stop 1"].Outbound_sectionfare == "_Stop 1"
-    assert stops_by_name["Stop 1"].Outbound_sectionfare == 6.0
+    assert stops_by_name["Stop 1"].Outbound_sectionfare == "Stop 1"
+    assert result.hof.ddu[0].Outbound_price == 6.0
     assert stops_by_name["_Stop 2"].Inbound_sectionfare == "_Stop 2"
     assert stops_by_name["Stop 2"].Inbound_sectionfare == "Stop 2"
 
@@ -2980,7 +2989,8 @@ def test_single_chinese_bound_view_takes_direction_from_matched_feed_entry():
     )
 
     by_name = {r.name: r for r in result.hof.stopreporter}
-    assert by_name["End"].Inbound_sectionfare == 6.0
+    assert by_name["End"].Inbound_sectionfare == "End"
+    assert result.hof.ddu[0].Inbound_price == 6.0
     assert all(r.Outbound_sectionfare == r.name for r in result.hof.stopreporter)
 
 
@@ -3126,7 +3136,6 @@ def test_hof_seconds_include_exported_silence(tmp_path, durations_ms, expected):
         with wave.open(str(audio.output_path)) as wav:
             duration_sec = wav.getnframes() / wav.getframerate()
         assert sum(actual) == math.ceil(duration_sec)
-
 
 
 def test_invalid_audio_degrades_only_its_field(tmp_path):
@@ -3275,7 +3284,7 @@ def test_single_chinese_bound_view_with_inbound_feed_entry_uses_inbound_slot_eve
     )
     ddu, info = result.hof.ddu[0], result.hof.infosystem[0]
     assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("(unresolved)", "Start")
-    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (-1, 0)
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (-1, 3)
     assert (ddu.Outbound_price, ddu.Inbound_price) == (-1.0, 12.0)
     assert (info.direction1, info.direction2) == ("(unresolved)", "Start")
     assert info.busstop_list1_class._busstops == []

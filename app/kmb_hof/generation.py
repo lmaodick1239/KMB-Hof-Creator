@@ -1838,6 +1838,28 @@ def run_generation_multi(
                 if all_results[index].selection is None:
                     all_results[index] = replace(all_results[index], selection=selection)
 
+        hof_routes = {}
+        reserved_routes = {view.selection.route for view in route_views}
+        for route in sorted(reserved_routes):
+            variants = sorted(
+                {view.selection.route_type for view in route_views if view.selection.route == route},
+                key=lambda kind: (kind not in ("正常", "normal", "1"), kind),
+            )
+            for rank, variant in enumerate(variants):
+                identifier = route
+                if rank:
+                    suffix = rank
+                    # Keep the alias numeric and four digits for DDU's four-character
+                    # label and OMSI's single-precision route-code lookup.
+                    base = int("".join(char for char in route if char.isdigit()) or "0")
+                    number = (base * 10 + suffix) % 10000
+                    identifier = str(number)
+                    while identifier in reserved_routes:
+                        number = (number + 1) % 10000
+                        identifier = str(number)
+                hof_routes[(route, variant)] = identifier
+                reserved_routes.add(identifier)
+
         variant_order = {variant: index for index, variant in enumerate(
             dict.fromkeys(view.selection.route_type for view in route_views)
         )}
@@ -2076,6 +2098,7 @@ def run_generation_multi(
                         name="Project HOF" if accumulated_hof is None else None,
                         reviewed_hof_values=reviewed,
                         opposite_view=opposite_view,
+                        hof_route=hof_routes[(route_view.selection.route, route_view.selection.route_type)],
                     )
 
                     hof_processed_views.add(id(route_view))
@@ -2169,6 +2192,7 @@ def run_generation_multi(
             workbook_metadata=workbook_metadata,
             items=tuple(published_results),
             route_fare_list=route_fare_list,
+            hof_routes=hof_routes,
         )
         
         advance("Generation complete: manifest written")
@@ -2297,6 +2321,12 @@ def _fare_summary(
                 if on_seq is not None and off_seq is not None:
                     stop_idx = next((i for i, s in enumerate(served_stops) if s.sequence == off_seq), None)
                     fare_idx = indices[stop_idx] if stop_idx is not None else None
+                    # The last feed stop has no boarding fare when fares has N-1 entries.
+                    # A short-working's inherited marker here is not another fare section.
+                    if (stop_idx == len(served_stops) - 1
+                            and fare_idx == len(crawler_entry.stop_ids) - 1
+                            and len(crawler_entry.fares) == len(crawler_entry.stop_ids) - 1):
+                        continue
                     if fare_idx is not None and fare_idx < len(crawler_entry.fares):
                         resolved_fares.append({
                             "route_id": route_id,
@@ -2562,6 +2592,7 @@ def _write_manifest_multi(
     workbook_metadata: dict,
     items: tuple[GenerationItemResult, ...],
     route_fare_list: RouteFareList | None = None,
+    hof_routes: dict[tuple[str, str], str] | None = None,
 ) -> None:
     """Write manifest atomically for multiple routes.
     
@@ -2596,6 +2627,9 @@ def _write_manifest_multi(
                 "route": route_view.selection.route,
                 "bound": route_view.selection.bound,
                 "route_type": route_view.selection.route_type,
+                "hof_route": (hof_routes or {}).get(
+                    (route_view.selection.route, route_view.selection.route_type), route_view.selection.route,
+                ),
                 "full_fare": full_fare,
                 "resolved_section_fares": resolved_fares,
                 "unresolved_section_fares": unresolved_fares,

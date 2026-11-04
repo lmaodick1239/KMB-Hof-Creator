@@ -1,0 +1,16 @@
+--- a/ddu_pos.osc
++++ b/ddu_pos.osc
+@@ -242 +242,7 @@
+-(L.$.ddu_routepriceout) 1 $SetLengthL $d "$" $=
++(L.L.ddu_return) 1 =
++{if}
++(L.$.ddu_routepriceret)
++{else}
++(L.$.ddu_routepriceout)
++{endif}
++1 $SetLengthL $d "$" $=
+@@ -576,0 +583,4 @@
++0 (S.L.bcp_realtenvalue)
++0 (S.L.bcp_realonevalue)
++0 (S.L.bcp_realcentvalue)
++

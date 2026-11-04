@@ -381,7 +381,7 @@ def test_run_generation_multi_asymmetric_paired_views(
     
     # Check DDU section counts match each direction independently
     assert ddu.sectiontimes_Y == 1, "O direction has 1 section boundary"
-    assert ddu.sectiontimes_Z == 3, "I direction has 3 section boundaries"
+    assert ddu.sectiontimes_Z == 1, "Only the full fare is resolved for the inbound DDU"
 
 
 def test_run_generation_multi_independent_and_paired_routes(
@@ -642,7 +642,7 @@ def test_run_generation_one_view_missing_direction_unresolved(
     assert ddu.Inbound_dir == "(unresolved)"
     
     # Y direction section count should be correct
-    assert ddu.sectiontimes_Y == 2
+    assert ddu.sectiontimes_Y == 1
     
     # Z direction section count should be -1 (unresolved placeholder)
     assert ddu.sectiontimes_Z == -1
@@ -927,7 +927,7 @@ def test_paired_route_end_to_end_directional_fares_ids_and_manifest(
     ddu = db.ddu[0]
     assert (ddu.Outbound_price, ddu.Inbound_price) == (12.0, -1.0)
     assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("Gamma", "Epsilon")
-    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (0, 0)
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (3, 0)
     hof_item = next(i for i in report.items if i.family == "hof")
     assert hof_item.status == "partial"
     assert any("full_fare" in w for w in hof_item.warnings)

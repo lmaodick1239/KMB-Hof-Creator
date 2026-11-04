@@ -83,12 +83,17 @@ def test_real_workbook_all_thirteen_variants():
         result = build_hof_from_route(view, route_fare_list=feed)
         ddu = result.hof.ddu[0]
         assert float(full) in (ddu.Outbound_price, ddu.Inbound_price)
+        previous_price = float(full)
         for seq, price in zip(served, prices):
             if price is None:
                 continue
+            changed = float(price) != previous_price
+            previous_price = float(price)
             from app.kmb_hof.naming import stop_identity
             stop = next(s for s in view.stops if s.stop_id == seq.stop_id)
             name = stop_identity(stop.name_en, stop.name_tc, fallback_id=stop.stop_id).name
             rows = [row for row in result.hof.stopreporter if row.name == name]
-            assert rows and any(float(price) in (row.Outbound_sectionfare, row.Inbound_sectionfare)
-                                for row in rows), (selection, name, price)
+            assert rows, (selection, name, price)
+            if changed:
+                assert any(float(price) in (row.Outbound_sectionfare, row.Inbound_sectionfare)
+                           for row in rows), (selection, name, price)
