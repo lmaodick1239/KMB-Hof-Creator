@@ -185,6 +185,11 @@ class Ui_GenerationPanel(object):
 
         self.horizontalLayout_queue_actions = QHBoxLayout()
         self.horizontalLayout_queue_actions.setObjectName(u"horizontalLayout_queue_actions")
+        self.pushButton_human_review = QPushButton(GenerationPanel)
+        self.pushButton_human_review.setObjectName(u"pushButton_human_review")
+
+        self.horizontalLayout_queue_actions.addWidget(self.pushButton_human_review)
+
         self.pushButton_remove_from_list = QPushButton(GenerationPanel)
         self.pushButton_remove_from_list.setObjectName(u"pushButton_remove_from_list")
         self.pushButton_remove_from_list.setEnabled(False)
@@ -335,6 +340,10 @@ class Ui_GenerationPanel(object):
         self.label_generation_list.setText(QCoreApplication.translate("GenerationPanel", u"Step 2: Generation Queue", None))
 #if QT_CONFIG(tooltip)
         self.listWidget_generation_queue.setToolTip(QCoreApplication.translate("GenerationPanel", u"Routes queued for generation. Select and click Remove to delete.", None))
+#endif // QT_CONFIG(tooltip)
+        self.pushButton_human_review.setText(QCoreApplication.translate("GenerationPanel", u"Human review\u2026", None))
+#if QT_CONFIG(tooltip)
+        self.pushButton_human_review.setToolTip(QCoreApplication.translate("GenerationPanel", u"Edit fares and exact fare-source selections for queued or current routes.", None))
 #endif // QT_CONFIG(tooltip)
         self.pushButton_remove_from_list.setText(QCoreApplication.translate("GenerationPanel", u"Remove Selected", None))
         self.pushButton_clear_list.setText(QCoreApplication.translate("GenerationPanel", u"Clear All", None))
