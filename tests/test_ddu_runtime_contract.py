@@ -75,7 +75,7 @@ def test_project_variants_have_distinct_ddu_headers_and_route_codes(tmp_path):
     with sqlite3.connect(database) as connection:
         headers = connection.execute("SELECT RTNO FROM ddu").fetchall()
         routes = connection.execute("SELECT route FROM infosystem").fetchall()
-    assert headers == [("2491",), ("249X",)]
+    assert headers == [("249X1",), ("249X",)]
     assert routes == headers
     text = next(p for p in item.output_paths if p.name.endswith("_v1.hof")).read_text()
     codes = [block.splitlines()[0] for block in text.split("[infosystem_trip]\n")[1:]]
@@ -85,14 +85,14 @@ def test_project_variants_have_distinct_ddu_headers_and_route_codes(tmp_path):
     assert len(script_codes) == len(set(script_codes)), "OMSI float route codes must remain distinct"
     manifest = json.loads(report.manifest_path.read_text())
     assert [r["route_type"] for r in manifest["routes"]] == ["大圍站特別班", "正常"]
-    assert [r["hof_route"] for r in manifest["routes"]] == ["2491", "249X"]
+    assert [r["hof_route"] for r in manifest["routes"]] == ["249X1", "249X"]
     from HOF import HOF_Hanover
     for path in item.output_paths:
         if path.suffix != ".hof":
             continue
         loaded = HOF_Hanover()
         loaded.load_from_hof(str(path))
-        assert [info.route for info in loaded.infosystem] == ["2491", "249X"]
+        assert [info.route for info in loaded.infosystem] == ["249X1", "249X"]
         assert loaded.infosystem[0].busstop_list1_class.db_export == []
         assert loaded.infosystem[0].busstop_list2_class.db_export
 

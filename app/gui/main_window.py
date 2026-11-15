@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..kmb_hof.fare_data import FareDataset
-from ..kmb_hof.generation import run_generation
+from ..kmb_hof import human_review as review
+from .fare_review_dialog import FareReviewDialog
 from ..kmb_hof.models import Dataset, GenerationOptions, RouteFareList, RouteSelection, RouteView
 from ..kmb_hof.route_data import RouteDataService
 from .add_dialogs import AddBusStopDialog, AddDDUDialog, AddRouteEntryDialog, AddTerminiDialog
@@ -59,6 +60,9 @@ class MainWindow(QMainWindow):
         self.selected_route_views: list[RouteView] = []  # Multiple route selections
         self.route_data_service: RouteDataService | None = None
         self.project_root: Path | None = None
+        self.human_review: review.ReviewDocument | None = None
+        self._review_load_error = ""
+        self._generation_running = False
         self.audio_root: Path | None = None
         self.asset_root: Path | None = None
         self.display_system: str = "Hanover"  # Save display system from welcome screen
@@ -86,6 +90,7 @@ class MainWindow(QMainWindow):
         self.pushButton_add_to_list: QPushButton | None = None  # New add button
         self.pushButton_remove_from_list: QPushButton | None = None  # New remove button
         self.pushButton_clear_list: QPushButton | None = None  # New clear button
+        self.pushButton_human_review: QPushButton | None = None
         self.checkBox_audio: QCheckBox | None = None
         self.checkBox_led8: QCheckBox | None = None
         self.checkBox_led6: QCheckBox | None = None
@@ -296,6 +301,7 @@ class MainWindow(QMainWindow):
             "timestamp": result.metadata.timestamp
         }
         self.workbook_cache_status = result.cache_status
+        self._load_human_reviews()
         
         # Create RouteDataService
         self.route_data_service = RouteDataService(self.dataset)
@@ -342,6 +348,10 @@ class MainWindow(QMainWindow):
             "Fetch Error",
             f"Failed to fetch data:\n\n{str(error)}"
         )
+        if self.dataset is not None and self.generation_panel is None:
+            # A feed failure must not block entering historical fares locally.
+            self.fare_dataset = self.fare_dataset or FareDataset(())
+            self._load_generation_panel()
     
     def _load_generation_panel(self):
         """Load Generation.ui as the main generation interface."""
@@ -368,6 +378,8 @@ class MainWindow(QMainWindow):
         self.pushButton_add_to_list = self.generation_panel.findChild(QPushButton, "pushButton_add_to_list")
         self.pushButton_remove_from_list = self.generation_panel.findChild(QPushButton, "pushButton_remove_from_list")
         self.pushButton_clear_list = self.generation_panel.findChild(QPushButton, "pushButton_clear_list")
+        self.pushButton_human_review = self.generation_panel.findChild(QPushButton, "pushButton_human_review")
+        self._load_human_reviews()
         
         # Family checkboxes
         self.checkBox_audio = self.generation_panel.findChild(QCheckBox, "checkBox_audio")
@@ -428,6 +440,8 @@ class MainWindow(QMainWindow):
             self.pushButton_remove_from_list.clicked.connect(self._on_remove_from_list_clicked)
         if self.pushButton_clear_list:
             self.pushButton_clear_list.clicked.connect(self._on_clear_list_clicked)
+        if self.pushButton_human_review:
+            self.pushButton_human_review.clicked.connect(self._on_human_review_clicked)
         if self.pushButton_generate:
             self.pushButton_generate.clicked.connect(self._on_generate_clicked)
         if self.pushButton_cancel:
@@ -502,7 +516,7 @@ class MainWindow(QMainWindow):
         selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
-            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list)
+            self.current_route_view = self._apply_human_review(self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list))
             
             # Update read-only preview
             if self.textEdit_route_preview:
@@ -517,6 +531,7 @@ class MainWindow(QMainWindow):
                     preview_text += "\n"
                 
                 preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
+                preview_text += self._review_preview(self.current_route_view)
                 
                 self.textEdit_route_preview.setPlainText(preview_text)
             
@@ -577,7 +592,7 @@ class MainWindow(QMainWindow):
         selection = RouteSelection(route=route_id, bound=bound, route_type=route_type)
         
         try:
-            self.current_route_view = self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list)
+            self.current_route_view = self._apply_human_review(self.route_data_service.select(selection, self.fare_dataset, self.route_fare_list))
             
             # Update preview
             if self.textEdit_route_preview:
@@ -592,6 +607,7 @@ class MainWindow(QMainWindow):
                     preview_text += "\n"
                 
                 preview_text += f"\nStops: {len(self.current_route_view.stops)}\n"
+                preview_text += self._review_preview(self.current_route_view)
                 
                 self.textEdit_route_preview.setPlainText(preview_text)
             
@@ -738,6 +754,83 @@ class MainWindow(QMainWindow):
         if self.pushButton_remove_from_list:
             self.pushButton_remove_from_list.setEnabled(False)  # Only enabled when items selected
     
+    def _load_human_reviews(self) -> bool:
+        if not self.project_root:
+            return True
+        path = self.project_root / "human-review.json"
+        try:
+            document = review.load_reviews(path)
+        except (review.ReviewError, OSError) as error:
+            self._review_load_error = str(error)
+            QMessageBox.critical(self, "Human review load error",
+                f"Could not load {path}:\n\n{error}\n\nThe file and current review data were preserved. Repair the file before saving or generating.")
+            return False
+        self.human_review = document
+        self._review_load_error = ""
+        return True
+
+    def _apply_human_review(self, view):
+        if self.human_review is None or self._review_load_error:
+            return view
+        return review.apply_reviews((view,), self.human_review,
+            (self.workbook_metadata or {}).get("sha256", ""), self.fare_dataset, self.route_fare_list)[0]
+
+    @staticmethod
+    def _review_preview(view):
+        effective = view.fare_review
+        if effective is None:
+            return ""
+        state = "Stale (not applied)" if effective.stale else "Manually corrected" if effective.applied else "Automatic / unresolved"
+        full = effective.full_fare if effective.applied else effective.automatic_full_fare
+        text = f"\nHuman review: {state}\nEffective full fare: {full if full is not None else 'Unknown'}\n"
+        for boundary in view.section_boundaries:
+            text += f"Section {boundary.sect_id}: {boundary.fare_amount}\n"
+        if effective.review.note:
+            text += f"Note: {effective.review.note}\n"
+        return text
+
+    @Slot()
+    def _on_human_review_clicked(self):
+        if self._generation_running:
+            return
+        if not self.project_root:
+            QMessageBox.warning(self, "No Project", "Select a project folder first.")
+            return
+        if self._review_load_error and not self._load_human_reviews():
+            return
+        views = list(self.selected_route_views)
+        if self.current_route_view and all(v.selection != self.current_route_view.selection for v in views):
+            views.append(self.current_route_view)
+        if not views:
+            QMessageBox.warning(self, "No Route", "Select a route or add routes to the generation queue first.")
+            return
+        try:
+            dialog = FareReviewDialog(views, self.human_review or review.ReviewDocument(),
+                (self.workbook_metadata or {}).get("sha256", ""), self.project_root,
+                self.fare_dataset, self.route_fare_list, self)
+            if not dialog.exec():
+                return
+            self.human_review = dialog.document
+            refreshed = {v.selection: v for v in dialog.reviewed_views}
+            self.selected_route_views = [refreshed[v.selection] for v in self.selected_route_views]
+            if self.current_route_view:
+                self.current_route_view = refreshed[self.current_route_view.selection]
+                if self.textEdit_route_preview:
+                    v = self.current_route_view
+                    self.textEdit_route_preview.setPlainText(
+                        f"Route: {v.selection.route}\nBound: {v.selection.bound}\nType: {v.selection.route_type}\nStops: {len(v.stops)}\n" + self._review_preview(v))
+            if self.listWidget_generation_queue:
+                for index in range(self.listWidget_generation_queue.count()):
+                    item = self.listWidget_generation_queue.item(index)
+                    old_view = item.data(Qt.ItemDataRole.UserRole)
+                    item.setData(Qt.ItemDataRole.UserRole, refreshed[old_view.selection])
+            if self.textEdit_status:
+                self.textEdit_status.append("Human corrections saved. Generate to update output files.")
+            if dialog.regenerate_requested:
+                self._on_generate_clicked()
+        except (review.ReviewError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Human review error", str(error))
+
     def _get_enabled_families(self) -> frozenset[str]:
         """Get set of enabled family names from checkboxes."""
         families = set()
@@ -765,8 +858,12 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_generate_clicked(self):
         """Handle Generate button click."""
-        # Use the queue
-        routes_to_generate = self.selected_route_views
+        if self._generation_running:
+            return
+        if self._review_load_error:
+            QMessageBox.warning(self, "Human review load error", self._review_load_error)
+            return
+        routes_to_generate = self.selected_route_views or ([self.current_route_view] if self.current_route_view else [])
         
         if not routes_to_generate:
             QMessageBox.warning(
@@ -821,7 +918,8 @@ class MainWindow(QMainWindow):
             audio_root=self.audio_root,
             asset_root=self.asset_root,
             project_root=self.project_root,
-            reviewed_hof_values={}
+            reviewed_hof_values={},
+            human_review=self.human_review,
         )
         
         # Create workbook metadata dict
@@ -831,31 +929,28 @@ class MainWindow(QMainWindow):
             "cache_status": self.workbook_cache_status
         }
         
-        # Use multi-worker if multiple routes, otherwise single worker with HOF building
-        if len(routes_to_generate) > 1:
-            from .workers import GenerationMultiWorker
-            worker = GenerationMultiWorker(
-                tuple(routes_to_generate),
-                self.fare_dataset,
-                options,
-                workbook_metadata,
-                route_fare_list=self.route_fare_list,
-            )
+        self._dispatch_generation(tuple(routes_to_generate), self.fare_dataset,
+                                  options, workbook_metadata, self.route_fare_list)
+
+    def _dispatch_generation(self, views, fare_dataset, options, metadata, route_fare_list, legacy_retry=False):
+        from .workers import GenerationMultiWorker
+        self._generation_running = True
+        if self.pushButton_generate:
+            self.pushButton_generate.setEnabled(False)
+        if self.pushButton_cancel:
+            self.pushButton_cancel.setEnabled(True)
+        if self.pushButton_human_review:
+            self.pushButton_human_review.setEnabled(False)
+        if len(views) > 1:
+            worker = GenerationMultiWorker(tuple(views), fare_dataset, options, metadata,
+                route_fare_list=route_fare_list, legacy_retry=legacy_retry)
         else:
-            from .workers import GenerationWorker
-            worker = GenerationWorker(
-                routes_to_generate[0],
-                self.fare_dataset,
-                options,
-                workbook_metadata,
-                build_hof=True,
-                route_fare_list=self.route_fare_list,
-            )
-        
+            worker = GenerationWorker(views[0], fare_dataset, options, metadata,
+                build_hof="hof" in options.families, route_fare_list=route_fare_list,
+                legacy_retry=legacy_retry)
         worker.signals.progress.connect(self._on_generation_progress)
         worker.signals.finished.connect(self._on_generation_finished)
         worker.signals.error.connect(self._on_generation_error)
-        
         self.active_workers.append(worker)
         self.thread_pool.start(worker)
     
@@ -863,6 +958,9 @@ class MainWindow(QMainWindow):
     def _on_cancel_clicked(self):
         """Handle Cancel button click."""
         self.cancel_all_workers()
+        self._generation_running = False
+        if self.pushButton_human_review:
+            self.pushButton_human_review.setEnabled(True)
         if self.textEdit_status:
             self.textEdit_status.append("Generation cancelled by user.")
         if self.pushButton_generate:
@@ -884,6 +982,9 @@ class MainWindow(QMainWindow):
     def _on_generation_finished(self, result: GenerationWorkerResult):
         """Handle generation completion."""
         report = result.report
+        self._generation_running = False
+        if self.pushButton_human_review:
+            self.pushButton_human_review.setEnabled(True)
         
         # Re-enable controls
         if self.pushButton_generate:
@@ -891,46 +992,34 @@ class MainWindow(QMainWindow):
         if self.pushButton_cancel:
             self.pushButton_cancel.setEnabled(False)
         
-        # Show unresolved fields dialog if needed
-        if result.unresolved_hof and result.unresolved_hof.unresolved:
-            dialog = UnresolvedReviewDialog(result.unresolved_hof.unresolved, self)
-            
+        # Keep legacy nonfare review, with at most one asynchronous retry.
+        unresolved = result.unresolved_hof.unresolved if result.unresolved_hof else ()
+        views = result.route_views or ((result.route_view,) if result.route_view else ())
+        if any(v.fare_review is not None and v.fare_review.applied for v in views):
+            # The generic legacy dialog cannot apply per-occurrence fares.
+            unresolved = tuple(f for f in unresolved if f.field_name != "section_fare")
+            if any(v.fare_review is not None and v.fare_review.applied
+                   and v.fare_review.full_fare is None for v in views):
+                # An intentional unknown must not become the legacy suggested 0.
+                unresolved = tuple(f for f in unresolved if f.field_name != "full_fare")
+        if unresolved and not result.legacy_retry:
+            dialog = UnresolvedReviewDialog(unresolved, self)
             if not dialog.exec():
                 if self.textEdit_status:
-                    self.textEdit_status.append("Generation cancelled - unresolved fields not provided.")
-                self.statusBar().showMessage("Generation cancelled by user")
+                    self.textEdit_status.append("Generation review cancelled; existing outputs were not regenerated.")
+                self.statusBar().showMessage("Review cancelled by user")
                 return
-            
             reviewed_values = dialog.get_reviewed_values()
-            if self.textEdit_status:
-                self.textEdit_status.append(f"Resolved {len(reviewed_values)} HOF fields.")
-
-            if reviewed_values and (result.route_view or result.route_views) and result.options:
-                reviewed_options = replace(
-                    result.options,
-                    reviewed_hof_values={
-                        **dict(result.options.reviewed_hof_values),
-                        **reviewed_values,
-                    },
-                )
-                if result.route_views:
-                    from ..kmb_hof.generation import run_generation_multi
-
-                    report = run_generation_multi(
-                        result.route_views,
-                        result.fare_dataset,
-                        reviewed_options,
-                        result.workbook_metadata or {},
-                        route_fare_list=result.route_fare_list,
-                    )
-                else:
-                    report = run_generation(
-                        result.route_view,
-                        result.fare_dataset,
-                        reviewed_options,
-                        result.workbook_metadata or {},
-                        route_fare_list=result.route_fare_list,
-                    )
+            if reviewed_values and views and result.options:
+                reviewed_options = replace(result.options, reviewed_hof_values={
+                    **dict(result.options.reviewed_hof_values), **reviewed_values})
+                if self.textEdit_status:
+                    self.textEdit_status.append("Regenerating with reviewed HOF fields...")
+                self._dispatch_generation(views, result.fare_dataset, reviewed_options,
+                    result.workbook_metadata or {}, result.route_fare_list, legacy_retry=True)
+                return
+        elif unresolved and self.textEdit_status:
+            self.textEdit_status.append("Some legacy HOF fields remain unresolved after review; see output warnings.")
         
         # Show completion summary
         complete_count = sum(1 for item in report.items if item.status == "complete")
@@ -1000,6 +1089,9 @@ class MainWindow(QMainWindow):
     @Slot(Exception)
     def _on_generation_error(self, error: Exception):
         """Handle generation error."""
+        self._generation_running = False
+        if self.pushButton_human_review:
+            self.pushButton_human_review.setEnabled(True)
         # Re-enable controls
         if self.pushButton_generate:
             self.pushButton_generate.setEnabled(True)

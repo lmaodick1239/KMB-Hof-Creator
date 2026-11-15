@@ -20,6 +20,7 @@ from .fare_data import fare_route_matches, find_route_fare, resolve_view_fares
 from . import naming
 from .export_plan import get_dpip_stop_name, get_terminal_stop, get_trip_key, get_welcome_stop, runtime_asset_path
 from .hof_builder import UnresolvedHOFResult, build_hof_from_route
+from .human_review import apply_reviews, review_manifest, stop_key, _boundary_index
 from .route_data import TerminusIdentityError, disambiguate_termini
 from .models import (
     FareDataset,
@@ -73,6 +74,56 @@ def _runtime_names(route_view, stop, source_name):
 
 class GenerationError(Exception):
     """Base exception for generation operations."""
+
+
+def _variant_output_routes(route_views: Sequence[RouteView]) -> dict[tuple[str, str], str]:
+    """Keep normal labels; append positive suffixes to each selected special service."""
+    normal_kinds = ("正常", "normal", "1", "bus", "default", "regular", "")
+    reserved = {view.selection.route for view in route_views}
+    aliases = {}
+    for route in sorted(reserved):
+        kinds = sorted({view.selection.route_type for view in route_views if view.selection.route == route})
+        normal = next((kind for token in normal_kinds for kind in kinds if kind.casefold() == token), None)
+        suffix = 1
+        for kind in kinds:
+            if kind == normal:
+                aliases[(route, kind)] = route
+                continue
+            while f"{route}{suffix}" in reserved:
+                suffix += 1
+            alias = f"{route}{suffix}"
+            aliases[(route, kind)] = alias
+            reserved.add(alias)
+            suffix += 1
+    return aliases
+
+
+def _ensure_safe_trip_codes(hof) -> None:
+    """Preserve readable labels while keeping every numeric lookup exact in float32."""
+    used = set()
+    pending = []
+    for info in sorted(getattr(hof, "infosystem", ()), key=lambda item: item.route):
+        trips = (info.trip1_class, info.trip2_class)
+        try:
+            pair = tuple(int(trip.ericcode) for trip in trips)
+        except (TypeError, ValueError):
+            pair = (0, 0)
+        if (pair[0] != pair[1] and all(0 < code < 2 ** 24 and code not in used for code in pair)):
+            used.update(pair)
+        else:
+            pending.append(trips)
+    stem = 1
+    for trips in pending:
+        while stem <= 9999:
+            pair = (stem * 100 + 91, stem * 100 + 92)
+            stem += 1
+            if not any(code in used for code in pair):
+                break
+        else:
+            raise GenerationError("No distinct OMSI trip lookup codes remain")
+        used.update(pair)
+        for trip, code in zip(trips, pair):
+            trip.ericcode = str(code)
 
 
 def _unique_opposite_view(
@@ -226,6 +277,44 @@ def _unique_asset_targets(
 ) -> list[tuple[StopRecord, str, str]]:
     """Return one (stop, runtime name, asset stem) per distinct runtime name and stem."""
     return _scan_asset_stems(route_view, include_controls, include_blank)[0]
+
+
+def _announcement_led_targets(
+    route_view: RouteView,
+) -> list[tuple[StopRecord, str, str]]:
+    """Return welcome and thank-you records that need LED assets."""
+    stops = {stop.stop_id: stop for stop in route_view.stops}
+    targets = []
+    for suffix, prefix in (("W", "~"), ("G", "#")):
+        sequence = next(
+            (
+                seq
+                for seq in route_view.sequences
+                if seq.record_kind == "announcement"
+                and seq.stop_id.endswith(suffix)
+            ),
+            None,
+        )
+        if sequence is None:
+            continue
+        stop = stops.get(sequence.stop_id)
+        if stop is None:
+            continue
+        bound_names = tuple(dict.fromkeys(
+            binding.runtime_name
+            for binding in _ASSET_BINDINGS.get()
+            if binding.selection == route_view.selection
+            and binding.stop == stop
+            and binding.source_name.startswith(prefix)
+        ))
+        runtime_names = bound_names or (
+            prefix + (get_trip_key(route_view) or route_view.selection.route),
+        )
+        targets.extend(
+            (stop, runtime_name, naming.asset_stem(runtime_name))
+            for runtime_name in runtime_names
+        )
+    return targets
 
 
 def _stem_conflicts(route_view: RouteView) -> list[GenerationItemResult]:
@@ -388,8 +477,14 @@ def _expected_assets(
                              runtime_asset_path("Sound", stem, root)))
     if "led8" in families:
         stop_files("mon", True, led(False), with_blank=False)
+        for stop, name, stem in _announcement_led_targets(route_view):
+            expected.append((f"announcement {stop.stop_id} ({name})", "mon",
+                             runtime_asset_path("mon", stem, root)))
     if "led6" in families:
         stop_files("6mon", True, led(True), with_blank=False)
+        for stop, name, stem in _announcement_led_targets(route_view):
+            expected.append((f"announcement {stop.stop_id} ({name})", "6mon",
+                             runtime_asset_path("6mon", stem, root)))
     if "dpip_8word" in families:
         stop_files(
             "8_words_chi", True,
@@ -625,7 +720,9 @@ def _run_led8_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _progress_items(_unique_asset_targets(route_view, include_controls=True, include_blank=False), progress_callback):
+    targets = _unique_asset_targets(route_view, include_controls=True, include_blank=False)
+    targets.extend(_announcement_led_targets(route_view))
+    for stop, runtime_name, output_stem in _progress_items(targets, progress_callback):
         target_path = runtime_asset_path("mon", output_stem, staging_dir)
         try:
             
@@ -687,7 +784,9 @@ def _run_led6_family(
     """
     results = []
     
-    for stop, runtime_name, output_stem in _progress_items(_unique_asset_targets(route_view, include_controls=True, include_blank=False), progress_callback):
+    targets = _unique_asset_targets(route_view, include_controls=True, include_blank=False)
+    targets.extend(_announcement_led_targets(route_view))
+    for stop, runtime_name, output_stem in _progress_items(targets, progress_callback):
         target_path = runtime_asset_path("6mon", output_stem, staging_dir)
         try:
             
@@ -1409,6 +1508,8 @@ def _collect_family(family, runner, route_view, args, kwargs):
         if family == "dpip_8word":
             targets.extend((stop, name, naming.asset_stem(name))
                            for stop, name in _welcome_targets(route_view, kwargs.get("include_welcome", True)))
+        if family in {"led8", "led6"}:
+            targets.extend(_announcement_led_targets(route_view))
         for stop, name, stem in targets:
             asset_family = {"audio": "Sound", "led8": "mon", "led6": "6mon", "dpip_8word": "8_words_chi"}[family]
             base = runtime_asset_path(asset_family, stem, root)
@@ -1483,8 +1584,10 @@ def _run_hof_family(
             display_system=options.display_system,
             audio_root=options.audio_root,
             route_fare_list=route_fare_list,
-            reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {}
+            reviewed_hof_values=dict(options.reviewed_hof_values) if hasattr(options, 'reviewed_hof_values') else {},
+            hof_route=_variant_output_routes((route_view,))[(route_text, route_type)],
         )
+        _ensure_safe_trip_codes(hof_result.hof)
         
         _ASSET_BINDINGS.set(_ASSET_BINDINGS.get() + tuple(getattr(hof_result, "asset_bindings", ())))
         # Create output directory
@@ -1589,6 +1692,9 @@ def run_generation(
     Raises:
         GenerationError: If generation setup fails
     """
+    if options.human_review is not None:
+        route_view = apply_reviews((route_view,), options.human_review,
+            workbook_metadata.get("sha256", ""), fare_dataset, route_fare_list)[0]
     advance, item_progress = _generation_progress(3, progress_callback)
     run_id = str(uuid.uuid4())
     
@@ -1924,6 +2030,9 @@ def run_generation_multi(
     """
     if not route_views:
         raise GenerationError("No route views provided")
+    if options.human_review is not None:
+        route_views = apply_reviews(route_views, options.human_review,
+            workbook_metadata.get("sha256", ""), fare_dataset, route_fare_list)
     route_views = _disambiguated_views(route_views)
     
     advance, item_progress = _generation_progress(
@@ -1996,27 +2105,7 @@ def run_generation_multi(
                 if all_results[index].selection is None:
                     all_results[index] = replace(all_results[index], selection=selection)
 
-        hof_routes = {}
-        reserved_routes = {view.selection.route for view in route_views}
-        for route in sorted(reserved_routes):
-            variants = sorted(
-                {view.selection.route_type for view in route_views if view.selection.route == route},
-                key=lambda kind: (kind not in ("正常", "normal", "1"), kind),
-            )
-            for rank, variant in enumerate(variants):
-                identifier = route
-                if rank:
-                    suffix = rank
-                    # Keep the alias numeric and four digits for DDU's four-character
-                    # label and OMSI's single-precision route-code lookup.
-                    base = int("".join(char for char in route if char.isdigit()) or "0")
-                    number = (base * 10 + suffix) % 10000
-                    identifier = str(number)
-                    while identifier in reserved_routes:
-                        number = (number + 1) % 10000
-                        identifier = str(number)
-                hof_routes[(route, variant)] = identifier
-                reserved_routes.add(identifier)
+        hof_routes = _variant_output_routes(route_views)
 
         variant_order = {variant: index for index, variant in enumerate(
             dict.fromkeys(view.selection.route_type for view in route_views)
@@ -2308,6 +2397,7 @@ def run_generation_multi(
                 output_path_v2 = output_dir / f"{output_stem}_v2.hof"
                 output_path_db = output_dir / f"{output_stem}.db"
                 
+                _ensure_safe_trip_codes(accumulated_hof)
                 accumulated_hof.export_hof(str(output_path_v1))
                 accumulated_hof.export_hof_v2(str(output_path_v2))
                 accumulated_hof.save_to_db(str(output_path_db))
@@ -2470,6 +2560,23 @@ def _fare_summary(
     unresolved_fares = []
 
     served_stops = [seq for seq in route_view.sequences if seq.record_kind == "stop"]
+    effective = route_view.fare_review
+    if effective is not None and effective.applied:
+        for boundary in route_view.section_boundaries:
+            index = _boundary_index(route_view, boundary)
+            key = stop_key(route_view, index) if index is not None else None
+            if key in effective.omitted_terminal_occurrences:
+                continue
+            row = {"route_id": route_id, "section_seq": boundary.sequence,
+                   "on_seq": served_stops[index - 1].sequence if index is not None and index > 0 else None,
+                   "off_seq": served_stops[index].sequence if index is not None else None,
+                   "stop_key": key}
+            price = effective.occurrence_fares.get(key)
+            if price is None:
+                unresolved_fares.append({**row, "reason": "Effective reviewed boarding fare is unknown"})
+            else:
+                resolved_fares.append({**row, "day_code": 1, "price": price, "last_update_date": ""})
+        return effective.full_fare if effective.full_fare is not None else "", resolved_fares, unresolved_fares
 
     # 1. Primary: crawler feed (RouteFareList)
     resolution = resolve_view_fares(route_fare_list, route_view) if route_fare_list is not None else None
@@ -2708,6 +2815,7 @@ def _write_manifest(
         )
     
     full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset, route_fare_list)
+    review_warnings = list(route_view.fare_review.warnings) if route_view.fare_review else []
     
     # Convert items to dict
     output_items = []
@@ -2734,6 +2842,7 @@ def _write_manifest(
         "route": route_view.selection.route,
         "bound": route_view.selection.bound,
         "route_type": route_view.selection.route_type,
+        "hof_route": _variant_output_routes((route_view,))[(route_view.selection.route, route_view.selection.route_type)],
         "workbook_id": workbook_metadata.get("source_id", ""),
         "workbook_sha256": workbook_metadata.get("sha256", ""),
         "workbook_cache_status": workbook_metadata.get("cache_status", ""),
@@ -2743,6 +2852,7 @@ def _write_manifest(
         "full_fare": full_fare,
         "resolved_section_fares": resolved_fares,
         "unresolved_section_fares": unresolved_fares,
+        **({"human_review": review_manifest(route_view)} if route_view.fare_review is not None else {}),
         "enabled_families": sorted(options.families),
         "display_system": options.display_system,
         "audio_root": str(options.audio_root),
@@ -2751,7 +2861,7 @@ def _write_manifest(
         "reviewed_hof_values": dict(options.reviewed_hof_values),
         "input_asset_hashes": input_hashes,
         "output_items": output_items,
-        "warnings": [],
+        "warnings": review_warnings,
     }
     if route_fare_list:
         manifest["route_fare_source_url"] = route_fare_list.source_url
@@ -2800,6 +2910,8 @@ def _write_manifest_multi(
     
     # Process each route view to collect fares
     routes_info = []
+    review_warnings = [warning for view in route_views if view.fare_review is not None
+                       for warning in view.fare_review.warnings]
     for route_view in route_views:
         full_fare, resolved_fares, unresolved_fares = _fare_summary(route_view, fare_dataset, route_fare_list)
         
@@ -2814,6 +2926,7 @@ def _write_manifest_multi(
                 "full_fare": full_fare,
                 "resolved_section_fares": resolved_fares,
                 "unresolved_section_fares": unresolved_fares,
+                **({"human_review": review_manifest(route_view)} if route_view.fare_review is not None else {}),
             }
         )
     
@@ -2857,32 +2970,10 @@ def _write_manifest_multi(
         "reviewed_hof_values": dict(options.reviewed_hof_values),
         "input_asset_hashes": input_hashes,
         "output_items": output_items,
-        "warnings": [],
+        "warnings": review_warnings,
     }
     if route_fare_list:
         manifest["route_fare_source_url"] = route_fare_list.source_url
-        output_items.append(row)
-    
-    # Build manifest
-    manifest = {
-        "run_id": run_id,
-        "routes": routes_info,
-        "workbook_id": workbook_metadata.get("source_id", ""),
-        "workbook_sha256": workbook_metadata.get("sha256", ""),
-        "workbook_cache_status": workbook_metadata.get("cache_status", ""),
-        "fare_source_url": fare_dataset.source_url,
-        "fare_source_sha256": fare_dataset.source_sha256,
-        "fare_cache_status": fare_dataset.cache_status,
-        "enabled_families": sorted(options.families),
-        "display_system": options.display_system,
-        "audio_root": str(options.audio_root),
-        "asset_root": str(options.asset_root),
-        "project_root": str(options.project_root),
-        "reviewed_hof_values": dict(options.reviewed_hof_values),
-        "input_asset_hashes": input_hashes,
-        "output_items": output_items,
-        "warnings": [],
-    }
     
     # Write atomically
     temp_path = manifest_path.with_suffix(".tmp")

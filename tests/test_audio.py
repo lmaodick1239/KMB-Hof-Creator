@@ -227,6 +227,41 @@ def test_assemble_audio_complete():
         assert len(output_seg) > 0
 
 
+@pytest.mark.parametrize(
+    ("canton_ms", "canton_slot_ms"),
+    [(0, 1000), (400, 2000), (1500, 3000), (1999, 3000),
+     (2000, 3000), (2001, 4000)],
+)
+def test_language_padding_preserves_rounding_and_one_second_gap(
+    tmp_path, canton_ms, canton_slot_ms
+):
+    from pydub.generators import Sine
+
+    for language, duration in (("tc", canton_ms), ("en", 2300), ("pth", 1800)):
+        Sine(440).to_audio_segment(duration=duration).export(
+            str(tmp_path / f"{language}.wav"), format="wav"
+        )
+    result = assemble_audio(
+        "tc.wav", "en.wav", "pth.wav", tmp_path,
+        target_path=tmp_path / "combined.wav",
+    )
+    audio = AudioSegment.from_wav(str(result.output_path))
+    english_start = 1000 + canton_slot_ms
+    mandarin_start = english_start + 5000
+
+    assert len(audio) == mandarin_start + 1800
+    # Allow one millisecond for sample-rate conversion at segment joins.
+    assert audio[:999].rms == 0
+    if canton_ms:
+        assert audio[1000:1000 + min(canton_ms, 100)].rms > 0
+    assert audio[1001 + canton_ms:english_start - 1].rms == 0
+    assert english_start - (1000 + canton_ms) >= 1000
+    assert audio[english_start:english_start + 100].rms > 0
+    assert audio[english_start + 2301:mandarin_start - 1].rms == 0
+    assert audio[mandarin_start:mandarin_start + 100].rms > 0
+    assert audio[-100:].rms > 0
+
+
 def test_assemble_audio_duration_calculation():
     """Test assembled audio has correct total duration."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -245,21 +280,11 @@ def test_assemble_audio_duration_calculation():
         output_seg = AudioSegment.from_wav(str(result.output_path))
         total_ms = len(output_seg)
         
-        # Expected (matching try.py formula):
-        # Canton @ ~1500ms: silence = (1500 // 1000) * 1000 - 1500 + 2000 = 1000 - 1500 + 2000 = 1500ms
-        # English @ ~2300ms: silence = (2300 // 1000) * 1000 - 2300 + 2000 = 2000 - 2300 + 2000 = 1700ms
-        # 
-        # Total:
-        # 1000ms lead
-        # + ~1500ms canton + 4ms
-        # + 1500ms silence
-        # + ~2300ms english + 4ms
-        # + 1700ms silence
-        # + ~1800ms mandarin + 4ms
-        # = 1000 + 1500 + 4 + 1500 + 2300 + 4 + 1700 + 1800 + 4 = 9812ms
-        
+        # 1000ms lead + 3000ms CHI + 4000ms ENG + 1000ms PTH lead + 1800ms PTH.
+        # CHI/ENG include fractional-second rounding and one extra second.
+
         # Allow some tolerance for encoding/decoding
-        assert 9700 < total_ms < 9900
+        assert 10700 < total_ms < 10900
 
 
 def test_assemble_audio_missing_cantonese():
@@ -496,15 +521,8 @@ def test_assemble_audio_creates_output_dir():
         assert result.output_path.exists()
 
 
-def test_assemble_audio_timing_matches_legacy():
-    """Test timing calculation matches try.py legacy behavior.
-    
-    Legacy calculation (try.py lines 160-163):
-    - silence_duration = ((len_of_canton * 1000) + 0) // 1000 * 1000 - (len_of_canton * 1000)
-    - silence_duration += 2000
-    
-    This rounds Cantonese duration UP to next second, then adds 2000ms.
-    """
+def test_assemble_audio_preserves_source_duration_metadata():
+    """Padding does not change the reported source clip durations."""
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_root = FIXTURES_DIR
         output_dir = Path(tmpdir) / "output"
@@ -517,33 +535,9 @@ def test_assemble_audio_timing_matches_legacy():
             target_path=output_dir / "Timing Test.wav",
         )
         
-        # Canton fixture: ~1500ms
-        # Expected silence: (1500 // 1000 * 1000) - 1500 + 2000 = 1000 - 1500 + 2000 = 2500ms
-        # But the legacy formula is: ((1500 + 0) // 1000 * 1000) - 1500 + 2000
-        #                          = (1000) - 1500 + 2000 = 1500ms
-        # Wait, let me re-read line 160:
-        # silence_duration = ((len_of_canton * 1000) + 0) // 1000 * 1000 - (len_of_canton * 1000)
-        # If len_of_canton = 1.5 seconds:
-        # = ((1.5 * 1000) + 0) // 1000 * 1000 - (1.5 * 1000)
-        # = (1500 + 0) // 1000 * 1000 - 1500
-        # = 1500 // 1000 * 1000 - 1500
-        # = 1 * 1000 - 1500
-        # = 1000 - 1500
-        # = -500  (but this is negative!)
-        # Then line 162: silence_duration + 2000 = -500 + 2000 = 1500ms
-        #
-        # So the formula rounds DOWN to the previous second boundary, 
-        # calculates negative remainder, then adds 2000ms.
-        # 
-        # For 1.5s: 1000 - 1500 + 2000 = 1500ms inter-silence
-        # For 2.3s: 2000 - 2300 + 2000 = 1700ms inter-silence
-        
-        # Load output and verify structure
-        output_seg = AudioSegment.from_wav(str(result.output_path))
-        
-        # We can't easily verify exact silence durations without deep inspection,
-        # but we can verify the output exists and has reasonable total duration
-        assert len(output_seg) > 0
+        assert result.cantonese_duration_sec == pytest.approx(1.5, abs=0.05)
+        assert result.english_duration_sec == pytest.approx(2.3, abs=0.05)
+        assert result.mandarin_duration_sec == pytest.approx(1.8, abs=0.05)
 
 
 def test_assemble_audio_with_runtime_target_path():

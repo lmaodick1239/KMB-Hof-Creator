@@ -20,6 +20,46 @@ from app.kmb_hof.models import (
 )
 
 
+@pytest.mark.parametrize("export_method", ["export_hof", "export_hof_v2"])
+@pytest.mark.parametrize(
+    "stops, append_blank, expected_payload",
+    [
+        ([], False, ["249X"]),
+        ([], True, ["249X", "blank"]),
+        (
+            ["~249X_POH", "STOP", "#249X_POH"],
+            True,
+            ["249X", "~249X_POH", "STOP", "#249X_POH", "blank"],
+        ),
+    ],
+)
+def test_infosystem_export_counts_current_entries_and_rtid(
+    tmp_path, export_method, stops, append_blank, expected_payload
+):
+    hof = HOF_Hanover(name="Count regression")
+    info = HOF_Hanover.Infosystem(
+        route="249X", bustoplist1=list(stops), bustoplist2=[]
+    )
+    hof.infosystem.append(info)
+    if append_blank:
+        info.busstop_list1_class.db_export.append("blank")
+
+    output_path = tmp_path / "counts.hof"
+    getattr(hof, export_method)(str(output_path))
+    output = output_path.read_text(encoding="utf-8")
+    lines = output.splitlines()
+    start = lines.index("[infosystem_busstop_list]")
+    count = int(lines[start + 1])
+    assert lines[start + 2:start + 2 + count] == expected_payload
+    assert lines[start + 2 + count] == ""
+    assert output.endswith(".............................................\n")
+
+    reloaded = HOF_Hanover()
+    reloaded.load_from_hof(str(output_path))
+    assert reloaded.infosystem[0].busstop_list1_class.db_export == expected_payload[1:]
+    assert reloaded.infosystem[0].busstop_list2_class.db_export == []
+
+
 @pytest.fixture
 def sample_route_view() -> RouteView:
     """Create sample RouteView with 3 stops."""

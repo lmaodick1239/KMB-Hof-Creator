@@ -1,7 +1,7 @@
 """Audio assembly for OMSI HOF generation.
 
 Resolves workbook audio filenames against audio root, validates FFmpeg availability,
-assembles three-language WAV files with precise timing matching legacy try.py behavior.
+assembles three-language WAV files with whole-second language timing.
 """
 
 import os
@@ -199,8 +199,8 @@ def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
 
 
 def _padded_language_duration_ms(duration_sec: float) -> int:
-    """Duration of a Cantonese/English slot, including its trailing silence."""
-    return round(duration_sec * 1000) // 1000 * 1000 + 2000
+    """Round a CHI/ENG clip up to whole seconds, then add one second."""
+    return (round(duration_sec * 1000) + 999) // 1000 * 1000 + 1000
 
 
 def assemble_audio(
@@ -211,12 +211,12 @@ def assemble_audio(
     *,
     target_path: Path,
 ) -> AudioAssemblyResult:
-    """Assemble three-language audio file with legacy timing.
+    """Assemble three-language audio file with padded language slots.
     
-    Matches try.py timing behavior:
+    Timing shared with HOF language durations:
     - 1000ms leading silence
-    - Cantonese and English slots: floor(clip milliseconds / 1000) + 2 seconds each
-    - Mandarin clip without trailing padding
+    - Cantonese and English slots: ceil(clip milliseconds / 1000) + 1 second each
+    - Available Mandarin clip: 1000ms head padding, without trailing padding
     - Legacy +4 dB gain operations (these do not add milliseconds)
     
     Inserts silence for missing language clips, marks result partial.
@@ -250,6 +250,7 @@ def assemble_audio(
     canton_seg, canton_dur = _load_audio_segment(canton_path)
     english_seg, english_dur = _load_audio_segment(english_path)
     mandarin_seg, mandarin_dur = _load_audio_segment(mandarin_path)
+    mandarin_head_ms = 1000 if mandarin_seg is not None else 0
     
     # Track missing files
     missing_files = []
@@ -278,6 +279,7 @@ def assemble_audio(
     leading_silence = AudioSegment.silent(duration=1000)  # 1000ms lead
     canton_inter_silence = AudioSegment.silent(duration=int(canton_silence_ms))
     english_inter_silence = AudioSegment.silent(duration=int(english_silence_ms))
+    mandarin_leading_silence = AudioSegment.silent(duration=mandarin_head_ms)
     
     # Preserve legacy gain: AudioSegment + int applies dB, not milliseconds.
     try:
@@ -287,6 +289,7 @@ def assemble_audio(
             + canton_inter_silence
             + english_seg + 4
             + english_inter_silence
+            + mandarin_leading_silence
             + mandarin_seg + 4
         )
     except Exception as exc:

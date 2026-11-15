@@ -3,7 +3,10 @@
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import TYPE_CHECKING, Literal, Mapping
+
+if TYPE_CHECKING:
+    from .human_review import EffectiveFares, ReviewDocument
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,7 @@ class SectionBoundary:
     next_stop_seq: int | None  # Sequence of the following regular stop
     fare_amount: str  # Section fare amount (e.g., "$5.5")
     route_id: str  # Route identifier
+    next_stop_index: int | None = None  # Exact ordinary occurrence in the view
 
 
 @dataclass(frozen=True)
@@ -127,6 +131,7 @@ class RouteView:
     termini: tuple[TerminusRecord, ...] = ()
     section_boundaries: tuple[SectionBoundary, ...] = ()
     control_stops: tuple[StopRecord, ...] = ()
+    fare_review: "EffectiveFares | None" = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,7 @@ class GenerationOptions:
     reviewed_hof_values: Mapping[str, str] = field(default_factory=dict)
     """Manually reviewed HOF values. A single-route run reads a plain ``full_fare``;
     multi-route runs read only ``full_fare@<route>_<type>_<sorted bounds>`` and ignore the plain key."""
+    human_review: "ReviewDocument | None" = None
 
 
 @dataclass(frozen=True)

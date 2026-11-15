@@ -43,9 +43,12 @@ def _build_section_boundaries(
         if seq.record_kind == "section":
             # Find the next regular stop in source order
             next_stop_seq = None
+            next_stop_index = None
             for next_idx in range(idx + 1, len(source_order_sequences)):
                 if source_order_sequences[next_idx].record_kind == "stop":
-                    next_stop_seq = source_order_sequences[next_idx].sequence
+                    following = source_order_sequences[next_idx]
+                    next_stop_seq = following.sequence
+                    next_stop_index = next((i for i, stop in enumerate(served) if stop is following), None)
                     break
             
             # Try to resolve fare
@@ -62,7 +65,7 @@ def _build_section_boundaries(
                             fare_amount = f"${fare.price}"
                             break
             if fare_amount == "N/A" and crawler_entry is not None and next_stop_seq is not None:
-                stop_idx = next((i for i, s in enumerate(served) if s.sequence == next_stop_seq), None)
+                stop_idx = next_stop_index
                 if stop_idx is not None:
                     indices = resolution.stop_indices if resolution else None
                     fare_idx = indices[stop_idx] if indices is not None else None
@@ -75,6 +78,7 @@ def _build_section_boundaries(
                 next_stop_seq=next_stop_seq,
                 fare_amount=fare_amount,
                 route_id=selection.route,
+                next_stop_index=next_stop_index,
             )
             boundaries.append(boundary)
     

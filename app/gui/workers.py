@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 from ..kmb_hof.fare_data import FareDataError, fetch_json_bus, fetch_route_fare_list
 from ..kmb_hof.generation import GenerationReport, run_generation, run_generation_multi
 from ..kmb_hof.hof_builder import UnresolvedHOFResult, build_hof_from_route
+from ..kmb_hof.human_review import apply_reviews
 from ..kmb_hof.models import Dataset, FareDataset, GenerationOptions, RouteFareList, RouteView
 from ..kmb_hof.workbook import CacheMetadata, WorkbookParseResult, fetch_workbook
 
@@ -60,6 +61,7 @@ class GenerationWorkerResult:
     options: GenerationOptions | None = None
     workbook_metadata: dict[str, Any] | None = None
     route_fare_list: RouteFareList | None = None
+    legacy_retry: bool = False
 
 
 class FetchWorkbookWorker(QRunnable):
@@ -162,6 +164,7 @@ class GenerationWorker(QRunnable):
         workbook_metadata: dict[str, Any],
         build_hof: bool = False,
         route_fare_list: RouteFareList | None = None,
+        legacy_retry: bool = False,
     ):
         super().__init__()
         self.route_view = route_view
@@ -169,6 +172,7 @@ class GenerationWorker(QRunnable):
         self.options = options
         self.workbook_metadata = workbook_metadata
         self.build_hof = build_hof
+        self.legacy_retry = legacy_retry
         self.route_fare_list = route_fare_list
         self.signals = WorkerSignals()
         self._is_cancelled = False
@@ -185,16 +189,24 @@ class GenerationWorker(QRunnable):
                 self.signals.cancelled.emit()
                 return
 
+            # Preliminary validation must see the same fares as generation.
+            route_view = self.route_view
+            if self.options.human_review is not None:
+                route_view = apply_reviews((route_view,), self.options.human_review,
+                    self.workbook_metadata.get("sha256", ""), self.fare_dataset,
+                    self.route_fare_list)[0]
             # Step 1: Build HOF if requested
             unresolved_hof = None
             if self.build_hof:
                 self.signals.progress.emit(0, 0, "Building HOF structure...")
                 unresolved_hof = build_hof_from_route(
-                    route_view=self.route_view,
+                    route_view=route_view,
                     fare_dataset=self.fare_dataset,
                     display_system=self.options.display_system,
                     audio_root=self.options.audio_root,
                     route_fare_list=self.route_fare_list,
+                    **({"reviewed_hof_values": dict(self.options.reviewed_hof_values)}
+                       if self.options.reviewed_hof_values else {}),
                 )
                 
                 if self._is_cancelled:
@@ -205,7 +217,7 @@ class GenerationWorker(QRunnable):
             self.signals.progress.emit(0, 0, "Preparing asset generation...")
             
             report = run_generation(
-                self.route_view,
+                route_view,
                 self.fare_dataset,
                 self.options,
                 self.workbook_metadata,
@@ -220,7 +232,8 @@ class GenerationWorker(QRunnable):
             result = GenerationWorkerResult(
                 report=report,
                 unresolved_hof=unresolved_hof,
-                route_view=self.route_view,
+                route_view=route_view,
+                legacy_retry=self.legacy_retry,
                 fare_dataset=self.fare_dataset,
                 options=self.options,
                 workbook_metadata=self.workbook_metadata,
@@ -244,9 +257,11 @@ class GenerationMultiWorker(QRunnable):
         options: GenerationOptions,
         workbook_metadata: dict[str, Any],
         route_fare_list: RouteFareList | None = None,
+        legacy_retry: bool = False,
     ):
         super().__init__()
         self.route_views = route_views
+        self.legacy_retry = legacy_retry
         self.fare_dataset = fare_dataset
         self.options = options
         self.workbook_metadata = workbook_metadata
@@ -286,6 +301,7 @@ class GenerationMultiWorker(QRunnable):
                 report=report,
                 unresolved_hof=None,  # Multi-route doesn't use HOF builder yet
                 route_views=self.route_views,
+                legacy_retry=self.legacy_retry,
                 fare_dataset=self.fare_dataset,
                 options=self.options,
                 workbook_metadata=self.workbook_metadata,

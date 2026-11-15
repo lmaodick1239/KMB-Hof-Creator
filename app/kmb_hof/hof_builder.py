@@ -4,7 +4,7 @@ Builds HOF records through create_hof API, derives values from workbook/fares/te
 data, and returns unresolved fields for UI collection instead of inventing values.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +14,7 @@ from .fare_data import bound_class as _bound_class, find_route_fare, find_route_
 from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
 from . import naming
 from .route_data import TerminusIdentityError, disambiguate_termini, terminal_stop
+from .human_review import _boundary_index, stop_key
 
 @dataclass(frozen=True)
 class UnresolvedField:
@@ -168,7 +169,10 @@ def _get_full_fare(
     route_fare_list: RouteFareList | None = None,
     view: RouteView | None = None,
 ) -> float | None:
-    """Get full fare for route from FareDataset, falling back to crawler feed."""
+    """An active review is authoritative, including an explicitly unknown fare."""
+    if view is not None and view.fare_review is not None and view.fare_review.applied:
+        value = view.fare_review.full_fare
+        return float(value) if value is not None else None
     if _bound_class(bound) != "unknown" and fare_dataset is not None:
         route_fare = find_route_fare(fare_dataset, route_id, bound)
         if route_fare is not None:
@@ -209,6 +213,9 @@ def _supplemental_fares(
 ) -> tuple[dict[tuple[str, int], float], str]:
     """Feed fares keyed by (stop_id, sequence), and the bound used for government lookups."""
     bound = view.selection.bound
+    if view.fare_review is not None and view.fare_review.applied:
+        return {key: float(value) if value is not None else -1.0
+                for key, value in view.fare_review.boarding_fares.items()}, view.fare_review.bound
     if route_fare_list is None:
         return {}, bound
     stops = {stop.stop_id: stop for stop in view.stops}
@@ -261,6 +268,8 @@ def _own_direction_fare(
         return -1.0
     if (stop_id, sequence) in supplemental:
         return supplemental[(stop_id, sequence)]
+    if view.fare_review is not None and view.fare_review.applied:
+        return -1.0
     route_seq = {"outbound": 1, "inbound": 2}.get(_bound_class(fare_bound))
     if route_seq is None:
         return -1.0
@@ -362,7 +371,7 @@ def _audio_seconds(
     slots_ms = [
         1000 + _padded_language_duration_ms(durations[0]),
         _padded_language_duration_ms(durations[1]),
-        ceil(durations[2] * 1000),
+        (1000 if available[2] else 0) + ceil(durations[2] * 1000),
     ]
     seconds = [0, 0, 0]
     pending_ms = 0
@@ -376,6 +385,35 @@ def _audio_seconds(
     if last_available is not None:
         seconds[last_available] += ceil(pending_ms / 1000)
     return tuple(seconds)
+
+
+def _reviewed_runtime_view(view: RouteView) -> RouteView:
+    """Project exact occurrences onto private legacy-loop keys without changing inputs."""
+    effective = view.fare_review
+    if effective is None or not effective.applied:
+        return view
+    served = [seq for seq in view.sequences if seq.record_kind == "stop"]
+    pairs = [(seq.stop_id, seq.sequence) for seq in served]
+    token = min((seq.sequence for seq in view.sequences), default=0) - 1
+    token = min(token, -1)
+    sequences, ordinary, boarding = [], [], dict(effective.boarding_fares)
+    for seq in view.sequences:
+        if seq.record_kind == "stop":
+            key = stop_key(view, len(ordinary))
+            if pairs.count((seq.stop_id, seq.sequence)) > 1:
+                seq = replace(seq, sequence=token)
+                token -= 1
+            if key in effective.occurrence_fares:
+                boarding[(seq.stop_id, seq.sequence)] = effective.occurrence_fares[key]
+            ordinary.append(seq)
+        sequences.append(seq)
+    boundaries = []
+    for boundary in view.section_boundaries:
+        index = _boundary_index(view, boundary)
+        boundaries.append(replace(boundary, next_stop_seq=ordinary[index].sequence)
+                          if index is not None else boundary)
+    return replace(view, sequences=tuple(sequences), section_boundaries=tuple(boundaries),
+                   fare_review=replace(effective, boarding_fares=boarding))
 
 
 def build_hof_from_route(
@@ -422,6 +460,23 @@ def build_hof_from_route(
     unresolved: list[UnresolvedField] = []
     warnings: list[str] = []
     reviewed_hof_values = reviewed_hof_values or {}
+    for view in (route_view, opposite_view):
+        effective = view.fare_review if view is not None else None
+        if effective is None:
+            continue
+        warnings.extend(effective.warnings)
+        if effective.applied:
+            unknown = {key for key, value in effective.occurrence_fares.items() if value is None}
+            for boundary in view.section_boundaries:
+                index = _boundary_index(view, boundary)
+                key = stop_key(view, index) if index is not None else None
+                if key not in effective.omitted_terminal_occurrences and effective.occurrence_fares.get(key) is None:
+                    unknown.add(key or f"section {boundary.sect_id}")
+            for key in sorted(unknown):
+                unresolved.append(UnresolvedField("section_fare", f"{view.selection} {key}",
+                                                  "Effective reviewed boarding fare is unknown"))
+    route_view = _reviewed_runtime_view(route_view)
+    opposite_view = _reviewed_runtime_view(opposite_view) if opposite_view is not None else None
 
     # Directional slot normalization (Gap 1)
     # When opposite_view is provided, classify bounds and assign to normalized directions:
@@ -511,6 +566,12 @@ def build_hof_from_route(
             _supplemental_fares(dir2_view, route_fare_list) if dir2_view is not None else ({}, "")
         )
 
+        output_bound = dir1_fare_bound
+        if dir1_view.fare_review is not None and dir1_view.fare_review.applied:
+            output_bound = next((bound for bound in (
+                dir1_view.selection.bound, dir1_view.fare_review.automatic_bound,
+                dir1_view.fare_review.bound,
+            ) if _bound_class(bound) != "unknown"), dir1_fare_bound)
         ddu_fares_dir1, ddu_count_dir1 = _ddu_section_fares(
             dir1_view, dir1_fare_bound, supplemental_fares_dir1, fare_dataset, route_fare_list,
         )
@@ -674,7 +735,7 @@ def build_hof_from_route(
 
             outbound_fare = ddu_fares_dir1.get((stop_id, dir1_seq), -1.0)
             inbound_fare = ddu_fares_dir2.get((stop_id, dir2_seq), -1.0)
-            if dir2_view is None and _bound_class(dir1_fare_bound) == "inbound":
+            if dir2_view is None and _bound_class(output_bound) == "inbound":
                 outbound_fare, inbound_fare = -1.0, outbound_fare
 
             for kind, identity in naming.stop_identities(stop, control=stop_id in control_ids):
@@ -795,6 +856,8 @@ def build_hof_from_route(
             # Welcome record: ~<route>_<terminus-code>
             welcome_name = naming.welcome_name(route_code, terminus_code)
             welcome_display = _hof_display(terminus_rec.welcome_display)
+            if welcome_display == _hof_display(terminus_rec.destination):
+                welcome_display = "WELCOME ONBOARD"
 
             if not welcome_display:
                 # Track unresolved if workbook display is missing
@@ -1073,7 +1136,7 @@ def build_hof_from_route(
 
         # Add DDU record for route
         route_id = route_view.selection.route
-        slot = "inbound" if _bound_class(dir1_fare_bound) == "inbound" else "outbound"
+        slot = "inbound" if _bound_class(output_bound) == "inbound" else "outbound"
 
         # Try to get full fare as fallback for DDU prices
         if dir2_view is not None:
@@ -1085,9 +1148,13 @@ def build_hof_from_route(
             own_prices = {"outbound": None, "inbound": None, slot: _get_full_fare(route_id, fare_dataset, dir1_fare_bound, route_fare_list, dir1_view)}
         owned_slots = tuple(own_prices) if dir2_view is not None else (slot,)
         reviewed_full_fare = _get_reviewed_price(reviewed_hof_values, "full_fare")
+        active_review_slots = {"outbound" if dir2_view is not None else slot: dir1_view.fare_review}
+        if dir2_view is not None:
+            active_review_slots["inbound"] = dir2_view.fare_review
         if reviewed_full_fare is not None:
             own_prices = {
-                name: reviewed_full_fare if name in owned_slots and price is None else price
+                name: reviewed_full_fare if name in owned_slots and price is None
+                and not (active_review_slots.get(name) and active_review_slots[name].applied) else price
                 for name, price in own_prices.items()
             }
         outbound_full_fare, inbound_full_fare = own_prices["outbound"], own_prices["inbound"]
@@ -1107,8 +1174,8 @@ def build_hof_from_route(
             RTNO=hof_route or route_id,
             Outbound_dir=outbound_dir,
             Inbound_dir=inbound_dir,
-            Outbound_price=outbound_full_fare if outbound_full_fare else -1.0,
-            Inbound_price=inbound_full_fare if inbound_full_fare else -1.0,
+            Outbound_price=outbound_full_fare if outbound_full_fare is not None else -1.0,
+            Inbound_price=inbound_full_fare if inbound_full_fare is not None else -1.0,
             sectiontimes_Y=sectiontimes_y,
             sectiontimes_Z=sectiontimes_z
         )

@@ -7,6 +7,18 @@ import hashlib
 import multiprocessing
 import re
 from datetime import datetime
+from decimal import Decimal
+
+
+def _fare_text(value: float) -> str:
+    """Keep the float's shortest decimal value, expanded and with at least one decimal."""
+    text = str(float(value))
+    if "e" in text:
+        text = format(Decimal(text), "f")
+        if "." not in text:
+            text += ".0"
+    return text
+
 
 class ericcode:
     mapping = {
@@ -376,12 +388,12 @@ $ls_stopreporter
         @property
         def _Outbound_sectionfare(self) -> str:
             handrail_flag = self._parent.handrail_flag if self._parent is not None else HOF_Hanover.handrail_flag
-            return f"${self._raw_Outbound_sectionfare:.1f}" if isinstance(self._raw_Outbound_sectionfare,float) and self._raw_Outbound_sectionfare != -1.0 else self._comment if self._comment != '' else "No_PHTH" if not handrail_flag and "WELCOME ONBOARD" in self._EngDisplay else self._name if "dingdong" not in self._name.lower() else "SectionFare"
+            return f"${_fare_text(self._raw_Outbound_sectionfare)}" if isinstance(self._raw_Outbound_sectionfare,float) and self._raw_Outbound_sectionfare != -1.0 else self._comment if self._comment != '' else "No_PHTH" if not handrail_flag and "WELCOME ONBOARD" in self._EngDisplay else self._name if "dingdong" not in self._name.lower() else "SectionFare"
 
         @property
         def _Inbound_sectionfare(self) -> str:
             handrail_flag = self._parent.handrail_flag if self._parent is not None else HOF_Hanover.handrail_flag
-            return f"${self._raw_Inbound_sectionfare:.1f}" if isinstance(self._raw_Inbound_sectionfare,float) and self._raw_Inbound_sectionfare != -1.0 else self._comment if self._comment != '' else "No_PHTH" if not handrail_flag and "WELCOME ONBOARD" in self._EngDisplay else self._name if "dingdong" not in self._name.lower() else "SectionFare"
+            return f"${_fare_text(self._raw_Inbound_sectionfare)}" if isinstance(self._raw_Inbound_sectionfare,float) and self._raw_Inbound_sectionfare != -1.0 else self._comment if self._comment != '' else "No_PHTH" if not handrail_flag and "WELCOME ONBOARD" in self._EngDisplay else self._name if "dingdong" not in self._name.lower() else "SectionFare"
 
         @property
         def name(self) -> str:
@@ -492,8 +504,8 @@ $ls_stopreporter
             self._RTNO = RTNO
             self._Outbound_dir = Outbound_dir
             self._Inbound_dir = Inbound_dir
-            self._Outbound_price = f"${float(Outbound_price):.1f}" 
-            self._Inbound_price = f"${float(Inbound_price):.1f}" 
+            self._Outbound_price = f"${_fare_text(Outbound_price)}"
+            self._Inbound_price = f"${_fare_text(Inbound_price)}"
             self._sectiontimes_Y = sectiontimes_Y
             self._sectiontimes_Z = sectiontimes_Z
         @property
@@ -519,13 +531,13 @@ $ls_stopreporter
             return float(self._Outbound_price.strip('$'))
         @Outbound_price.setter
         def Outbound_price(self, value: float) -> None:
-            self._Outbound_price = f"${value:.1f}"
+            self._Outbound_price = f"${_fare_text(value)}"
         @property
         def Inbound_price(self) -> float:
             return float(self._Inbound_price.strip('$'))
         @Inbound_price.setter
         def Inbound_price(self, value: float) -> None:
-            self._Inbound_price = f"${value:.1f}"
+            self._Inbound_price = f"${_fare_text(value)}"
         @property
         def sectiontimes_Y(self) -> int:
             return self._sectiontimes_Y
@@ -620,7 +632,7 @@ $stoplist2
             def db_export_withid(self) -> str:
                 return "\n".join(self.bustops_withid)
             def __str__(self) -> str:
-                return HOF_Hanover.busstop_list_template.substitute(amount_of_stops=self._amount_of_stops + 1, rtno=self._rtno, busstops=self.busstops)
+                return HOF_Hanover.busstop_list_template.substitute(amount_of_stops=len(self._busstops) + 1, rtno=self._rtno, busstops=self.busstops)
             def __repr__(self) -> list[int | str | list[str]]:
                 return [self._amount_of_stops, self._rtno, self._busstops]
             def __iter__(self) -> list[str]:
@@ -814,7 +826,8 @@ $stoplist2
                 flip4 TEXT, flip3 TEXT, flip2 TEXT, flip1 TEXT, RTID TEXT)''')
         c.execute(f'''CREATE TABLE IF NOT EXISTS infosystem (
                 single_or_dual_dir BOOL, route TEXT,
-                dir1 TEXT, dir2 TEXT, bustoplist1 TEXT, bustoplist2 TEXT,busstoplist1_withid TEXT,busstoplist2_withid TEXT)''')
+                dir1 TEXT, dir2 TEXT, bustoplist1 TEXT, bustoplist2 TEXT,busstoplist1_withid TEXT,busstoplist2_withid TEXT,
+                trip1_code TEXT, trip2_code TEXT)''')
         c.execute('DELETE FROM ddu')
         c.execute('DELETE FROM stopreporter')
         c.execute('DELETE FROM termini')
@@ -829,7 +842,7 @@ $stoplist2
         for i in self.stopreporter:
             c.execute('INSERT INTO stopreporter VALUES (?,?,?,?,?,?,?,?,?)', (i.name, i.EngDisplay, i.ChiSeconds, i.EngSeconds, i.ManSeconds, i.Outbound_sectionfare, i.Inbound_sectionfare, i.comment, i.busstopID))
         c.executemany('INSERT INTO termini VALUES (?,?,?,?,?,?,?,?,?)', [(i.allexit, i.eric, i.destination, i.busfull, i.flip[3] if len(i.flip) > 3 else '', i.flip[2] if len(i.flip) > 2 else '', i.flip[1] if len(i.flip) > 1 else '', i.flip[0] if len(i.flip) > 0 else '', i.RTID) for i in self.termini])
-        c.executemany('INSERT INTO infosystem VALUES (?,?,?,?,?,?,?,?)', [(i.single_or_dual_dir, i.route, i.direction1, i.direction2, "\n".join(i.busstop_list1_class.db_export), "\n".join(i.busstop_list2_class.db_export), i.busstop_list1_class.db_export_withid, i.busstop_list2_class.db_export_withid) for i in self.infosystem])
+        c.executemany('INSERT INTO infosystem VALUES (?,?,?,?,?,?,?,?,?,?)', [(i.single_or_dual_dir, i.route, i.direction1, i.direction2, "\n".join(i.busstop_list1_class.db_export), "\n".join(i.busstop_list2_class.db_export), i.busstop_list1_class.db_export_withid, i.busstop_list2_class.db_export_withid, i.trip1_class.ericcode, i.trip2_class.ericcode) for i in self.infosystem])
 
         c.execute('DROP TABLE IF EXISTS project_settings')
         c.execute('''CREATE TABLE IF NOT EXISTS project_settings (
@@ -946,8 +959,8 @@ $stoplist2
         ls = c.fetchall()
         for index, i in enumerate(ls):
             ls[index] = list(i)
-            ls[index][3] = f"{float(ls[index][3]):.1f}" if (isinstance(ls[index][3],float) or ls[index][3].replace(".","").isnumeric()) else -1.0
-            ls[index][4] = f"{float(ls[index][4]):.1f}" if (isinstance(ls[index][4],float) or ls[index][4].replace(".","").isnumeric()) else -1.0
+            ls[index][3] = _fare_text(ls[index][3]) if (isinstance(ls[index][3],float) or ls[index][3].replace(".","").isnumeric()) else -1.0
+            ls[index][4] = _fare_text(ls[index][4]) if (isinstance(ls[index][4],float) or ls[index][4].replace(".","").isnumeric()) else -1.0
             # print(ls[index])
         self.ddu = [self.Busstop_DDU(*i) for i in ls]
         c.execute(f'''SELECT * FROM stopreporter''')
@@ -991,7 +1004,16 @@ $stoplist2
             ls[index][6] = ls[index][6].strip().split('\n') if isinstance(ls[index][6], str) else []
             ls[index][7] = ls[index][7].strip().split('\n') if isinstance(ls[index][7], str) else []
             # ls[index][5] = ls[index][5][1:-1].replace("'","").split(', ')
-        self.infosystem = [self.Infosystem(*i) for i in ls]
+        for row in ls:
+            for column in range(4, 8):
+                if row[column] == [""]:
+                    row[column] = []
+        self.infosystem = [self.Infosystem(*row[:8]) for row in ls]
+        for info, row in zip(self.infosystem, ls):
+            if len(row) >= 10:
+                for trip, code in zip((info.trip1_class, info.trip2_class), row[8:10]):
+                    if code is not None:
+                        trip.ericcode = str(code)
         database_file.close()
         print(f"Loaded from {filename}")
 
@@ -1031,16 +1053,22 @@ $stoplist2
                     return 0
                 return value
 
+            def _split_ddu_direction(raw_value: str) -> tuple[str, str]:
+                """Separate the complete signed count suffix from its direction label."""
+                match = re.search(r'[+-]?\d+$', raw_value)
+                if match:
+                    return raw_value[:match.start()].strip(), match.group()
+                return raw_value.strip(), ""
+
             def _safe_ddu_section(raw_value: str, field_name: str, line_index: int) -> int:
                 if not isinstance(raw_value, str) or len(raw_value) < 1:
                     _add_warning(field_name, str(raw_value), 0, line_index)
                     return 0
-                # Extract trailing digits (e.g., "Direction10" -> "10", "Direction1" -> "1")
-                match = re.search(r'(\d+)$', raw_value)
-                if not match:
-                    # No trailing digits found (e.g., "NoSound")
+                _, numeric_suffix = _split_ddu_direction(raw_value)
+                if not numeric_suffix:
                     return 0
-                numeric_suffix = match.group(1)
+                if numeric_suffix == "-1":
+                    return -1  # Absent-direction sentinel; other negative counts stay invalid.
                 return _safe_non_negative_int(numeric_suffix, field_name, line_index)
 
             def _safe_price(
@@ -1063,7 +1091,8 @@ $stoplist2
                 except (TypeError, ValueError):
                     _add_warning(field_name, raw_value, fallback_value, line_index)
                     return fallback_value
-                if value < fallback_value:
+                # -1 is the exported unknown-fare sentinel, distinct from a free fare.
+                if value < fallback_value and value != -1.0:
                     _add_warning(field_name, raw_value, fallback_value, line_index)
                     return fallback_value
                 return value
@@ -1086,6 +1115,18 @@ $stoplist2
                 _log(f"An error occurred while reading the file: {e}")
                 return
                     
+            route_headers = {
+                lines[index + 2] for index, value in enumerate(lines[:-2])
+                if value == "[infosystem_busstop_list]"
+            }
+
+            def _stop_time_payload(value):
+                parts = value.split()
+                return parts == ["NoSound"] or (0 < len(parts) <= 3 and all(
+                    part == "NS" or part.lstrip("+-").isdigit() for part in parts
+                ))
+
+            pending_trip = None
             i = 0
             while i < len(lines):
                 line = lines[i]
@@ -1159,8 +1200,8 @@ $stoplist2
                     if len(stop_name) < 1:
                         i += 1
                         continue
-                    # Check if it's a stopreporter (has time info in datum[2]) or DDU (short name)
-                    if len(stop_name) >= 5 or (len(datum) > 2 and len(time_parts := datum[2].split()) <= 3 and len(time_parts) > 0 and time_parts[0].replace('NS', '0').isdigit()):
+                    # Known route headers take precedence over stop timing/length heuristics.
+                    if stop_name not in route_headers and ((len(datum) > 2 and _stop_time_payload(datum[2])) or len(stop_name) >= 5):
                         # parse full stopreporter
                         chi_sec, eng_sec, man_sec = 0, 0, 0
                         time_parts = datum[2].split() if len(datum) > 2 else []
@@ -1239,8 +1280,8 @@ $stoplist2
                         )
                         hof_entry.add_ddu(
                             stop_name,
-                            outbound_dir_raw[:-1].strip() if outbound_dir_raw else "",
-                            inbound_dir_raw[:-1].strip() if inbound_dir_raw else "",
+                            _split_ddu_direction(outbound_dir_raw)[0],
+                            _split_ddu_direction(inbound_dir_raw)[0],
                             outbound_price,
                             inbound_price,
                             sectiontimes_Y,
@@ -1301,7 +1342,7 @@ $stoplist2
                     if len(stop_name) < 1:
                         i +=1
                         continue
-                    if len(stop_name) >= 5 or (len(time_parts := lines[i + 3].split()) <= 2 and len(time_parts) > 0 and time_parts[0].isdigit()):
+                    if stop_name not in route_headers and (_stop_time_payload(lines[i + 3]) or len(stop_name) >= 5):
                         print(stop_name, lines[i + 3])
                         time_parts = lines[i + 3].split()
                         print(time_parts)
@@ -1379,8 +1420,8 @@ $stoplist2
                         )
                         hof_entry.add_ddu(
                             stop_name,
-                            lines[i + 2][:-1].strip(),
-                            lines[i + 3][:-1].strip(),
+                            _split_ddu_direction(lines[i + 2])[0],
+                            _split_ddu_direction(lines[i + 3])[0],
                             inbound_price,
                             outbound_price,
                             sectiontimes_Y,
@@ -1388,6 +1429,9 @@ $stoplist2
                         )
                         i += 6
                     
+                elif line == "[infosystem_trip]" and i + 4 < len(lines):
+                    pending_trip = (lines[i + 4], lines[i + 1], lines[i + 2])
+                    i += 5
                 elif line == "[infosystem_busstop_list]":
                     # busstop_count_1 = int(lines[i + 1])
                     # busstop_count_2 = int(lines[i + 2])
@@ -1409,6 +1453,10 @@ $stoplist2
                         # print(hof_entry.infosystem[-1].busstop_list2_class.db_export)
                         
                         hof_entry.infosystem[-1].trip2_class.Destination = lines[startidx:endidx][-2] if len(lines[startidx:endidx]) > 1 else ""
+                        if pending_trip and pending_trip[0] == hof_entry.infosystem[-1].route:
+                            hof_entry.infosystem[-1].trip2_class.ericcode = pending_trip[1]
+                            hof_entry.infosystem[-1].trip2_class.Destination = pending_trip[2]
+                        pending_trip = None
                         i = endidx
                     else:
                         busstop_count_1 = _safe_non_negative_int(lines[i + 1], "infosystem_busstop_count", i + 1) - 1
@@ -1424,6 +1472,10 @@ $stoplist2
                             bustoplist1=bsl1,
                             bustoplist2=[]
                         )
+                        if pending_trip and pending_trip[0] == rtno:
+                            hof_entry.infosystem[-1].trip1_class.ericcode = pending_trip[1]
+                            hof_entry.infosystem[-1].trip1_class.Destination = pending_trip[2]
+                        pending_trip = None
                         i = endidx
                 
                 else:

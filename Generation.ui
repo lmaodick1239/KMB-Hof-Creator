@@ -218,6 +218,16 @@
        </item>
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_queue_actions">
+          <item>
+           <widget class="QPushButton" name="pushButton_human_review">
+            <property name="text">
+             <string>Human review…</string>
+            </property>
+            <property name="toolTip">
+             <string>Edit fares and exact fare-source selections for queued or current routes.</string>
+            </property>
+           </widget>
+          </item>
          <item>
           <widget class="QPushButton" name="pushButton_remove_from_list">
            <property name="text">
