@@ -10,6 +10,7 @@ Accepts DPIPLongInput for color/dot/stop-list to preserve GenList control lines,
 raw line indices, roll points, and effective-stop duplication.
 """
 
+import shutil
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,7 +290,10 @@ def generate_dpip_long_color(
         page_count = dpip_input.page_count("color")
         for page in range(1, page_count + 1):
             output_path = output_dir / (f"{output_stem}.png" if page == 1 else f"{output_stem}_{page}.png")
-            img_base.save(str(output_path))
+            if page == 1:
+                img_base.save(str(output_path))
+            else:
+                shutil.copyfile(results[0].output_path, output_path)
             results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
 
         return results
@@ -372,7 +376,10 @@ def generate_dpip_long_dot(
         page_count = dpip_input.page_count("dot")
         for page in range(1, page_count + 1):
             output_path = output_dir / (f"{output_stem}.png" if page == 1 else f"{output_stem}_{page}.png")
-            img_base.save(str(output_path))
+            if page == 1:
+                img_base.save(str(output_path))
+            else:
+                shutil.copyfile(results[0].output_path, output_path)
             results.append(DPIPLongItemResult(output_path=output_path, status="complete"))
 
         return results

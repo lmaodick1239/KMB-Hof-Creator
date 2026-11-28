@@ -152,6 +152,18 @@ The application requires a KMB route/stop workbook in Excel format:
 3. Review unresolved fields if prompted
 4. Check manifest JSON for detailed results
 
+### Sound Cache
+
+Audio caching is automatic. Downloaded source files persist across application restarts, and decoded clips are stored as lossless PCM WAVs shared by HOF timing checks and announcement generation. Repeated runs avoid downloading and decoding unchanged clips; source WAVs use their existing fast read path. Replacing or editing a local source invalidates its decoded cache. Cache writes are atomic, and an unavailable decoded cache falls back to reading the source normally.
+
+Default cache locations:
+
+- **Windows**: `%LOCALAPPDATA%/kmb-hof-creator/audio`
+- **Linux**: `$XDG_CACHE_HOME/kmb-hof-creator/audio`, or `~/.cache/kmb-hof-creator/audio` when unset
+- **Override**: Set `KMB_HOF_AUDIO_CACHE` to a writable directory before launching the application.
+
+The cache contains `downloads` and `decoded` subdirectories and is separate from exported assets. It grows as new sounds are used; there is no automatic expiry. Close the application and delete the cache directory to reclaim space or fetch updated audio served at the same URL. It will be recreated on the next run. FFmpeg is still required for audio generation.
+
 ### Fare Data
 
 - **Automatic Full Fare**: Approved JSON_BUS GeoJSON supplies route full fare automatically. The supplemental route feed can resolve destination aliases using the actual terminal stop when stop IDs use different namespaces. Fare alignment includes origin and terminal stops represented by W/G announcement rows, so their absence from the ordinary-stop list does not discard section fares. Other stop-count mismatches remain unresolved.

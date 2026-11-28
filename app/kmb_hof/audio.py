@@ -4,11 +4,14 @@ Resolves workbook audio filenames against audio root, validates FFmpeg availabil
 assembles three-language WAV files with whole-second language timing.
 """
 
+import hashlib
 import os
 import shutil
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -17,7 +20,20 @@ from typing import Literal
 from pydub import AudioSegment
 
 
-_AUDIO_DOWNLOAD_LOCK = Lock()
+# Bound lock bookkeeping while letting unrelated clips download/decode in parallel.
+_AUDIO_CACHE_LOCKS = tuple(Lock() for _ in range(64))
+
+
+def _audio_cache_dir() -> Path:
+    override = os.environ.get("KMB_HOF_AUDIO_CACHE")
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
+    return (Path(base) if base else Path.home() / ".cache") / "kmb-hof-creator" / "audio"
+
+
+def _cache_lock(key: str):
+    return _AUDIO_CACHE_LOCKS[int(key[:8], 16) % len(_AUDIO_CACHE_LOCKS)]
 
 
 class AudioError(Exception):
@@ -71,11 +87,12 @@ def _resolve_audio_filename(
     
     filename = filename.strip()
     
-    # Handle URLs - download to temp location
     if filename.startswith(("http://", "https://")):
-        # Check if file with same basename exists in audio_root
-        url_path = filename.split('?')[0]  # Remove query params
-        url_filename = Path(url_path).name
+        try:
+            url = urllib.parse.urlsplit(filename)
+        except ValueError as exc:
+            raise AudioValidationError(f"Invalid audio URL '{filename}': {exc}") from exc
+        url_filename = Path(url.path).name
         if url_filename and audio_root:
             cand = audio_root / url_filename
             if cand.is_file():
@@ -85,47 +102,39 @@ def _resolve_audio_filename(
                 if cand_alt.is_file():
                     return cand_alt
 
-        # Create temp file for downloaded audio
-        # temp_dir = Path(tempfile.gettempdir()) / "kmb_hof_audio_cache"
-        project_root = Path(__file__).resolve().parent.parent
-        temp_dir = project_root / ".temp" / "kmb_hof_audio_cache"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Generate safe filename from URL
-        url_hash = str(abs(hash(filename)))
-        # Extract extension from URL if present
-        url_path = filename.split('?')[0]  # Remove query params
-        ext = Path(url_path).suffix if Path(url_path).suffix else '.mp3'
-        temp_path = temp_dir / f"audio_{url_hash}{ext}"
-        
-        with _AUDIO_DOWNLOAD_LOCK:
-            # Download if not cached
-            if not temp_path.exists():
-                # Try original URL first
+        # Unlike hash(), SHA-256 is stable across app restarts. Include the full
+        # URL so different query strings cannot accidentally share a download.
+        key = hashlib.sha256(filename.encode("utf-8")).hexdigest()
+        ext = Path(url.path).suffix or ".mp3"
+        cached = _audio_cache_dir() / "downloads" / f"{key}{ext}"
+        with _cache_lock(key):
+            temporary = None
+            try:
+                if cached.is_file() and cached.stat().st_size:
+                    return cached
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=cached.parent, suffix=ext, delete=False) as handle:
+                    temporary = Path(handle.name)
                 try:
-                    urllib.request.urlretrieve(filename, temp_path)
-                    return temp_path
-                except urllib.error.HTTPError as http_err:
-                    # If 404, try with capitalized extension
-                    if http_err.code == 404 and ext:
-                        # Try capitalized extension
-                        ext_upper = ext.upper()
-                        if ext_upper != ext:
-                            fallback_url = filename[:-len(ext)] + ext_upper
-                            try:
-                                urllib.request.urlretrieve(fallback_url, temp_path)
-                                return temp_path
-                            except Exception:
-                                # Fallback also failed, raise original error
-                                pass
-                    temp_path.unlink(missing_ok=True)
-                    # Re-raise original error
-                    raise AudioValidationError(f"Failed to download URL '{filename}': {http_err}") from http_err
-                except Exception as exc:
-                    temp_path.unlink(missing_ok=True)
-                    raise AudioValidationError(f"Failed to download URL '{filename}': {exc}") from exc
-
-            return temp_path
+                    urllib.request.urlretrieve(filename, temporary)
+                except urllib.error.HTTPError as exc:
+                    # Some source servers use uppercase extensions. Change only
+                    # the URL path, preserving query parameters and fragments.
+                    if exc.code != 404 or ext.upper() == ext or not url.path.endswith(ext):
+                        raise
+                    fallback = url._replace(path=url.path[:-len(ext)] + ext.upper()).geturl()
+                    try:
+                        urllib.request.urlretrieve(fallback, temporary)
+                    except Exception:
+                        raise exc
+                # Other threads/processes must never see a partial download.
+                os.replace(temporary, cached)
+                return cached
+            except Exception as exc:
+                raise AudioValidationError(f"Failed to download URL '{filename}': {exc}") from exc
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
     
     # Reject absolute paths
     if os.path.isabs(filename):
@@ -190,12 +199,52 @@ def _load_audio_segment(path: Path | None) -> tuple[AudioSegment | None, float]:
             return None, 0.0
     
     try:
-        segment = AudioSegment.from_file(str(path))
-        duration_sec = len(segment) / 1000.0
-        return segment, duration_sec
+        segment = _load_cached_segment(path)
+        return segment, len(segment) / 1000.0
     except Exception:
-        # Corrupt or unreadable
+        # Corrupt or unreadable source (cache errors are handled separately).
         return None, 0.0
+
+
+def _load_cached_segment(path: Path) -> AudioSegment:
+    # WAV already has a fast native PCM read path; avoid duplicating it on disk.
+    if path.suffix.lower() == ".wav":
+        return AudioSegment.from_file(str(path))
+    stat = path.stat()
+    identity = ("pcm-v1", str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    key = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+    cached = _audio_cache_dir() / "decoded" / f"{key}.wav"
+    with _cache_lock(key):
+        try:
+            with cached.open("rb") as handle:
+                # Pydub accepts truncated WAVs as shorter clips. Validate the
+                # frame count first so cache damage cannot change HOF timings.
+                with wave.open(handle, "rb") as wav:
+                    expected = wav.getnframes() * wav.getnchannels() * wav.getsampwidth()
+                    if len(wav.readframes(wav.getnframes())) != expected:
+                        raise ValueError("Truncated audio cache")
+                handle.seek(0)
+                return AudioSegment.from_file(handle, format="wav")
+        except Exception:
+            pass  # Missing/corrupt/unreadable cache: decode the source instead.
+
+        segment = AudioSegment.from_file(str(path))
+        temporary = None
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=cached.parent, suffix=".wav", delete=False) as handle:
+                temporary = Path(handle.name)
+                segment.export(handle, format="wav")
+            os.replace(temporary, cached)
+        except OSError:
+            pass  # A read-only/full cache must not turn valid audio into silence.
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return segment
 
 
 def _padded_language_duration_ms(duration_sec: float) -> int:

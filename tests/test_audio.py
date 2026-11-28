@@ -25,6 +25,13 @@ AUDIO_MANDARIN = "audio_mandarin.mp3"
 AUDIO_CORRUPT = "audio_corrupt.mp3"
 
 
+@pytest.fixture(autouse=True)
+def isolated_audio_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("KMB_HOF_AUDIO_CACHE", str(cache))
+    return cache
+
+
 def test_check_ffmpeg_available():
     """Test FFmpeg availability check."""
     # FFmpeg should be available in CI and dev environments
@@ -78,7 +85,7 @@ def test_resolve_audio_filename_absolute():
         _resolve_audio_filename("/etc/passwd", audio_root)
 
 
-def test_resolve_audio_filename_url_http():
+def test_resolve_audio_filename_url_http(isolated_audio_cache):
     """Test HTTP URL downloads to temp cache (mocked)."""
     import unittest.mock
     audio_root = Path("/tmp/audio")
@@ -98,14 +105,14 @@ def test_resolve_audio_filename_url_http():
         assert result is not None
         assert result.exists()
         assert mock_retrieve.called
-        assert "kmb_hof_audio_cache" in str(result)
+        assert result.parent == isolated_audio_cache / "downloads"
         assert result.suffix == ".mp3"
         
         # Cleanup
         result.unlink(missing_ok=True)
 
 
-def test_resolve_audio_filename_url_https():
+def test_resolve_audio_filename_url_https(isolated_audio_cache):
     """Test HTTPS URL downloads to temp cache (mocked)."""
     import unittest.mock
     audio_root = Path("/tmp/audio")
@@ -125,7 +132,7 @@ def test_resolve_audio_filename_url_https():
         assert result is not None
         assert result.exists()
         assert mock_retrieve.called
-        assert "kmb_hof_audio_cache" in str(result)
+        assert result.parent == isolated_audio_cache / "downloads"
         assert result.suffix == ".mp3"
         
         # Cleanup

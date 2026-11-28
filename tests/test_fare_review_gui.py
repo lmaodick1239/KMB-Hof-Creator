@@ -126,6 +126,37 @@ def test_exact_source_and_stop_choices_change_values_not_export_identity(tmp_pat
     assert dialog.table.item(0, 4).text() == "16"
 
 
+def test_corrected_source_populates_matched_sections_despite_unmatched_stop(tmp_path):
+    from app.kmb_hof.models import SectionBoundary
+    from app.kmb_hof.generation import _fare_summary
+    from app.kmb_hof.hof_builder import build_hof_from_route
+
+    raw = replace(route(), stops=(StopRecord("a", name_en="ORIGIN"),
+        StopRecord("b", name_en="SECTION STOP"), StopRecord("z", name_en="DISCONTINUED PIER")),
+        section_boundaries=(SectionBoundary("SECT1", 998, 2, "N/A", "31M", 1),))
+    selected = RouteFareListEntry("31P", "O", "ORIGIN", "NEW TERMINAL", "kmb",
+                                 ("x", "y", "q"), ("16", "7"))
+    data = RouteFareList((selected,), "fixture", {
+        "x": StopRecord("x", name_en="ORIGIN"),
+        "y": StopRecord("y", name_en="SECTION STOP"),
+        "q": StopRecord("q", name_en="NEW TERMINAL")})
+    dialog = editor(tmp_path, (raw,), data=data)
+    assert dialog.table.item(2, 4).text() == "Unknown"
+    dialog.source_combo.setCurrentIndex(1)
+    assert dialog.table.item(2, 4).text() == "7"
+    assert dialog.save_changes()
+    reviewed = dialog.reviewed_views[0]
+    assert reviewed.section_boundaries[0].fare_amount == "$7"
+    assert _fare_summary(reviewed, FareDataset(), data)[1][0]["price"] == "7"
+    hof = build_hof_from_route(reviewed, route_fare_list=data).hof
+    assert any(stop._raw_Outbound_sectionfare == 7 for stop in hof.stopreporter)
+    reopened = editor(tmp_path, (reviewed,), document=dialog.document, data=data)
+    assert reopened.table.item(2, 4).text() == "7"
+    assert raw.section_boundaries[0].fare_amount == "N/A"
+    dialog.close()
+    reopened.close()
+
+
 def test_inverted_source_indices_are_rejected_before_saving(tmp_path):
     dialog = editor(tmp_path)
     dialog.source_combo.setCurrentIndex(1)

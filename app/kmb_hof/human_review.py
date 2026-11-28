@@ -12,7 +12,8 @@ from typing import Mapping, Sequence
 
 from .models import (FareDataset, RouteFareList, RouteFareListEntry, RouteSelection,
                      RouteView)
-from .fare_data import bound_class, find_route_fare, resolve_view_fares
+from .fare_data import (_normalized_stop_name, _stop_similarity, bound_class,
+                        find_route_fare, resolve_view_fares)
 
 
 class ReviewError(ValueError):
@@ -335,6 +336,68 @@ def _automatic(view: RouteView, government: FareDataset | None, dataset: RouteFa
     return full, boarding, bound, entry, indices, omitted
 
 
+def _partial_source_indices(view: RouteView, entry: RouteFareListEntry,
+                            dataset: RouteFareList, indices: Mapping[str, int]) -> dict[str, int]:
+    """Fill confident ordered matches within a human-selected service only."""
+    served = [seq for seq in view.sequences if seq.record_kind == "stop"]
+    keys = [stop_key(view, i) for i in range(len(served))]
+    result = {i: indices[key] for i, key in enumerate(keys) if key in indices}
+    stops = {stop.stop_id: stop for stop in view.stops}
+    workbook_ids = {seq.stop_id for seq in served}
+    shared = workbook_ids & set(entry.stop_ids)
+    # Mirror automatic alignment's adjacent-platform rule: the later equivalent
+    # platform owns the fare, unless the workbook identifies an exact platform.
+    platforms = []
+    for index, sid in enumerate(entry.stop_ids):
+        stop = dataset.stop_metadata.get(sid)
+        name = ((_normalized_stop_name(stop.name_tc, True), _normalized_stop_name(stop.name_en))
+                if stop else None)
+        if (platforms and name and any(name) and name == platforms[-1][1]
+                and sid not in workbook_ids and entry.stop_ids[platforms[-1][0]] not in workbook_ids):
+            platforms.pop()
+        platforms.append((index, name))
+    scores = {}
+    for ordinal, seq in enumerate(served):
+        if ordinal in result:
+            continue
+        left = stops.get(seq.stop_id)
+        candidates = []
+        for index, _ in platforms:
+            sid = entry.stop_ids[index]
+            right = dataset.stop_metadata.get(sid)
+            score = ((1.0 if seq.stop_id == sid else 0.0) if seq.stop_id in shared else
+                     _stop_similarity(left, right) if left and right else 0.0)
+            if score >= 0.74:
+                candidates.append((score, index))
+        scores[ordinal] = candidates
+    while scores:
+        proposals = []
+        for ordinal, candidates in scores.items():
+            lower = max((index for pos, index in result.items() if pos < ordinal), default=-1)
+            upper = min((index for pos, index in result.items() if pos > ordinal), default=len(entry.stop_ids))
+            choices = sorted((score, index) for score, index in candidates if lower < index < upper)
+            if choices and (len(choices) == 1 or choices[-1][0] - choices[-2][0] >= 0.08 - 1e-9):
+                proposals.append((*choices[-1], ordinal))
+        # Accept only anchors required by the best ordered chain. Comparing it
+        # with each anchor excluded retains ties without letting one unmatched
+        # loop endpoint block an otherwise well-supported run of stops.
+        best_scores = {}
+        for excluded in (None, *range(len(proposals))):
+            totals = []
+            for pos, (score, index, _) in enumerate(proposals):
+                totals.append(0.0 if pos == excluded else score + max(
+                    (totals[prior] for prior in range(pos) if proposals[prior][1] < index), default=0.0))
+            best_scores[excluded] = max(totals, default=0.0)
+        confident = [proposal for pos, proposal in enumerate(proposals)
+                     if best_scores[None] - best_scores[pos] >= 0.08 - 1e-9]
+        if not confident:
+            break
+        for _, index, ordinal in confident:
+            result[ordinal] = index
+            del scores[ordinal]
+    return {keys[ordinal]: index for ordinal, index in result.items()}
+
+
 def _source_indices(view: RouteView, entry: RouteFareListEntry, dataset: RouteFareList,
                     record: RouteReview) -> dict[str, int]:
     if len(entry.fares) not in (len(entry.stop_ids), len(entry.stop_ids) - 1):
@@ -363,7 +426,7 @@ def _source_indices(view: RouteView, entry: RouteFareListEntry, dataset: RouteFa
         # Human anchors override conflicting inferred choices, never the reverse.
         if lower < index < upper:
             result[key] = index
-    return result
+    return _partial_source_indices(view, entry, dataset, result) if len(result) < len(served) else result
 
 
 def _boundary_index(view: RouteView, boundary) -> int | None:

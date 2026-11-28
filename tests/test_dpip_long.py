@@ -65,6 +65,35 @@ def _create_synthetic_templates(tmpdir: Path) -> TemplateAssets:
     return check_template_assets(tmpdir)
 
 
+@pytest.mark.parametrize("renderer", [generate_dpip_long_color, generate_dpip_long_dot])
+@pytest.mark.parametrize(("stop_count", "filenames"), [
+    (1, ["test.png"]),
+    (42, ["test.png", "test_2.png"]),
+    (83, ["test.png", "test_2.png", "test_3.png"]),
+])
+def test_identical_long_pages_encode_once(monkeypatch, tmp_path, renderer, stop_count, filenames):
+    templates = _create_synthetic_templates(tmp_path)
+    lines = tuple(f"stop{i}" for i in range(stop_count))
+    data = DPIPLongInput(lines, lines, {})
+    output_dir = tmp_path / "output"
+    encoded_paths = []
+    real_save = Image.Image.save
+
+    def track_save(image, path, *args, **kwargs):
+        encoded_paths.append(Path(path))
+        return real_save(image, path, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", track_save)
+    results = renderer(data, "test", output_dir, None, templates)
+
+    assert [result.output_path for result in results] == [output_dir / name for name in filenames]
+    assert all(result.status == "complete" and not result.warnings for result in results)
+    contents = [result.output_path.read_bytes() for result in results]
+    assert contents[0].startswith(b"\x89PNG\r\n\x1a\n")
+    assert all(content == contents[0] for content in contents)
+    assert encoded_paths == [output_dir / "test.png"]
+
+
 # DPIPLongInput Tests
 
 def test_dpip_long_input_steps_color():

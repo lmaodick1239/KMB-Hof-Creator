@@ -169,6 +169,84 @@ def test_explicit_source_authorizes_full_fare_when_stops_cannot_be_matched():
     assert effective.boarding_fares == {}
 
 
+def test_selected_source_partial_alignment_uses_order_to_disambiguate_repeated_names():
+    view = replace(route(("a", "b", "c", "d", "e")), stops=(
+        StopRecord("a", name_en="ALPHA"), StopRecord("b", name_en="LOOP STOP"),
+        StopRecord("c", name_en="MIDDLE"), StopRecord("d", name_en="LOOP STOP"),
+        StopRecord("e", name_en="UNRELATED")))
+    selected = source(("v", "w", "x", "y", "z"), ("20", "12", "8", "0"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("ALPHA", "LOOP STOP", "MIDDLE", "LOOP STOP", "OMEGA"))})
+    effective = apply(view, review.RouteReview(view.selection,
+        source_key=review.entry_key(selected)), data).fare_review
+    assert effective.occurrence_fares == {
+        review.stop_key(view, 0): "20", review.stop_key(view, 1): "12",
+        review.stop_key(view, 2): "8", review.stop_key(view, 3): "0"}
+
+
+def test_selected_source_partial_alignment_uses_human_anchors_without_guessing_ties():
+    view = replace(route(("a", "b", "c")), stops=(
+        StopRecord("a", name_en="UNRELATED"), StopRecord("b", name_en="LOOP STOP"),
+        StopRecord("c", name_en="UNKNOWN")))
+    selected = source(("w", "x", "y", "z"), ("20", "12", "5"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("LOOP STOP", "MIDDLE", "LOOP STOP", "OMEGA"))})
+    record = review.RouteReview(view.selection, source_key=review.entry_key(selected))
+    assert apply(view, record, data).fare_review.occurrence_fares == {}
+    anchored = replace(record, stop_indices={review.stop_key(view, 0): 1})
+    effective = apply(view, anchored, data).fare_review
+    assert effective.occurrence_fares == {review.stop_key(view, 0): "12", review.stop_key(view, 1): "5"}
+
+
+def test_selected_source_partial_alignment_does_not_reuse_one_source_for_duplicate_targets():
+    view = replace(route(("a", "b", "c")), stops=(
+        StopRecord("a", name_en="LOOP STOP"), StopRecord("b", name_en="LOOP STOP"),
+        StopRecord("c", name_en="UNRELATED")))
+    selected = source(("w", "x", "y"), ("20", "12"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("LOOP STOP", "MIDDLE", "OMEGA"))})
+    effective = apply(view, review.RouteReview(view.selection,
+        source_key=review.entry_key(selected)), data).fare_review
+    assert effective.occurrence_fares == {}
+
+
+def test_selected_source_partial_alignment_keeps_supported_order_when_loop_endpoint_is_missing():
+    view = replace(route(), stops=(StopRecord("a", name_en="ALPHA"),
+        StopRecord("b", name_en="BETA"), StopRecord("z", name_en="ALPHA")))
+    selected = source(("x", "y", "q"), ("20", "12"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("ALPHA", "BETA", "OMEGA"))})
+    record = review.RouteReview(view.selection, source_key=review.entry_key(selected))
+    assert apply(view, record, data).fare_review.occurrence_fares == {
+        review.stop_key(view, 0): "20", review.stop_key(view, 1): "12"}
+
+
+def test_selected_source_partial_alignment_does_not_choose_between_equal_crossing_matches():
+    view = replace(route(), stops=(StopRecord("a", name_en="ALPHA"),
+        StopRecord("b", name_en="BETA"), StopRecord("z", name_en="UNRELATED")))
+    selected = source(("x", "y", "q"), ("20", "12"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("BETA", "ALPHA", "OMEGA"))})
+    record = review.RouteReview(view.selection, source_key=review.entry_key(selected))
+    assert apply(view, record, data).fare_review.occurrence_fares == {}
+    anchored = replace(record, stop_indices={review.stop_key(view, 1): 0})
+    assert apply(view, anchored, data).fare_review.occurrence_fares == {review.stop_key(view, 1): "20"}
+
+
+@pytest.mark.parametrize("stop_id, expected", [("workbook", "12"), ("x", "20")])
+def test_selected_source_partial_alignment_preserves_equivalent_platform_ownership(stop_id, expected):
+    view = replace(route((stop_id, "unknown")), stops=(
+        StopRecord(stop_id, name_en="LOOP STOP"), StopRecord("unknown", name_en="UNRELATED")))
+    selected = source(("x", "y", "z"), ("20", "12"))
+    data = replace(feed(selected), stop_metadata={sid: StopRecord(sid, name_en=name)
+        for sid, name in zip(selected.stop_ids, ("LOOP STOP", "LOOP STOP", "OMEGA"))})
+    record = review.RouteReview(view.selection, source_key=review.entry_key(selected))
+    effective = apply(view, record, data).fare_review
+    assert effective.occurrence_fares == {review.stop_key(view, 0): expected}
+    unknown = replace(record, fares={review.stop_key(view, 0): None})
+    assert apply(view, unknown, data).fare_review.occurrence_fares == {review.stop_key(view, 0): None}
+
+
 def test_explicit_complete_indices_resolve_identity_even_without_fuzzy_support():
     view = route()
     selected = source(("x", "y", "p", "q"), ("22", "12", "5"), route_id="31P")

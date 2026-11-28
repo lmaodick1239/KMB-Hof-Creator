@@ -1,5 +1,6 @@
 """Image buffers and template files must not outlive a rendering call or page."""
 
+import shutil
 import sys
 import weakref
 from contextlib import closing
@@ -66,6 +67,8 @@ def _is_closed(image):
     if failure != "draw" or family in ("led8", "led6", "8word", "3stop", "5stop", "route", "stop_list")
 ] + [
     (family, "open") for family in ("led8", "led6", "5stop", "route", "color", "dot", "stop_list", "seed")
+] + [
+    (family, "copyfile") for family in ("color", "dot")
 ] + [(family, "convert") for family in ("5stop", "seed")] + [
     (family, "copy") for family in ("route", "color", "dot", "stop_list")
 ])
@@ -115,11 +118,13 @@ def test_rendering_closes_image_buffers_and_files(monkeypatch, tmp_path, assets,
 
     for owner, operation in ((Image, "new"), (Image, "open"), (Image.Image, "copy"), (Image.Image, "convert")):
         monkeypatch.setattr(owner, operation, track(getattr(owner, operation), operation))
-    if failure in ("save", "draw"):
+    if failure in ("save", "draw", "copyfile"):
         def fail_operation(*args, **kwargs):
             raise OSError(f"{failure} failed")
         if failure == "save":
             monkeypatch.setattr(Image.Image, "save", fail_operation)
+        elif failure == "copyfile":
+            monkeypatch.setattr(shutil, "copyfile", fail_operation)
         else:
             monkeypatch.setattr(ImageDraw.ImageDraw, "text", fail_operation)
 
@@ -132,9 +137,14 @@ def test_rendering_closes_image_buffers_and_files(monkeypatch, tmp_path, assets,
         else:
             if failure is None and family != "seed":
                 assert all(result.status == "complete" for result in results)
-            if failure == "save" and family != "seed":
+            if failure in ("save", "copyfile") and family != "seed":
                 assert all(result.status == "failed" for result in results)
-                assert all("save failed" in result.warnings[0] for result in results)
+                assert all(f"{failure} failed" in result.warnings[0] for result in results)
+            if failure == "copyfile":
+                assert len(results) == 1
+                assert results[0].output_path == tmp_path / "output.png"
+                assert results[0].warnings == (f"Failed to render long-{family}: copyfile failed",)
+                assert results[0].output_path.is_file()
 
         if failure != "open":
             assert images
