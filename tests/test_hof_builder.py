@@ -3160,12 +3160,12 @@ def test_invalid_audio_degrades_only_its_field(tmp_path):
 
 
 def test_unexpected_audio_errors_are_not_swallowed(tmp_path, monkeypatch):
-    import app.kmb_hof.hof_builder as builder
+    from app.kmb_hof import audio
 
     def boom(filename, root):
         raise RuntimeError("bug")
 
-    monkeypatch.setattr(builder, "_resolve_audio_filename", boom)
+    monkeypatch.setattr(audio, "_resolve_audio_filename", boom)
     view = _audio_view((StopRecord("S1", name_en="One", audio_tc="a.wav"),))
 
     with pytest.raises(RuntimeError):

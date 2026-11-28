@@ -27,7 +27,7 @@ def test_generated_duplicates_share_entry_and_route_reference(display_system):
 def test_duration_variants_are_numbered_and_reused(monkeypatch, field):
     monkeypatch.setattr(
         "app.kmb_hof.hof_builder._audio_seconds",
-        lambda stop, root, unresolved: tuple(
+        lambda stop, root, unresolved, audio_timings=None: tuple(
             4 if name == field and stop.stop_id == "S1" else 3
             for name in ("ChiSeconds", "EngSeconds", "ManSeconds")
         ),

@@ -58,20 +58,20 @@ def test_shared_stop_audio_is_rendered_and_published_once_for_all_consumers(tmp_
     clip(tmp_path / "audio", "shared.wav", 300)
     stop = StopRecord("S1", name_tc="中環", name_en="CENTRAL", audio_tc="shared.wav", autoskip=True)
     rendered, published = [], []
-    import shutil
-    copy = shutil.copy2
+    import os
+    move = os.replace
 
     def render(**kwargs):
         rendered.append(kwargs["target_path"])
         return assemble_audio(**kwargs)
 
     def publish(src, dst, *args, **kwargs):
-        if ".tmp" in Path(dst).name:
+        if ".staging_" not in str(dst) and Path(dst).suffix == ".wav":
             published.append(src)
-        return copy(src, dst, *args, **kwargs)
+        return move(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(generation, "assemble_audio", render)
-    monkeypatch.setattr(shutil, "copy2", publish)
+    monkeypatch.setattr(os, "replace", publish)
     report = generation.run_generation_multi(
         (view(stops=(stop,)), view("102", (stop,))), FareDataset(), options(tmp_path, {"audio"}), {},
     )

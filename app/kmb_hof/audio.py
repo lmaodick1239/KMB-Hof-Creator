@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+from collections.abc import Iterable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -245,6 +247,44 @@ def _load_cached_segment(path: Path) -> AudioSegment:
                 except OSError:
                     pass
         return segment
+
+
+AudioTiming = tuple[bool, float] | AudioValidationError
+
+
+def prefetch_audio(filenames: Iterable[str], audio_root: Path) -> dict[str, AudioTiming]:
+    """Warm unique sounds with at most four active jobs, retaining only timings.
+
+    Validation failures are returned so HOF construction can report them at each
+    original occurrence without retrying downloads or keeping decoded PCM alive.
+    """
+    unique = dict.fromkeys(name.strip() for name in filenames if name and name.strip())
+    if not unique:
+        return {}
+
+    def prepare(filename: str) -> AudioTiming:
+        try:
+            segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+            return segment is not None, duration
+        except AudioValidationError as exc:
+            return exc.with_traceback(None)
+
+    remaining = iter(unique)
+    timings = {}
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="hof-audio") as pool:
+        pending = {}
+        for _ in range(min(4, len(unique))):
+            name = next(remaining)
+            pending[pool.submit(prepare, name)] = name
+        while pending:
+            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in finished:
+                timings[pending.pop(future)] = future.result()
+            for _ in range(4 - len(pending)):
+                name = next(remaining, None)
+                if name is not None:
+                    pending[pool.submit(prepare, name)] = name
+    return timings
 
 
 def _padded_language_duration_ms(duration_sec: float) -> int:

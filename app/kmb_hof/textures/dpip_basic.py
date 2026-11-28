@@ -265,7 +265,7 @@ def generate_dpip_3stop_item(
             draw_3stop = ImageDraw.Draw(base_3stop)
             draw_3stop.text((14, 164), text=inputChi, font=font_chi, fill="black", anchor="lm")
             draw_3stop.text((21, 463), text=inputEng, font=font_eng, fill="black", anchor="lm")
-            base_3stop.save(str(output_path))
+            base_3stop.save(str(output_path), compress_level=1)
         
         return DPIPItemResult(output_path=output_path, status="complete")
         
@@ -382,7 +382,7 @@ def generate_dpip_5stop_item(
             else:
                 raise eng_exc
         
-        base_5stop.save(str(output_path))
+        base_5stop.save(str(output_path), compress_level=1)
         
         return DPIPItemResult(output_path=output_path, status="complete")
         

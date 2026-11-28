@@ -2486,6 +2486,7 @@ def _publish_valid_items(
     Returns:
         List of GenerationItemResult with published paths
     """
+    import errno
     import os
     import shutil
     
@@ -2514,8 +2515,15 @@ def _publish_valid_items(
             temp_target = target_path.with_name(f"{target_path.name}.{uuid.uuid4().hex}.tmp")
             try:
                 target_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(output_path, temp_target)
-                os.replace(temp_target, target_path)
+                try:
+                    os.replace(output_path, target_path)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    # Staging normally shares the destination filesystem. Keep
+                    # atomic publication if a caller supplies a different mount.
+                    shutil.copy2(output_path, temp_target)
+                    os.replace(temp_target, target_path)
                 published_paths.append(target_path)
                 published_files[output_path] = None
             except OSError as exc:

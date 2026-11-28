@@ -11,7 +11,7 @@ from typing import Literal
 from HOF import HOF_Hanover, create_hof
 from .models import FareDataset, RouteFareList, RouteSelection, RouteView, StopRecord, TerminusRecord, generate_busstop_uuid
 from .fare_data import bound_class as _bound_class, find_route_fare, find_route_fare_list_entry, find_view_fare_entry, resolve_view_fares, terminus_bound, terminus_owned_by
-from .audio import AudioValidationError, _resolve_audio_filename, _load_audio_segment
+from .audio import AudioTiming, AudioValidationError, _resolve_audio_filename, _load_audio_segment, prefetch_audio
 from . import naming
 from .route_data import TerminusIdentityError, disambiguate_termini, terminal_stop
 from .human_review import _boundary_index, stop_key
@@ -336,6 +336,7 @@ def _audio_seconds(
     stop: StopRecord,
     audio_root: Path | None,
     unresolved: list[UnresolvedField],
+    audio_timings: dict[str, AudioTiming] | None = None,
 ) -> tuple[int, int, int]:
     """Match exported WAV slots, preserving zero for unavailable languages."""
     from math import ceil
@@ -352,11 +353,18 @@ def _audio_seconds(
         if not filename:
             continue
         try:
-            segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+            timing = audio_timings.get(filename.strip()) if audio_timings is not None else None
+            if isinstance(timing, AudioValidationError):
+                raise timing
+            if timing is None:
+                segment, duration = _load_audio_segment(_resolve_audio_filename(filename, audio_root))
+                found = segment is not None
+            else:
+                found, duration = timing
         except AudioValidationError as exc:
             reason = str(exc)
         else:
-            if segment is not None:
+            if found:
                 durations[index] = duration
                 available[index] = True
                 continue
@@ -725,13 +733,21 @@ def build_hof_from_route(
             else:
                 source_occurrences.append((stop_id, first_seq, second_seq, first or second or stop_lookup.get(stop_id)))
 
+        audio_timings = prefetch_audio(
+            (filename
+             for view in (dir1_view, dir2_view) if view is not None
+             for stop in view.stops + view.control_stops
+             for filename in (stop.audio_tc, stop.audio_en, stop.audio_pth)),
+            audio_root,
+        ) if audio_root else {}
+
         # Control records have only an autoskip identity; served stops retain arrivals.
         for stop_id, dir1_seq, dir2_seq, stop in source_occurrences:
             if stop is None:
                 warnings.append(f"Stop {stop_id} not found in dataset")
                 continue
 
-            chi_seconds, eng_seconds, man_seconds = _audio_seconds(stop, audio_root, unresolved)
+            chi_seconds, eng_seconds, man_seconds = _audio_seconds(stop, audio_root, unresolved, audio_timings)
 
             outbound_fare = ddu_fares_dir1.get((stop_id, dir1_seq), -1.0)
             inbound_fare = ddu_fares_dir2.get((stop_id, dir2_seq), -1.0)
@@ -846,7 +862,7 @@ def build_hof_from_route(
 
             if welcome_stop is not None:
                 welcome_chi_seconds, welcome_eng_seconds, welcome_man_seconds = _audio_seconds(
-                    welcome_stop, audio_root, unresolved
+                    welcome_stop, audio_root, unresolved, audio_timings
                 )
             else:
                 welcome_chi_seconds = 0
@@ -890,7 +906,7 @@ def build_hof_from_route(
 
             if thankyou_stop is not None:
                 thankyou_chi_seconds, thankyou_eng_seconds, thankyou_man_seconds = _audio_seconds(
-                    thankyou_stop, audio_root, unresolved
+                    thankyou_stop, audio_root, unresolved, audio_timings
                 )
             else:
                 thankyou_chi_seconds = 0

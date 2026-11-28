@@ -807,56 +807,58 @@ $stoplist2
             print(f"Exported to {filename}, all comments have been destroyed.")
     def save_to_db(self, filename: str) -> None:
         database_file = sqlite3.connect(f'{filename}')
-        c = database_file.cursor()
-        c.execute('DROP TABLE IF EXISTS ddu')
-        c.execute('DROP TABLE IF EXISTS stopreporter')
-        c.execute('DROP TABLE IF EXISTS termini')
-        c.execute('DROP TABLE IF EXISTS infosystem')
-        c.execute(f'''CREATE TABLE IF NOT EXISTS ddu (
+        try:
+            with database_file:
+                c = database_file.cursor()
+                # Schema replacement must roll back with the data.
+                c.execute('BEGIN')
+                c.execute('DROP TABLE IF EXISTS ddu')
+                c.execute('DROP TABLE IF EXISTS stopreporter')
+                c.execute('DROP TABLE IF EXISTS termini')
+                c.execute('DROP TABLE IF EXISTS infosystem')
+                c.execute(f'''CREATE TABLE IF NOT EXISTS ddu (
                 RTNO TEXT, Outbound_dir TEXT, Inbound_dir TEXT,
                 Outbound_price REAL, Inbound_price REAL,
                 sectiontimes_Y INTEGER, sectiontimes_Z INTEGER)''')
 
-        c.execute(f'''CREATE TABLE IF NOT EXISTS stopreporter (
+                c.execute(f'''CREATE TABLE IF NOT EXISTS stopreporter (
                 name TEXT, EngDisplay TEXT, ChiSeconds INTEGER,
                 EngSeconds INTEGER,ManSeconds INTEGER, Outbound_sectionfare REAL,
                 Inbound_sectionfare REAL, comment TEXT, busstopID TEXT primary key)''')
-        c.execute(f'''CREATE TABLE IF NOT EXISTS termini (
+                c.execute(f'''CREATE TABLE IF NOT EXISTS termini (
                 allexit BOOL, eric TEXT, destination TEXT, busfull TEXT,
                 flip4 TEXT, flip3 TEXT, flip2 TEXT, flip1 TEXT, RTID TEXT)''')
-        c.execute(f'''CREATE TABLE IF NOT EXISTS infosystem (
+                c.execute(f'''CREATE TABLE IF NOT EXISTS infosystem (
                 single_or_dual_dir BOOL, route TEXT,
                 dir1 TEXT, dir2 TEXT, bustoplist1 TEXT, bustoplist2 TEXT,busstoplist1_withid TEXT,busstoplist2_withid TEXT,
                 trip1_code TEXT, trip2_code TEXT)''')
-        c.execute('DELETE FROM ddu')
-        c.execute('DELETE FROM stopreporter')
-        c.execute('DELETE FROM termini')
-        c.execute('DELETE FROM infosystem')
-        # for i in self.infosystem:
-            # print(i.busstop_list2_class.db_export)
-        # for i in self.stopreporter:
-            # if i.name[:9] == "_DingDong":
-                # print(i._Inbound_sectionfare, i._Outbound_sectionfare,"|",i.Inbound_sectionfare, i.Outbound_sectionfare)
-        c.executemany('INSERT INTO ddu VALUES (?,?,?,?,?,?,?)', [(i.RTNO, i.Outbound_dir, i.Inbound_dir, i.Outbound_price, i.Inbound_price, i.sectiontimes_Y, i.sectiontimes_Z) for i in self.ddu])
-        # c.executemany('INSERT INTO stopreporter VALUES (?,?,?,?,?,?,?,?)', [(i.name, i.EngDisplay, i.ChiSeconds, i.EngSeconds, i.Outbound_sectionfare, i.Inbound_sectionfare, i.comment,i.busstopID) for i in self.stopreporter])
-        for i in self.stopreporter:
-            c.execute('INSERT INTO stopreporter VALUES (?,?,?,?,?,?,?,?,?)', (i.name, i.EngDisplay, i.ChiSeconds, i.EngSeconds, i.ManSeconds, i.Outbound_sectionfare, i.Inbound_sectionfare, i.comment, i.busstopID))
-        c.executemany('INSERT INTO termini VALUES (?,?,?,?,?,?,?,?,?)', [(i.allexit, i.eric, i.destination, i.busfull, i.flip[3] if len(i.flip) > 3 else '', i.flip[2] if len(i.flip) > 2 else '', i.flip[1] if len(i.flip) > 1 else '', i.flip[0] if len(i.flip) > 0 else '', i.RTID) for i in self.termini])
-        c.executemany('INSERT INTO infosystem VALUES (?,?,?,?,?,?,?,?,?,?)', [(i.single_or_dual_dir, i.route, i.direction1, i.direction2, "\n".join(i.busstop_list1_class.db_export), "\n".join(i.busstop_list2_class.db_export), i.busstop_list1_class.db_export_withid, i.busstop_list2_class.db_export_withid, i.trip1_class.ericcode, i.trip2_class.ericcode) for i in self.infosystem])
+                c.execute('DELETE FROM ddu')
+                c.execute('DELETE FROM stopreporter')
+                c.execute('DELETE FROM termini')
+                c.execute('DELETE FROM infosystem')
+                # for i in self.infosystem:
+                    # print(i.busstop_list2_class.db_export)
+                # for i in self.stopreporter:
+                    # if i.name[:9] == "_DingDong":
+                        # print(i._Inbound_sectionfare, i._Outbound_sectionfare,"|",i.Inbound_sectionfare, i.Outbound_sectionfare)
+                c.executemany('INSERT INTO ddu VALUES (?,?,?,?,?,?,?)', [(i.RTNO, i.Outbound_dir, i.Inbound_dir, i.Outbound_price, i.Inbound_price, i.sectiontimes_Y, i.sectiontimes_Z) for i in self.ddu])
+                # c.executemany('INSERT INTO stopreporter VALUES (?,?,?,?,?,?,?,?)', [(i.name, i.EngDisplay, i.ChiSeconds, i.EngSeconds, i.Outbound_sectionfare, i.Inbound_sectionfare, i.comment,i.busstopID) for i in self.stopreporter])
+                c.executemany('INSERT INTO stopreporter VALUES (?,?,?,?,?,?,?,?,?)', [(i.name, i.EngDisplay, i.ChiSeconds, i.EngSeconds, i.ManSeconds, i.Outbound_sectionfare, i.Inbound_sectionfare, i.comment, i.busstopID) for i in self.stopreporter])
+                c.executemany('INSERT INTO termini VALUES (?,?,?,?,?,?,?,?,?)', [(i.allexit, i.eric, i.destination, i.busfull, i.flip[3] if len(i.flip) > 3 else '', i.flip[2] if len(i.flip) > 2 else '', i.flip[1] if len(i.flip) > 1 else '', i.flip[0] if len(i.flip) > 0 else '', i.RTID) for i in self.termini])
+                c.executemany('INSERT INTO infosystem VALUES (?,?,?,?,?,?,?,?,?,?)', [(i.single_or_dual_dir, i.route, i.direction1, i.direction2, "\n".join(i.busstop_list1_class.db_export), "\n".join(i.busstop_list2_class.db_export), i.busstop_list1_class.db_export_withid, i.busstop_list2_class.db_export_withid, i.trip1_class.ericcode, i.trip2_class.ericcode) for i in self.infosystem])
 
-        c.execute('DROP TABLE IF EXISTS project_settings')
-        c.execute('''CREATE TABLE IF NOT EXISTS project_settings (
+                c.execute('DROP TABLE IF EXISTS project_settings')
+                c.execute('''CREATE TABLE IF NOT EXISTS project_settings (
                 key TEXT PRIMARY KEY, value TEXT)''')
-        hof_type = 'Gorba' if isinstance(self, HOF_Gorba) else 'Hanover'
-        c.executemany('INSERT INTO project_settings VALUES (?, ?)', [
-            ('hof_type', hof_type),
-            ('name', self.name),
-            ('servicetrip', self.servicetrip),
-            ('handrail_flag', '1' if getattr(self, 'handrail_flag', True) else '0'),
-        ])
-
-        database_file.commit()
-        database_file.close()
+                hof_type = 'Gorba' if isinstance(self, HOF_Gorba) else 'Hanover'
+                c.executemany('INSERT INTO project_settings VALUES (?, ?)', [
+                    ('hof_type', hof_type),
+                    ('name', self.name),
+                    ('servicetrip', self.servicetrip),
+                    ('handrail_flag', '1' if getattr(self, 'handrail_flag', True) else '0'),
+                ])
+        finally:
+            database_file.close()
 
         print(f"Saved to {filename}")
 

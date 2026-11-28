@@ -1,6 +1,7 @@
 """Tests for generation orchestration and manifest publishing."""
 
 import json
+import os
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -2120,14 +2121,14 @@ def test_failed_publication_is_not_reported_as_current_output(
     assert previous.exists()
     previous_bytes = previous.read_bytes()
 
-    real_copy = shutil.copy2
+    real_replace = os.replace
 
-    def failing_copy(src, dst, *args, **kw):
+    def failing_replace(src, dst, *args, **kw):
         if "Central Ferry Pier" in str(dst):
             raise OSError("disk full")
-        return real_copy(src, dst, *args, **kw)
+        return real_replace(src, dst, *args, **kw)
 
-    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    monkeypatch.setattr(os, "replace", failing_replace)
     report = run_generation(**kwargs)
 
     failed = [i for i in report.items if i.item_key.startswith("S001:")]
@@ -2182,7 +2183,7 @@ def test_single_route_manifest_items_have_no_route_keys(
     assert rows and all(set(r) == {"family", "item_key", "status", "output_paths", "output_hashes", "warnings"} for r in rows)
 
 
-def test_partial_copy_failure_downgrades_item_and_flags_inconsistent_set(
+def test_partial_publication_failure_downgrades_item_and_flags_inconsistent_set(
     temp_project_dir, temp_audio_dir, temp_asset_dir, sample_route_view, sample_fare_dataset, workbook_metadata, monkeypatch
 ):
     from app.kmb_hof import generation
@@ -2196,15 +2197,15 @@ def test_partial_copy_failure_downgrades_item_and_flags_inconsistent_set(
             p.write_bytes(b"x")
         return [GenerationItemResult("hof", "101", "complete", paths, ())]
 
-    real_copy = shutil.copy2
+    real_replace = os.replace
 
-    def failing_copy(src, dst, *args, **kw):
-        if ".db." in Path(dst).name:
+    def failing_replace(src, dst, *args, **kw):
+        if Path(dst).suffix == ".db":
             raise OSError("db locked")
-        return real_copy(src, dst, *args, **kw)
+        return real_replace(src, dst, *args, **kw)
 
     monkeypatch.setattr(generation, "_run_hof_family", fake_hof)
-    monkeypatch.setattr(shutil, "copy2", failing_copy)
+    monkeypatch.setattr(os, "replace", failing_replace)
     options = GenerationOptions(
         display_system="Hanover",
         families=frozenset({"hof"}),

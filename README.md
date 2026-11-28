@@ -152,9 +152,11 @@ The application requires a KMB route/stop workbook in Excel format:
 3. Review unresolved fields if prompted
 4. Check manifest JSON for detailed results
 
+Large 3-stop and 5-stop DPIP PNGs use fast lossless compression. Their pixels are unchanged, but the files can be larger than with standard PNG compression.
+
 ### Sound Cache
 
-Audio caching is automatic. Downloaded source files persist across application restarts, and decoded clips are stored as lossless PCM WAVs shared by HOF timing checks and announcement generation. Repeated runs avoid downloading and decoding unchanged clips; source WAVs use their existing fast read path. Replacing or editing a local source invalidates its decoded cache. Cache writes are atomic, and an unavailable decoded cache falls back to reading the source normally.
+Audio caching is automatic. HOF generation prepares each unique sound once, with up to four clips processed concurrently, and reuses the resulting timings. Downloaded source files persist across application restarts, and decoded clips are stored as lossless PCM WAVs shared by HOF timing checks and announcement generation. Repeated runs avoid downloading and decoding unchanged clips; source WAVs use their existing fast read path. Replacing or editing a local source invalidates its decoded cache. Cache writes are atomic, and an unavailable decoded cache falls back to reading the source normally.
 
 Default cache locations:
 
