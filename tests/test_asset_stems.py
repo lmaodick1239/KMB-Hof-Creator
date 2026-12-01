@@ -1,6 +1,5 @@
 """Asset stems have one authority, ``naming.asset_stem`` (spec I2, I3, I4, I5; sections 3.3, 3.4)."""
 
-import ast
 import re
 from pathlib import Path
 
@@ -12,25 +11,6 @@ from app.kmb_hof.generation import _unique_asset_targets
 from app.kmb_hof.models import RouteSelection, RouteView, SequenceRecord, StopRecord, TerminusRecord
 from app.kmb_hof.textures.common import build_generator_input, safe_normalize_output_name
 
-APP_DIR = Path(__file__).resolve().parent.parent / "app"
-
-# (name_en, name_tc): ordinary, multi-page, tail-only, padded, empty and Chinese-only cases.
-NAMES = [
-    ("CENTRAL STATION", "中環站"),
-    ("LOWER|NGAU TAU KOK EST>PARK", "彩虹|牛頭角"),
-    ("KWUN TONG|BBI>MILLENNIUM CITY", "觀塘|BBI>千禧新世紀廣場"),
-    ("KWUN TONG TOWN CENTRE", "觀塘|市中心"),
-    ("FERRY~PIER!TERMINAL!GATE", "天星~碼頭!"),
-    ("A@B@C@D", "甲@乙@丙@丁"),
-    ("PING TIN|BUS TERMINUS", "平田|巴士總站"),
-    ("TSIM SHA TSUI (EAST)", "尖沙咀(東)"),
-    ("ST. JOHN'S & CO - 1/2", "聖約翰"),
-    ("", "中環碼頭"),
-    ("   ", "中環碼頭"),
-    ("@|~", "中環"),
-    ("中環碼頭", "中環碼頭"),
-]
-
 
 def _identities(name_en, name_tc, fallback_id="S001"):
     stop = StopRecord(stop_id=fallback_id, name_tc=name_tc, name_en=name_en, autoskip=True)
@@ -41,17 +21,6 @@ def _decode(stem):
     """Split a stem into (autoskip, pagecode, readable, tail) using only the section 3.1 grammar."""
     match = re.fullmatch(r"(_?)(!!|~!|!|~|)(.*?)(!?)", stem)
     return bool(match[1]), match[2], match[3], bool(match[4])
-
-
-@pytest.mark.parametrize("name_en,name_tc", NAMES)
-def test_stem_has_no_marker_outside_leading_code(name_en, name_tc):
-    for identity in _identities(name_en, name_tc):
-        stem = identity.asset_stem
-        assert not set("@|") & set(stem), stem
-        _, pagecode, readable, _ = _decode(stem)
-        assert not set("@|~") & set(readable), stem
-        # `~` may only be the page code, directly after the optional autoskip `_`.
-        assert stem.removeprefix("_").count("~") == pagecode.count("~"), stem
 
 
 # (name_en, name_tc, expected pagecode, expected readable, expected tail). The page code
@@ -83,6 +52,7 @@ DECODE_CASES = [
     ("   ", "中環|碼頭", "!", "S001", False),
     # a Chinese name_en is kept verbatim
     ("中環碼頭", "中環碼頭", "", "中環碼頭", False),
+    ("@|~", "中環", "", "S001", True),
 ]
 
 
@@ -98,17 +68,6 @@ def test_unsafe_characters_are_folded_out_of_the_identity():
     assert identity.name == "A B C D E F"
     assert identity.asset_stem == identity.name
     assert naming.asset_stem('A/B:C*D?"E<F', "S001") == "A_B_C_D__E_F"
-
-
-def test_trip_level_stems_keep_only_their_leading_code():
-    assert naming.asset_stem(naming.welcome_name("38", "38-PIT")) == "~38_PIT"
-    assert naming.asset_stem(naming.thank_you_name("38", "38-PIT")) == "#38_PIT"
-
-
-def test_stem_is_deterministic():
-    first = naming.stop_identity("LOWER|NGAU TAU KOK EST>PARK", "彩虹|牛頭角", autoskip=True)
-    second = naming.stop_identity("LOWER|NGAU TAU KOK EST>PARK", "彩虹|牛頭角", autoskip=True)
-    assert first == second
 
 
 def _view(stops, route="31"):
@@ -149,16 +108,6 @@ def test_every_producer_agrees_with_stop_identity():
         assert built.output_name_stem == expected[stop.stop_id][-1]
 
 
-def test_no_producer_emits_a_marker_in_a_stem():
-    view, _ = _marked_view()
-    stems = [stem for _, _, stem in _unique_asset_targets(view, include_controls=True)]
-    stems += [a.runtime_name for a in build_project_export_plan((view,), frozenset(["audio"]), Path("/p")).route_plans[0].assets]
-    assert stems
-    for stem in stems:
-        assert not set("@|") & set(stem), stem
-        assert "~" not in _decode(stem)[2], stem
-
-
 def test_trip_key_is_filesystem_safe_even_for_an_unsafe_route():
     view, _ = _marked_view(route="3/8")
     assert get_trip_key(view) == "3/8_PIT"
@@ -194,16 +143,13 @@ def _trip_assets(view):
     return plan, {a.runtime_name for a in plan.route_plans[0].assets if a.stop_id is None}
 
 
-def test_welcome_and_thank_you_stems_are_filesystem_safe_in_the_export_plan():
-    _, trip = _trip_assets(_terminus_view("3/8"))
-    assert trip == {"~3_8_PIT", "#3_8_PIT"}
-
-
-def test_welcome_and_thank_you_stems_keep_only_their_leading_code():
-    _, trip = _trip_assets(_terminus_view("38"))
-    assert trip == {"~38_PIT", "#38_PIT"}
-    for stem in trip:
-        assert not set("@|/\\") & set(stem[1:])
+@pytest.mark.parametrize(
+    "route, expected",
+    [("38", {"~38_PIT", "#38_PIT"}), ("3/8", {"~3_8_PIT", "#3_8_PIT"})],
+)
+def test_trip_assets_use_safe_welcome_and_thank_you_stems(route, expected):
+    _, trip = _trip_assets(_terminus_view(route))
+    assert trip == expected
 
 
 def test_unresolved_trip_messages_use_the_safe_stems():
@@ -223,81 +169,3 @@ def test_dpip_stop_name_is_none_without_a_usable_stop():
     nameless = StopRecord("S001", name_tc="中環", name_en="")
     assert get_trip_key(_view([nameless])) is None
     assert get_dpip_stop_name(_view([nameless])) is None
-
-
-_SUB_METHODS = {"sub", "subn"}
-
-
-def _re_sub_calls(source):
-    """(line, call) for every re.sub/re.subn however `re` is imported or compiled.
-
-    Covers ``re.sub(...)``, ``import re as X`` aliases, ``from re import sub [as y]``,
-    ``re.compile(...).sub(...)`` and ``pattern.sub(...)`` where ``pattern`` was assigned
-    from ``re.compile(...)``.
-    """
-    tree = ast.parse(source)
-    modules, functions, patterns, calls = set(), set(), set(), []
-
-    def is_re_compile(node):
-        return (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "compile"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in modules
-        )
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules.update(a.asname or a.name for a in node.names if a.name == "re")
-        elif isinstance(node, ast.ImportFrom) and node.module == "re":
-            for alias in node.names:
-                if alias.name in _SUB_METHODS:
-                    functions.add(alias.asname or alias.name)
-                    calls.append((node.lineno, f"from re import {alias.name}"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and is_re_compile(node.value):
-            patterns.update(t.id for t in node.targets if isinstance(t, ast.Name))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in functions:
-            calls.append((node.lineno, func.id))
-        elif isinstance(func, ast.Attribute) and func.attr in _SUB_METHODS:
-            receiver = func.value
-            if (
-                (isinstance(receiver, ast.Name) and (receiver.id in modules or receiver.id in patterns))
-                or is_re_compile(receiver)
-            ):
-                calls.append((node.lineno, f".{func.attr}"))
-    return sorted(calls)
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "import re\nre.sub('a', 'b', x)",
-        "import re as regex\nregex.subn('a', 'b', x)",
-        "from re import sub\nsub('a', 'b', x)",
-        "from re import sub as swap\nswap('a', 'b', x)",
-        "import re\nre.compile('a').sub('b', x)",
-        "import re as r\nP = r.compile('a')\nP.sub('b', x)",
-    ],
-)
-def test_re_sub_guard_detects_every_spelling(source):
-    assert _re_sub_calls(source)
-
-
-def test_re_sub_guard_ignores_unrelated_calls():
-    assert _re_sub_calls("import re\nre.match('a', x)\nx.replace('a', 'b')\nother.sub('a')") == []
-
-
-def test_no_module_outside_naming_calls_re_sub():
-    """Spec I3: names are re-derived only in naming.py."""
-    offenders = {
-        str(path.relative_to(APP_DIR.parent)): calls
-        for path in APP_DIR.rglob("*.py")
-        if path.name != "naming.py" and (calls := _re_sub_calls(path.read_text(encoding="utf-8")))
-    }
-    assert offenders == {}

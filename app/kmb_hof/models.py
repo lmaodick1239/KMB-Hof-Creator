@@ -24,6 +24,10 @@ class StopRecord:
     s2: str = ""
     autoskip: bool = False
 
+    def __post_init__(self) -> None:
+        if len(self.name_pth) > len(self.name_tc):
+            object.__setattr__(self, "name_tc", self.name_pth)
+
 
 @dataclass(frozen=True)
 class FareRecord:

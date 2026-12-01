@@ -1,11 +1,5 @@
-"""Focused tests for HOF encoder import and behavior.
+"""Route code encoding for Hanover and Gorba displays."""
 
-Tests the root-level HOF.py module that provides ericcode and gorbacode
-encoding for route identifiers, verifying it can be imported and used
-by the hof_builder module.
-"""
-
-import pytest
 from HOF import ericcode, gorbacode
 
 
@@ -86,27 +80,3 @@ class TestGorbaCodeEncoder:
         g1 = gorbacode('101', 1)
         g2 = gorbacode('101-1')
         assert g1 == g2
-
-
-class TestHOFEncoderImport:
-    """Test that HOF module can be imported by hof_builder."""
-    
-    def test_import_from_hof_builder(self):
-        """hof_builder can import HOF classes."""
-        from app.kmb_hof.hof_builder import HOF_Hanover
-        assert HOF_Hanover is not None
-    
-    def test_create_hof_available(self):
-        """create_hof function is available from HOF module."""
-        from HOF import create_hof
-        assert callable(create_hof)
-    
-    def test_hof_hanover_class_available(self):
-        """HOF_Hanover class is available from HOF module."""
-        from HOF import HOF_Hanover
-        assert HOF_Hanover is not None
-        
-        # Can instantiate
-        hof = HOF_Hanover(name="Test", servicetrip="Not In Service")
-        assert hof.name == "Test"
-        assert hof.servicetrip == "Not In Service"

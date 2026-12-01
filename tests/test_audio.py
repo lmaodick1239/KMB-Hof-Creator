@@ -253,7 +253,7 @@ def test_language_padding_preserves_rounding_and_one_second_gap(
         target_path=tmp_path / "combined.wav",
     )
     audio = AudioSegment.from_wav(str(result.output_path))
-    english_start = 1000 + canton_slot_ms
+    english_start = 2000 + canton_slot_ms
     mandarin_start = english_start + 5000
 
     assert len(audio) == mandarin_start + 1800
@@ -267,6 +267,39 @@ def test_language_padding_preserves_rounding_and_one_second_gap(
     assert audio[english_start + 2301:mandarin_start - 1].rms == 0
     assert audio[mandarin_start:mandarin_start + 100].rms > 0
     assert audio[-100:].rms > 0
+
+
+@pytest.mark.parametrize(
+    ("english_file", "expected_ms", "status", "missing_files"),
+    [
+        ("empty.wav", 8800, "complete", ()),
+        ("", 7800, "complete", ()),
+        ("missing.wav", 7800, "partial", ("missing.wav",)),
+        ("corrupt.wav", 7800, "partial", ("corrupt.wav",)),
+    ],
+)
+def test_english_head_padding_depends_on_clip_availability(
+    tmp_path, english_file, expected_ms, status, missing_files
+):
+    from pydub.generators import Sine
+
+    for language, duration in (("tc", 1500), ("empty", 0), ("pth", 1800)):
+        Sine(440).to_audio_segment(duration=duration).export(
+            str(tmp_path / f"{language}.wav"), format="wav"
+        )
+    (tmp_path / "corrupt.wav").write_bytes(b"invalid audio")
+    result = assemble_audio(
+        "tc.wav", english_file, "pth.wav", tmp_path,
+        target_path=tmp_path / "combined.wav",
+    )
+    audio = AudioSegment.from_wav(str(result.output_path))
+
+    assert len(audio) == expected_ms
+    assert audio[2501:expected_ms - 1801].rms == 0
+    assert audio[expected_ms - 1800:expected_ms - 1700].rms > 0
+    assert result.english_duration_sec == 0.0
+    assert result.status == status
+    assert result.missing_files == missing_files
 
 
 def test_assemble_audio_duration_calculation():
@@ -287,11 +320,12 @@ def test_assemble_audio_duration_calculation():
         output_seg = AudioSegment.from_wav(str(result.output_path))
         total_ms = len(output_seg)
         
-        # 1000ms lead + 3000ms CHI + 4000ms ENG + 1000ms PTH lead + 1800ms PTH.
+        # 1000ms lead + 3000ms CHI + 1000ms ENG lead + 4000ms ENG
+        # + 1000ms PTH lead + 1800ms PTH.
         # CHI/ENG include fractional-second rounding and one extra second.
 
         # Allow some tolerance for encoding/decoding
-        assert 10700 < total_ms < 10900
+        assert 11700 < total_ms < 11900
 
 
 def test_assemble_audio_missing_cantonese():

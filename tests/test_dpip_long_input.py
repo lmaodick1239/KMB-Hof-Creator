@@ -3,7 +3,7 @@
 import pytest
 
 from app.kmb_hof.models import RouteSelection, RouteView, SequenceRecord, StopRecord
-from app.kmb_hof.textures.dpip_long_input import DPIPLongInput, build_long_input
+from app.kmb_hof.textures.dpip_long_input import build_long_input
 
 
 def _view(names):
@@ -44,18 +44,6 @@ def test_roll_boundary_has_family_specific_offsets():
     assert [data.page_count(family) for family in ("color", "dot", "stop_list")] == [2, 1, 2]
 
 
-def test_raw_limit_and_effective_counts_are_distinct():
-    data = DPIPLongInput(("-",) + ("A",) * 99 + ("=",), (), {})
-    assert [data.page_count(family) for family in ("color", "dot", "stop_list")] == [1, 1, 1]
-
-
-def test_second_roll_rows_count_towards_raw_limit():
-    data = build_long_input(_view([f"Stop {i}" for i in range(87)]))
-    assert len(data.lines) == 101
-    assert data.lines[78:84] == (".",) * 6
-    assert data.page_count("stop_list") == 1
-
-
 @pytest.mark.parametrize("stops, raw, pages", [
     (37, 40, (1, 1, 1)), (38, 46, (2, 1, 2)),
     (72, 80, (2, 2, 2)), (73, 87, (2, 2, 3)),
@@ -65,14 +53,9 @@ def test_second_roll_rows_count_towards_raw_limit():
 def test_page_counts_follow_reference_rows_not_served_stop_thresholds(stops, raw, pages):
     data = build_long_input(_view([f"Stop {i}" for i in range(stops)]))
     assert len(data.lines) == raw
+    if stops > 72:
+        assert data.lines[78:84] == (".",) * 6
     assert tuple(data.page_count(family) for family in ("color", "dot", "stop_list")) == pages
-
-
-def test_revisited_stops_are_not_deduplicated_by_id():
-    data = build_long_input(_view(["A", "B"] * 21))
-    assert len(data.effective_stops) == 42
-    assert data.lines.count("A") == data.lines.count("B") == 21
-    assert [data.page_count(family) for family in ("color", "dot", "stop_list")] == [2, 2, 2]
 
 
 def test_control_records_and_missing_translations_keep_line_positions():
@@ -130,6 +113,9 @@ def test_callers_write_reference_pages_for_repeated_occurrences(tmp_path):
     fonts = FontAssets(font, font)
     templates = check_template_assets(Path(__file__).parent / "fixtures" / "test_assets")
     view = _view(["A", "B"] * 21)
+    data = build_long_input(view)
+    assert len(data.effective_stops) == 42
+    assert data.lines.count("A") == data.lines.count("B") == 21
     for run in (_run_dpip_long_color_family, _run_dpip_long_dot_family, _run_dpip_long_stop_list_family):
         result, = run(view, fonts, templates, tmp_path)
         assert result.status == "complete", result.warnings

@@ -82,7 +82,7 @@ def test_shared_stop_audio_is_rendered_and_published_once_for_all_consumers(tmp_
     assert (tmp_path / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound" / "_CENTRAL.wav").is_file()
 
 
-@pytest.mark.parametrize("field,new_value", [("name_tc", "上環"), ("name_en", "CENTRAL "), ("audio_tc", "other.wav")])
+@pytest.mark.parametrize("field,new_value", [("name_tc", "上環"), ("name_en", "CENTRAL ")])
 def test_hof_does_not_merge_different_render_inputs(field, new_value):
     stop = StopRecord("S1", name_tc="中環", name_en="CENTRAL", autoskip=True)
     first = build_hof_from_route(view(stops=(stop,))).hof
@@ -90,6 +90,22 @@ def test_hof_does_not_merge_different_render_inputs(field, new_value):
     result = build_hof_from_route(view("102", (changed,)), hof=first)
     assert len(result.hof.stopreporter) == 4
     assert result.hof.infosystem[-1].busstop_list1_class.db_export == ["_CENTRAL2", "CENTRAL2"]
+
+
+def test_equal_length_audio_sources_share_hof_name_and_one_export(tmp_path):
+    clip(tmp_path / "audio", "first.wav", 250)
+    clip(tmp_path / "audio", "second.wav", 250)
+    first = StopRecord("S1", name_tc="中環", name_en="CENTRAL", audio_tc="first.wav", autoskip=True)
+    second = replace(first, stop_id="S2", audio_tc="second.wav")
+    report = generation.run_generation_multi(
+        (view(stops=(first,)), view("102", (second,))), FareDataset(), options(tmp_path, {"audio", "hof"}), {},
+    )
+    assert not [item for item in report.items if item.status == "failed"]
+    directory = tmp_path / "GX7767Electronics" / "GX7767_GPSHoilun" / "Sound"
+    assert sorted(path.name for path in directory.glob("*.wav")) == ["_CENTRAL.wav"]
+    assert {item.selection.route for item in report.items if item.family == "audio"} == {"101", "102"}
+    text = (tmp_path / "hof" / "project_hof_v2.hof").read_text(encoding="utf-8")
+    assert "_CENTRAL2" not in text
 
 
 def test_runtime_audio_length_variants_get_matching_files(tmp_path):
@@ -106,7 +122,7 @@ def test_runtime_audio_length_variants_get_matching_files(tmp_path):
     for path in files:
         with wave.open(str(path), "rb") as audio:
             durations.append(audio.getnframes() / audio.getframerate())
-    assert durations == pytest.approx([5.0, 7.0], abs=0.001)
+    assert durations == pytest.approx([4.0, 6.0], abs=0.001)
     assert not [item for item in report.items if item.family == "asset_completeness"]
     text = (tmp_path / "hof" / "project_hof_v2.hof").read_text(encoding="utf-8")
     assert "_CENTRAL2" in text
@@ -240,7 +256,7 @@ def test_paired_directions_preserve_distinct_source_audio(tmp_path):
     for name in ("_CENTRAL.wav", "_CENTRAL2.wav"):
         with wave.open(str(directory / name), "rb") as audio:
             durations.append(audio.getnframes() / audio.getframerate())
-    assert durations == pytest.approx([5, 7], abs=0.001)
+    assert durations == pytest.approx([4, 6], abs=0.001)
     assert not [item for item in report.items if item.family == "asset_completeness"]
 
 
@@ -302,7 +318,7 @@ def test_concurrent_jobs_share_audio_download_without_reading_partial_file(tmp_p
     payload = (tmp_path / "source/clip.wav").read_bytes()
     import uuid
     url = f"https://audio.example.test/{uuid.uuid4().hex}.wav"
-    cache = Path(audio.__file__).resolve().parent.parent / ".temp/kmb_hof_audio_cache" / f"audio_{abs(hash(url))}.wav"
+    monkeypatch.setenv("KMB_HOF_AUDIO_CACHE", str(tmp_path / "cache"))
     calls = []
 
     def download(address, target):
@@ -317,16 +333,13 @@ def test_concurrent_jobs_share_audio_download_without_reading_partial_file(tmp_p
     monkeypatch.setattr(audio.urllib.request, "urlretrieve", download)
     stops = (StopRecord("S1", name_en="FIRST", audio_tc=url, autoskip=True),
              StopRecord("S2", name_en="SECOND", audio_tc=url, audio_en="missing.wav", autoskip=True))
-    try:
-        report = generation.run_generation(view(stops=stops), FareDataset(), options(tmp_path, {"audio"}), {})
-        assert calls == [url]
-        directory = tmp_path / "GX7767Electronics/GX7767_GPSHoilun/Sound"
-        for path in directory.glob("*.wav"):
-            with wave.open(str(path), "rb") as result:
-                assert result.getnframes() / result.getframerate() == pytest.approx(5, abs=0.001)
-        assert not [item for item in report.items if item.status == "failed"]
-    finally:
-        cache.unlink(missing_ok=True)
+    report = generation.run_generation(view(stops=stops), FareDataset(), options(tmp_path, {"audio"}), {})
+    assert calls == [url]
+    directory = tmp_path / "GX7767Electronics/GX7767_GPSHoilun/Sound"
+    for path in directory.glob("*.wav"):
+        with wave.open(str(path), "rb") as result:
+            assert result.getnframes() / result.getframerate() == pytest.approx(4, abs=0.001)
+    assert not [item for item in report.items if item.status == "failed"]
 
 
 

@@ -1,13 +1,7 @@
-"""Tests for the three remaining HOF builder conformance gaps.
-
-Gap 1: Directional slot normalization - outbound/Y/O/1 → direction 1, inbound/Z/I/2 → direction 2
-Gap 2: Opposite-view fare resolution - resolve actual fares instead of -1.0
-Gap 3: Terminus filtering by direction - each direction list gets only its applicable termini
-"""
+"""Direction slots, paired fares, and announcement ownership in built HOFs."""
 
 import pytest
 
-from HOF import HOF_Hanover
 from app.kmb_hof.hof_builder import build_hof_from_route
 from app.kmb_hof.models import (
     FareDataset,
@@ -15,140 +9,41 @@ from app.kmb_hof.models import (
     RouteFareRecord,
     RouteSelection,
     RouteView,
+    SectionBoundary,
     SequenceRecord,
     StopRecord,
     TerminusRecord,
 )
 
 
-def test_directional_slot_normalization_inbound_first():
-    """Gap 1: When route_view is inbound/Z and opposite_view is outbound/Y,
-    the builder must normalize so Y occupies direction 1 and Z occupies direction 2,
-    regardless of which view is passed first."""
-    
-    # Create inbound view (Z)
-    inbound_stops = (
-        StopRecord(stop_id="S003", name_en="End", name_tc="末"),
-        StopRecord(stop_id="S002", name_en="Middle", name_tc="中"),
-        StopRecord(stop_id="S001", name_en="Start", name_tc="始"),
+@pytest.mark.parametrize("out_bound, in_bound", [("Y", "Z"), ("O", "I"), ("1", "2")])
+@pytest.mark.parametrize("inbound_first", [False, True], ids=["outbound-first", "inbound-first"])
+def test_direction_slots_follow_bounds_regardless_of_input_order(out_bound, in_bound, inbound_first):
+    stops = (StopRecord("S1", name_en="Start"), StopRecord("S2", name_en="Middle"), StopRecord("S3", name_en="End"))
+    outbound = RouteView(
+        RouteSelection("101", out_bound, "bus"), stops=stops,
+        sequences=tuple(SequenceRecord("101", out_bound, "bus", n, stop.stop_id) for n, stop in enumerate(stops, 1)),
+        section_boundaries=(SectionBoundary("OUT1", 998, 2, "$5", "101"), SectionBoundary("OUT2", 999, 3, "$6", "101")),
     )
-    inbound_sequences = (
-        SequenceRecord("101", "Z", "bus", 1, "S003", record_kind="stop"),
-        SequenceRecord("101", "Z", "bus", 2, "S002", record_kind="stop"),
-        SequenceRecord("101", "Z", "bus", 3, "S001", record_kind="stop"),
+    inbound = RouteView(
+        RouteSelection("101", in_bound, "bus"), stops=stops,
+        sequences=tuple(SequenceRecord("101", in_bound, "bus", n, stop.stop_id) for n, stop in enumerate(reversed(stops), 1)),
+        section_boundaries=(SectionBoundary("IN1", 998, 2, "$7", "101"),),
     )
-    inbound_view = RouteView(
-        selection=RouteSelection("101", "Z", "bus"),
-        stops=inbound_stops,
-        sequences=inbound_sequences
-    )
-    
-    # Create outbound view (Y)
-    outbound_stops = (
-        StopRecord(stop_id="S001", name_en="Start", name_tc="始"),
-        StopRecord(stop_id="S002", name_en="Middle", name_tc="中"),
-        StopRecord(stop_id="S003", name_en="End", name_tc="末"),
-    )
-    outbound_sequences = (
-        SequenceRecord("101", "Y", "bus", 1, "S001", record_kind="stop"),
-        SequenceRecord("101", "Y", "bus", 2, "S002", record_kind="stop"),
-        SequenceRecord("101", "Y", "bus", 3, "S003", record_kind="stop"),
-    )
-    outbound_view = RouteView(
-        selection=RouteSelection("101", "Y", "bus"),
-        stops=outbound_stops,
-        sequences=outbound_sequences
-    )
-    
-    # Termini with direction codes
-    termini = (
-        TerminusRecord(code="101-Y", route="101", destination="End", busfull="", flip_pages=()),
-        TerminusRecord(code="101-Z", route="101", destination="Start", busfull="", flip_pages=()),
-    )
-    
-    # Pass inbound (Z) as route_view, outbound (Y) as opposite_view
-    # The builder should normalize: Y → dir1, Z → dir2
-    result = build_hof_from_route(
-        route_view=inbound_view,
-        opposite_view=outbound_view,
-        termini=termini
-    )
-    
-    hof = result.hof
-    
-    # Direction 1 (busstop_list1) should contain outbound/Y stops in Y order
-    # Direction 2 (busstop_list2) should contain inbound/Z stops in Z order
-    infosys = hof.infosystem[0]
-    
-    # Extract actual stop names (ignoring autoskip/PHTH expansion for this test)
-    dir1_names = [name for name in infosys.busstop_list1_class._busstops if not name.startswith('_') and not name.startswith('~') and not name.startswith('#')]
-    dir2_names = [name for name in infosys.busstop_list2_class._busstops if not name.startswith('_') and not name.startswith('~') and not name.startswith('#')]
-    
-    # Direction 1 should have outbound order: Start, Middle, End
-    assert "Start" in dir1_names
-    assert "End" in dir1_names
-    assert dir1_names.index("Start") < dir1_names.index("End")
-    
-    # Direction 2 should have inbound order: End, Middle, Start
-    assert "End" in dir2_names
-    assert "Start" in dir2_names
-    assert dir2_names.index("End") < dir2_names.index("Start")
-    
-    # DDU labels should match: Y=End, Z=Start
-    ddu = hof.ddu[0]
-    assert ddu.Outbound_dir == "End"  # Y direction terminal
-    assert ddu.Inbound_dir == "Start"  # Z direction terminal
+    termini = tuple(TerminusRecord(f"101-{bound}", "101", dest) for bound, dest in [(out_bound, "End"), (in_bound, "Start")])
+    first, second = (inbound, outbound) if inbound_first else (outbound, inbound)
+    hof = build_hof_from_route(first, opposite_view=second, termini=termini).hof
+    info, ddu = hof.infosystem[0], hof.ddu[0]
 
-
-def test_directional_slot_normalization_with_o_i_bounds():
-    """Gap 1: Bound normalization should work with O/I bounds as well as Y/Z."""
-    
-    # Create views with O/I bounds
-    outbound_stops = (
-        StopRecord(stop_id="S001", name_en="Alpha", name_tc="甲"),
-        StopRecord(stop_id="S002", name_en="Beta", name_tc="乙"),
-    )
-    outbound_sequences = (
-        SequenceRecord("202", "O", "bus", 1, "S001", record_kind="stop"),
-        SequenceRecord("202", "O", "bus", 2, "S002", record_kind="stop"),
-    )
-    outbound_view = RouteView(
-        selection=RouteSelection("202", "O", "bus"),
-        stops=outbound_stops,
-        sequences=outbound_sequences
-    )
-    
-    inbound_stops = (
-        StopRecord(stop_id="S002", name_en="Beta", name_tc="乙"),
-        StopRecord(stop_id="S001", name_en="Alpha", name_tc="甲"),
-    )
-    inbound_sequences = (
-        SequenceRecord("202", "I", "bus", 1, "S002", record_kind="stop"),
-        SequenceRecord("202", "I", "bus", 2, "S001", record_kind="stop"),
-    )
-    inbound_view = RouteView(
-        selection=RouteSelection("202", "I", "bus"),
-        stops=inbound_stops,
-        sequences=inbound_sequences
-    )
-    
-    # Pass I as route_view, O as opposite_view
-    # Should normalize: O → dir1, I → dir2
-    result = build_hof_from_route(
-        route_view=inbound_view,
-        opposite_view=outbound_view,
-        termini=()
-    )
-    
-    infosys = result.hof.infosystem[0]
-    dir1_names = [name for name in infosys.busstop_list1_class._busstops if not name.startswith('_') and not name.startswith('~') and not name.startswith('#')]
-    dir2_names = [name for name in infosys.busstop_list2_class._busstops if not name.startswith('_') and not name.startswith('~') and not name.startswith('#')]
-    
-    # Direction 1 should have O order: Alpha, Beta
-    assert dir1_names.index("Alpha") < dir1_names.index("Beta")
-    
-    # Direction 2 should have I order: Beta, Alpha
-    assert dir2_names.index("Beta") < dir2_names.index("Alpha")
+    assert info.busstop_list1_class._busstops == [f"~101_{out_bound}", "Start", "Middle", "End", f"#101_{out_bound}"]
+    assert info.busstop_list2_class._busstops == [f"~101_{in_bound}", "End", "Middle", "Start", f"#101_{in_bound}"]
+    assert (info.direction1, info.direction2) == ("End", "Start")
+    assert (ddu.Outbound_dir, ddu.Inbound_dir) == ("End", "Start")
+    assert (ddu.sectiontimes_Y, ddu.sectiontimes_Z) == (2, 1)
+    by_id = {stop.busstopID: stop.name for stop in hof.stopreporter}
+    for stop_list in (info.busstop_list1_class, info.busstop_list2_class):
+        assert len(stop_list._busstops) == len(stop_list.bustops_withid)
+        assert [by_id[stop_id] for stop_id in stop_list.bustops_withid] == stop_list._busstops
 
 
 def test_opposite_view_stopreporter_fare_resolution():

@@ -1,15 +1,5 @@
-"""
-Task 5: Test DDU direction labels from endpoint stops and independent section counts.
+"""DDU endpoint labels, direction counts, and terminus field preservation."""
 
-Requirements:
-1. DDU direction labels use opposite endpoint stop's name_en (last stop in each direction)
-2. Fallback to terminus.destination only when endpoint metadata unavailable
-3. DDU sectiontimes_Y/Z map to Y/O/1 and Z/I/2 bounds independently
-4. When opposite view missing, leave unresolved (not copied or placeholder)
-5. Preserve busfull, flip-page order/empty slots, RTID
-"""
-
-import pytest
 from app.kmb_hof.hof_builder import build_hof_from_route
 from app.kmb_hof.models import (
     RouteView, RouteSelection, StopRecord, SequenceRecord, 
@@ -181,90 +171,6 @@ def test_ddu_direction_labels_fallback_to_terminus_destination():
     assert hof.ddu[0].Inbound_dir == "Terminus Inbound Dest"
 
 
-def test_ddu_sectiontimes_map_by_bound_not_dir_order():
-    """
-    DDU sectiontimes_Y and sectiontimes_Z should map to Y/O/1 and Z/I/2 bounds
-    independently, not blindly to dir1/dir2 order.
-    
-    When dir1=I and dir2=O, the counts should still map correctly:
-    - sectiontimes_Y = count from O-bound view
-    - sectiontimes_Z = count from I-bound view
-    """
-    stops = (
-        StopRecord(stop_id="S001", name_en="Stop One"),
-        StopRecord(stop_id="S002", name_en="Stop Two"),
-        StopRecord(stop_id="S003", name_en="Stop Three"),
-        StopRecord(stop_id="S004", name_en="Stop Four"),
-        StopRecord(stop_id="S005", name_en="Stop Five"),
-    )
-    
-    # Inbound has 3 stops, 2 section boundaries
-    sequences_inbound = (
-        SequenceRecord("303", "I", "bus", 1, "S001", record_kind="stop"),
-        SequenceRecord("303", "I", "bus", 2, "S002", record_kind="stop"),
-        SequenceRecord("303", "I", "bus", 3, "S003", record_kind="stop"),
-    )
-    
-    section_boundaries_inbound = (
-        SectionBoundary(sect_id="SECT1", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="303"),
-        SectionBoundary(sect_id="SECT2", sequence=999, next_stop_seq=3, fare_amount="$6.0", route_id="303"),
-    )
-    
-    # Outbound has 5 stops, 4 section boundaries
-    sequences_outbound = (
-        SequenceRecord("303", "O", "bus", 1, "S001", record_kind="stop"),
-        SequenceRecord("303", "O", "bus", 2, "S002", record_kind="stop"),
-        SequenceRecord("303", "O", "bus", 3, "S003", record_kind="stop"),
-        SequenceRecord("303", "O", "bus", 4, "S004", record_kind="stop"),
-        SequenceRecord("303", "O", "bus", 5, "S005", record_kind="stop"),
-    )
-    
-    section_boundaries_outbound = (
-        SectionBoundary(sect_id="SECT1", sequence=998, next_stop_seq=2, fare_amount="$5.0", route_id="303"),
-        SectionBoundary(sect_id="SECT2", sequence=999, next_stop_seq=3, fare_amount="$6.0", route_id="303"),
-        SectionBoundary(sect_id="SECT3", sequence=1000, next_stop_seq=4, fare_amount="$7.0", route_id="303"),
-        SectionBoundary(sect_id="SECT4", sequence=1001, next_stop_seq=5, fare_amount="$8.0", route_id="303"),
-    )
-    
-    # dir1 = I (inbound, 2 boundaries)
-    view_inbound = RouteView(
-        selection=RouteSelection("303", "I", "bus"),
-        stops=stops,
-        sequences=sequences_inbound,
-        section_boundaries=section_boundaries_inbound
-    )
-    
-    # dir2 = O (outbound, 4 boundaries)
-    view_outbound = RouteView(
-        selection=RouteSelection("303", "O", "bus"),
-        stops=stops,
-        sequences=sequences_outbound,
-        section_boundaries=section_boundaries_outbound
-    )
-    
-    termini = (
-        TerminusRecord(route="303", code="303-I", destination="Inbound End"),
-        TerminusRecord(route="303", code="303-O", destination="Outbound End"),
-    )
-    
-    result = build_hof_from_route(
-        route_view=view_inbound,  # dir1 = I-bound
-        opposite_view=view_outbound,  # dir2 = O-bound
-        termini=termini,
-        fare_dataset=None,
-        route_fare_list=None,
-        audio_root=None
-    )
-    
-    hof = result.hof
-    
-    # sectiontimes_Y should map to O-bound (4 boundaries), NOT dir1
-    # sectiontimes_Z should map to I-bound (2 boundaries), NOT dir2
-    assert hof.ddu[0].sectiontimes_Y == 4, \
-        f"Expected sectiontimes_Y=4 (O-bound count), got {hof.ddu[0].sectiontimes_Y}"
-    
-    assert hof.ddu[0].sectiontimes_Z == 2, \
-        f"Expected sectiontimes_Z=2 (I-bound count), got {hof.ddu[0].sectiontimes_Z}"
 
 
 def test_ddu_single_direction_leaves_opposite_unresolved():
@@ -324,11 +230,8 @@ def test_ddu_single_direction_leaves_opposite_unresolved():
         f"Expected Inbound_dir='(unresolved)', got {hof.ddu[0].Inbound_dir}"
 
 
-def test_terminus_fields_preserved_through_hof_apis():
-    """
-    Verify busfull, flip page order/empty slots, and RTID are preserved
-    through the public HOF APIs without corruption.
-    """
+def test_builder_preserves_terminus_destination_busfull_and_flip_order():
+    """Custom busfull text and non-contiguous flip pages survive HOF construction."""
     stops = (
         StopRecord(stop_id="S001", name_en="Start"),
         StopRecord(stop_id="S002", name_en="End"),

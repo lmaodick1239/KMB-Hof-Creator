@@ -305,7 +305,8 @@ def assemble_audio(
     Timing shared with HOF language durations:
     - 1000ms leading silence
     - Cantonese and English slots: ceil(clip milliseconds / 1000) + 1 second each
-    - Available Mandarin clip: 1000ms head padding, without trailing padding
+    - Available English and Mandarin clips: 1000ms head padding
+    - Mandarin clip has no trailing padding
     - Legacy +4 dB gain operations (these do not add milliseconds)
     
     Inserts silence for missing language clips, marks result partial.
@@ -339,6 +340,7 @@ def assemble_audio(
     canton_seg, canton_dur = _load_audio_segment(canton_path)
     english_seg, english_dur = _load_audio_segment(english_path)
     mandarin_seg, mandarin_dur = _load_audio_segment(mandarin_path)
+    english_head_ms = 1000 if english_seg is not None else 0
     mandarin_head_ms = 1000 if mandarin_seg is not None else 0
     
     # Track missing files
@@ -367,6 +369,7 @@ def assemble_audio(
     # Create silence segments
     leading_silence = AudioSegment.silent(duration=1000)  # 1000ms lead
     canton_inter_silence = AudioSegment.silent(duration=int(canton_silence_ms))
+    english_leading_silence = AudioSegment.silent(duration=english_head_ms)
     english_inter_silence = AudioSegment.silent(duration=int(english_silence_ms))
     mandarin_leading_silence = AudioSegment.silent(duration=mandarin_head_ms)
     
@@ -376,6 +379,7 @@ def assemble_audio(
             leading_silence
             + canton_seg + 4
             + canton_inter_silence
+            + english_leading_silence
             + english_seg + 4
             + english_inter_silence
             + mandarin_leading_silence

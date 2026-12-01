@@ -458,7 +458,7 @@ $ls_stopreporter
 
         @property
         def Outbound_sectionfare(self) -> float | str:
-            return float(self._Outbound_sectionfare.strip('$')) if self._Outbound_sectionfare.lstrip("$").replace(".","").isnumeric() else self._name if "dingdong" not in self._name.lower() else "SectionFare"
+            return float(self._Outbound_sectionfare.strip('$')) if self._Outbound_sectionfare.lstrip("$").replace(".","").isnumeric() else "SectionFare" if self._comment == "SectionFare" or "dingdong" in self._name.lower() else self._name
 
         @Outbound_sectionfare.setter
         def Outbound_sectionfare(self, value: float) -> None:
@@ -466,7 +466,7 @@ $ls_stopreporter
 
         @property
         def Inbound_sectionfare(self) -> float | str:
-            return float(self._Inbound_sectionfare.strip('$')) if self._Inbound_sectionfare.lstrip("$").replace(".","").isnumeric() else self._name if "dingdong" not in self._name.lower() else "SectionFare"
+            return float(self._Inbound_sectionfare.strip('$')) if self._Inbound_sectionfare.lstrip("$").replace(".","").isnumeric() else "SectionFare" if self._comment == "SectionFare" or "dingdong" in self._name.lower() else self._name
 
         @Inbound_sectionfare.setter
         def Inbound_sectionfare(self, value: float) -> None:

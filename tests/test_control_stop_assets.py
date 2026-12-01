@@ -78,7 +78,15 @@ def test_control_texture_files_follow_normal_stop_paging(tmp_path, kind, text, s
 
 
 def test_audio_writes_only_autoskip_files_and_completeness_agrees(tmp_path):
+    from dataclasses import replace
+
     view = control_view("annotation", 2)
+    plain = StopRecord("PLAIN", name_en="Plain", autoskip=False)
+    view = replace(
+        view,
+        stops=view.stops + (plain,),
+        sequences=view.sequences + (SequenceRecord("1", "O", "1", 2, plain.stop_id),),
+    )
     results = generation._run_audio_family(view, tmp_path, tmp_path)
     assert all(r.status == "complete" for r in results)
     assert {p.name for r in results for p in r.output_paths} == {"_Stop.wav", "_!Control.wav"}

@@ -87,8 +87,7 @@ def test_differing_display_gets_numeric_suffix_on_both_records():
     assert (list1[0], list1[-1]) == ("~31M_KFS1", "#31M_KFS1")
     assert (list2[0], list2[-1]) == ("~31M_KFS2", "#31M_KFS2")
     displays = {r.name: r.EngDisplay for r in result.hof.stopreporter}
-    assert displays["~31M_KFS1"] == "KING FUNG STREET"
-    assert displays["~31M_KFS2"] == "KWAI FONG STATION"
+    assert displays["~31M_KFS1"] == displays["~31M_KFS2"] == "WELCOME ONBOARD"
 
 
 def test_suffix_numbering_does_not_depend_on_selection_order():

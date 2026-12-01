@@ -1513,8 +1513,13 @@ def _collect_family(family, runner, route_view, args, kwargs):
         for stop, name, stem in targets:
             asset_family = {"audio": "Sound", "led8": "mon", "led6": "6mon", "dpip_8word": "8_words_chi"}[family]
             base = runtime_asset_path(asset_family, stem, root)
+            render_stop = stop
             if family == "audio":
-                inputs = (stop.audio_tc, stop.audio_en, stop.audio_pth)
+                # Resolved HOF aliases use the canonical recording as well as its name.
+                source = next((binding.audio_source for binding in _ASSET_BINDINGS.get()
+                               if binding.runtime_name == name and binding.audio_source is not None), stop)
+                render_stop = replace(stop, audio_tc=source.audio_tc, audio_en=source.audio_en, audio_pth=source.audio_pth)
+                inputs = (render_stop.audio_tc, render_stop.audio_en, render_stop.audio_pth)
                 pages = [1]
             elif family in {"led8", "led6"}:
                 lead, text = _led_pages(stop.name_tc, family == "led6")
@@ -1525,7 +1530,7 @@ def _collect_family(family, runner, route_view, args, kwargs):
                 pages = range(1, len(dpip_8word_pages(name, stop.name_tc.replace("~", ""))) + 1)
             jobs.add(AssetJob(family, f"{stop.stop_id}:{name}", inputs,
                               tuple(_page_path(base, page) for page in pages), route_view.selection,
-                              partial(_render_stop_asset, family, stop, name, stem, fonts, templates, audio_root, root)))
+                              partial(_render_stop_asset, family, render_stop, name, stem, fonts, templates, audio_root, root)))
     else:
         paths = [path for _, _, path in _expected_assets(route_view, frozenset({family}), root, True)]
         if family in {"dpip_3stop", "dpip_5stop"}:

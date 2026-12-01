@@ -157,58 +157,6 @@ def test_workbook_name_en_preserves_at_symbol(sample_route_view, sample_fare_dat
     assert wan_chai_stop.EngDisplay == "Wan Chai @ Test"
 
 
-def test_synthetic_terminus_names_use_tilde_and_hash():
-    """Test that synthetic terminus names use ~route_terminus-code and #route_terminus-code."""
-    # Create route with terminus that has empty displays
-    stops = (StopRecord(stop_id="S001", name_en="Test Stop", autoskip=True),)
-    sequences = (SequenceRecord("999", "Y", "bus", 1, "S001", record_kind="stop"),)
-    termini = (
-        TerminusRecord(
-            code="999-Y",
-            route="999",
-            destination="Test Dest",
-            busfull="",
-            flip_pages=(),
-            welcome_display="",  # Empty means synthetic
-            thank_you_display=""
-        ),
-    )
-
-    route_view = RouteView(
-        selection=RouteSelection("999", "Y", "bus"),
-        stops=stops,
-        sequences=sequences,
-        termini=termini
-    )
-
-    result = build_hof_from_route(
-        route_view=route_view,
-        termini=termini,
-        display_system="Hanover"
-    )
-
-    # Should have 4 stopreporter records: autoskip + ordinary + welcome + thank-you
-    assert len(result.hof.stopreporter) == 4
-
-    # Find welcome and thank-you records
-    welcome_rec = [s for s in result.hof.stopreporter if s.name.startswith("~")][0]
-    thankyou_rec = [s for s in result.hof.stopreporter if s.name.startswith("#")][0]
-
-    # Verify synthetic names follow pattern ~<route>_<terminus-code> and #<route>_<terminus-code>
-    assert welcome_rec.name == "~999_Y"
-    assert thankyou_rec.name == "#999_Y"
-
-    # When workbook display is empty, synthetic name is used as EngDisplay fallback
-    assert welcome_rec.EngDisplay == "~999_Y"
-    assert thankyou_rec.EngDisplay == "#999_Y"
-
-    # Should have unresolved warnings for missing displays
-    welcome_unresolved = [u for u in result.unresolved if u.field_name == "welcome_display"]
-    thankyou_unresolved = [u for u in result.unresolved if u.field_name == "thank_you_display"]
-    assert len(welcome_unresolved) == 1
-    assert len(thankyou_unresolved) == 1
-
-
 def test_each_queued_route_gets_ddu_and_infosystem_records(sample_route_view, sample_fare_dataset):
     """Test that each route gets DDU and infosystem records."""
     result = build_hof_from_route(
@@ -303,86 +251,6 @@ def test_generated_db_contains_hof_tables_and_records(sample_route_view, sample_
         assert any(".db" in str(p) for result in results for p in result.output_paths)
 
         conn.close()
-
-
-def test_hof_v1_export_creates_file(sample_route_view, sample_fare_dataset):
-    """Test that export_hof creates v1 format file."""
-    result = build_hof_from_route(
-        route_view=sample_route_view,
-        termini=sample_route_view.termini,
-        fare_dataset=sample_fare_dataset,
-        display_system="Hanover"
-    )
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        v1_path = Path(tmpdir) / "test_v1.hof"
-
-        # Export through HOF.py API
-        result.hof.export_hof(str(v1_path))
-
-        # Verify file was created
-        assert v1_path.exists()
-        assert v1_path.stat().st_size > 0
-
-
-def test_hof_v2_export_creates_file(sample_route_view, sample_fare_dataset):
-    """Test that export_hof_v2 creates v2 format file."""
-    result = build_hof_from_route(
-        route_view=sample_route_view,
-        termini=sample_route_view.termini,
-        fare_dataset=sample_fare_dataset,
-        display_system="Hanover"
-    )
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        v2_path = Path(tmpdir) / "test_v2.hof"
-
-        # Export through HOF.py API
-        result.hof.export_hof_v2(str(v2_path))
-
-        # Verify file was created
-        assert v2_path.exists()
-        assert v2_path.stat().st_size > 0
-
-
-def test_workbook_display_values_preserved_verbatim():
-    """Test that workbook-derived display values are preserved exactly, including @ symbol."""
-    stops = (StopRecord(stop_id="S001", name_en="Test Stop"),)
-    sequences = (SequenceRecord("101R", "Y", "bus", 1, "S001", record_kind="stop"),)
-    termini = (
-        TerminusRecord(
-            code="101R-Y",
-            route="101R",
-            destination="Test Dest",
-            busfull="",
-            flip_pages=(),
-            welcome_display="Welcome @ KMB",  # Contains @ symbol
-            thank_you_display="Thank You @ Service"  # Contains @ symbol
-        ),
-    )
-
-    route_view = RouteView(
-        selection=RouteSelection("101R", "Y", "bus"),
-        stops=stops,
-        sequences=sequences,
-        termini=termini
-    )
-
-    result = build_hof_from_route(
-        route_view=route_view,
-        termini=termini,
-        display_system="Hanover"
-    )
-
-    # Find welcome and thank-you records
-    welcome_rec = [s for s in result.hof.stopreporter if s.name.startswith("~")][0]
-    thankyou_rec = [s for s in result.hof.stopreporter if s.name.startswith("#")][0]
-
-    # Verify @ symbol is preserved verbatim in EngDisplay
-    assert "@" in welcome_rec.EngDisplay
-    assert welcome_rec.EngDisplay == "Welcome @ KMB"
-    assert "@" in thankyou_rec.EngDisplay
-    assert thankyou_rec.EngDisplay == "Thank You @ Service"
 
 
 def test_v2_parser_handles_end_tag_before_active_parsing():
@@ -650,3 +518,52 @@ def test_run_generation_multi_accumulates_hof_records():
         assert route_ids == ["201", "202"]
 
         conn.close()
+
+
+@pytest.mark.parametrize(
+    "welcome, thankyou, expected_welcome, missing_welcome",
+    [
+        ("", "", "~999_Y", True),
+        ("Welcome @ KMB", "Thank You @ Service", "Welcome @ KMB", False),
+        ("Test Dest", "Test Dest", "WELCOME ONBOARD", False),
+    ],
+    ids=["missing-display", "custom-welcome", "destination-as-display"],
+)
+def test_announcement_names_displays_and_missing_welcome(welcome, thankyou, expected_welcome, missing_welcome):
+    terminus = TerminusRecord(
+        code="999-Y", route="999", destination="Test Dest",
+        welcome_display=welcome, thank_you_display=thankyou,
+    )
+    view = RouteView(
+        selection=RouteSelection("999", "Y", "bus"),
+        stops=(StopRecord("S001", name_en="Test Stop", autoskip=True),),
+        sequences=(SequenceRecord("999", "Y", "bus", 1, "S001"),),
+        termini=(terminus,),
+    )
+    result = build_hof_from_route(view, termini=view.termini)
+    by_name = {record.name: record for record in result.hof.stopreporter}
+
+    assert set(by_name) == {"_Test Stop", "Test Stop", "~999_Y", "#999_Y"}
+    assert by_name["~999_Y"].EngDisplay == expected_welcome
+    assert by_name["#999_Y"].EngDisplay == "THANK YOU@FOR TRAVELLING"
+    fields = [item.field_name for item in result.unresolved]
+    assert fields.count("welcome_display") == int(missing_welcome)
+    assert "thank_you_display" not in fields
+
+
+@pytest.mark.parametrize("export_method", ["export_hof", "export_hof_v2"], ids=["v1", "v2"])
+def test_hof_export_preserves_stop_displays_and_fares(tmp_path, sample_route_view, sample_fare_dataset, export_method):
+    original = build_hof_from_route(
+        sample_route_view, termini=sample_route_view.termini, fare_dataset=sample_fare_dataset,
+    ).hof
+    path = tmp_path / "route.hof"
+    getattr(original, export_method)(str(path))
+    reloaded = HOF_Hanover()
+    reloaded.load_from_hof(str(path))
+
+    def payload(hof):
+        return [(stop.name, stop.EngDisplay, stop.Outbound_sectionfare, stop.Inbound_sectionfare)
+                for stop in hof.stopreporter]
+
+    assert payload(reloaded) == payload(original)
+    assert [ddu.RTNO for ddu in reloaded.ddu] == ["101R"]

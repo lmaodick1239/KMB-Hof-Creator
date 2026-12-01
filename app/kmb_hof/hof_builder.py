@@ -34,6 +34,7 @@ class HOFAssetBinding:
     stop: StopRecord
     source_name: str
     runtime_name: str
+    audio_source: StopRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -378,7 +379,7 @@ def _audio_seconds(
 
     slots_ms = [
         1000 + _padded_language_duration_ms(durations[0]),
-        _padded_language_duration_ms(durations[1]),
+        (1000 if available[1] else 0) + _padded_language_duration_ms(durations[1]),
         (1000 if available[2] else 0) + ceil(durations[2] * 1000),
     ]
     seconds = [0, 0, 0]
@@ -718,6 +719,11 @@ def build_hof_from_route(
             for seq in dir1_view.sequences + (dir2_view.sequences if dir2_view else ())
             if seq.record_kind in ("section", "annotation")
         }
+        section_ids = {
+            seq.stop_id
+            for view in (dir1_view, dir2_view) if view is not None
+            for seq in view.sequences if seq.record_kind == "section"
+        }
         direction_stops = {
             1: {stop.stop_id: stop for stop in dir1_view.stops + dir1_view.control_stops},
             2: {stop.stop_id: stop for stop in dir2_view.stops + dir2_view.control_stops} if dir2_view else {},
@@ -767,7 +773,7 @@ def build_hof_from_route(
                     ManSeconds=man_seconds,
                     Outbound_sectionfare=out_fare,
                     Inbound_sectionfare=in_fare,
-                    comment="",
+                    comment="SectionFare" if stop_id in section_ids else "",
                     provided_id=generate_busstop_uuid(
                         name=identity.name,
                         eng_display=eng_display,
@@ -775,7 +781,12 @@ def build_hof_from_route(
                     )
                 )
                 record = hof.stopreporter[-1]
-                record._asset_inputs = (stop.name_tc, stop.name_en, stop.audio_tc, stop.audio_en, stop.audio_pth)
+                record._asset_inputs = (stop.name_tc, stop.name_en)
+                record._audio_source = stop
+                directions = {index for index, sequence in enumerate((dir1_seq, dir2_seq)) if sequence is not None}
+                if dir2_view is None and _bound_class(output_bound) == "inbound":
+                    directions = {1}
+                record._fare_directions = frozenset(directions)
                 for source_view, sequence in ((dir1_view, dir1_seq), (dir2_view, dir2_seq)):
                     if source_view is not None and sequence is not None:
                         pending_bindings.append((source_view.selection, stop, identity.name, record.busstopID))
@@ -1224,7 +1235,9 @@ def build_hof_from_route(
         used_names = {stop.name for stop in hof.stopreporter[:stopreporter_mark]}
         canonical = {}
         replacements = {}
+        resolved_audio = {}
         retained = []
+        fare_updates = []
         for index, stop in enumerate(hof.stopreporter):
             base_name = getattr(stop, '_dedup_base_name', stop.name)
             prefix = base_name[:len(base_name) - len(base_name.lstrip('_!~'))]
@@ -1233,27 +1246,42 @@ def build_hof_from_route(
                 base_name if not stop.EngDisplay or stop.comment in ('Welcome', 'Thank You') else None,
                 'dingdong' in base_name.lower(),
                 stop.ChiSeconds, stop.EngSeconds, stop.ManSeconds,
-                stop._raw_Outbound_sectionfare, stop._raw_Inbound_sectionfare,
                 stop.comment,
                 getattr(stop, '_asset_inputs', None),
             )
-            existing = canonical.get(key)
+            fares = [stop._raw_Outbound_sectionfare, stop._raw_Inbound_sectionfare]
+            directions = getattr(stop, '_fare_directions', frozenset({0, 1}))
+            candidates = canonical.setdefault(key, [])
             if index < stopreporter_mark:
-                canonical.setdefault(key, stop)
+                state = [stop, fares, directions]
+                candidates.append(state)
+                fare_updates.append(state)
                 continue
-            if existing is None:
+            state = next((candidate for candidate in candidates if all(
+                candidate[1][direction] == fares[direction]
+                for direction in candidate[2] & directions
+            )), None)
+            if state is None:
                 stop._dedup_base_name = base_name
                 candidate = base_name
                 number = 2
                 while candidate in used_names or (candidate != base_name and candidate in reserved_names):
-                    candidate = f'{base_name}{number}'
+                    stem, tail = (base_name[:-1], '!') if base_name.endswith('!') else (base_name, '')
+                    candidate = f'{stem}{number}{tail}'
                     number += 1
                 stop.name = candidate
                 used_names.add(candidate)
-                canonical[key] = stop
+                state = [stop, fares, directions]
+                candidates.append(state)
+                fare_updates.append(state)
                 retained.append(stop)
-                existing = stop
+            else:
+                for direction in directions:
+                    state[1][direction] = fares[direction]
+                state[2] = state[2] | directions
+            existing = state[0]
             replacements[stop.busstopID] = (existing.name, existing.busstopID)
+            resolved_audio[stop.busstopID] = getattr(existing, '_audio_source', None)
 
         for info in hof.infosystem[infosystem_mark:]:
             for stop_list in (info.busstop_list1_class, info.busstop_list2_class):
@@ -1264,6 +1292,9 @@ def build_hof_from_route(
                 stop_list.busstops = [name for name, _ in resolved]
                 stop_list.bustops_withid = [stop_id for _, stop_id in resolved]
         hof.stopreporter[stopreporter_mark:] = retained
+        for record, fares, directions in fare_updates:
+            record.Outbound_sectionfare, record.Inbound_sectionfare = fares
+            record._fare_directions = directions
     except BaseException:
         del hof.termini[termini_mark:]
         del hof.stopreporter[stopreporter_mark:]
@@ -1276,7 +1307,7 @@ def build_hof_from_route(
         unresolved=tuple(unresolved),
         warnings=tuple(warnings),
         asset_bindings=tuple(
-            HOFAssetBinding(selection, stop, source_name, replacements[source_id][0])
+            HOFAssetBinding(selection, stop, source_name, replacements[source_id][0], resolved_audio[source_id])
             for selection, stop, source_name, source_id in pending_bindings
             if source_id in replacements
         ),
