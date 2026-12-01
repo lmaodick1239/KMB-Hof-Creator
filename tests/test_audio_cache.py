@@ -75,16 +75,14 @@ def test_url_extension_fallback_preserves_query_and_fragment(tmp_path, monkeypat
     "https://[invalid/clip.mp3",
     "https://example.com：443/clip.mp3",
 ])
-def test_malformed_url_is_reported_as_audio_validation_error(tmp_path, url):
-    with pytest.raises(audio.AudioValidationError, match="Invalid audio URL"):
-        audio._resolve_audio_filename(url, tmp_path)
-
-
-def test_malformed_url_records_unresolved_hof_timing(tmp_path):
+def test_malformed_url_is_reported_by_resolution_and_hof_timing(tmp_path, url):
     from app.kmb_hof.hof_builder import _audio_seconds
     from app.kmb_hof.models import StopRecord
 
-    stop = StopRecord("S1", name_en="Test", audio_tc="https://[invalid/clip.mp3")
+    with pytest.raises(audio.AudioValidationError, match="Invalid audio URL"):
+        audio._resolve_audio_filename(url, tmp_path)
+
+    stop = StopRecord("S1", name_en="Test", audio_tc=url)
     unresolved = []
     assert _audio_seconds(stop, tmp_path, unresolved) == (0, 0, 0)
     assert len(unresolved) == 1
@@ -124,22 +122,31 @@ def test_failed_download_is_not_reused(tmp_path, monkeypatch, isolated_cache):
     assert result.read_bytes() == b"complete"
 
 
-def test_decoded_clip_is_reused_without_ffmpeg(monkeypatch):
-    source = FIXTURES / "audio_canton.mp3"
+def test_decoded_cache_reuses_pcm_until_source_identity_changes(tmp_path, monkeypatch):
+    source = tmp_path / "clip.mp3"
+    shutil.copyfile(FIXTURES / "audio_canton.mp3", source)
     first, duration = audio._load_audio_segment(source)
     assert first is not None
+    assert duration == pytest.approx(1.5, abs=0.05)
 
     def no_process(*args, **kwargs):
         raise AssertionError("cached clips must not launch FFmpeg or ffprobe")
 
-    monkeypatch.setattr(subprocess, "Popen", no_process)
-    second, cached_duration = audio._load_audio_segment(source)
+    with monkeypatch.context() as cached:
+        cached.setattr(subprocess, "Popen", no_process)
+        second, cached_duration = audio._load_audio_segment(source)
     assert second is not None
     assert cached_duration == duration
     assert second.raw_data == first.raw_data
     assert (second.frame_rate, second.channels, second.sample_width) == (
         first.frame_rate, first.channels, first.sample_width,
     )
+
+    shutil.copyfile(FIXTURES / "audio_english.mp3", source)
+    changed, changed_duration = audio._load_audio_segment(source)
+    assert changed is not None
+    assert changed_duration == pytest.approx(2.3, abs=0.05)
+    assert first.raw_data != changed.raw_data
 
 
 def test_decoded_cache_survives_app_restart():
@@ -170,41 +177,22 @@ print(duration, hashlib.sha256(segment.raw_data).hexdigest())
     assert outputs[0] == outputs[1]
 
 
-def test_changed_source_invalidates_decoded_cache(tmp_path):
-    source = tmp_path / "clip.mp3"
-    shutil.copyfile(FIXTURES / "audio_canton.mp3", source)
-    first, first_duration = audio._load_audio_segment(source)
-    shutil.copyfile(FIXTURES / "audio_english.mp3", source)
-    second, second_duration = audio._load_audio_segment(source)
-    assert first is not None and second is not None
-    assert first_duration == pytest.approx(1.5, abs=0.05)
-    assert second_duration == pytest.approx(2.3, abs=0.05)
-    assert first.raw_data != second.raw_data
-
-
-def test_corrupt_decoded_cache_is_rebuilt(isolated_cache):
+def test_corrupt_and_truncated_decoded_cache_are_rebuilt(isolated_cache):
     source = FIXTURES / "audio_canton.mp3"
     first, duration = audio._load_audio_segment(source)
+    assert first is not None
     cached = list(isolated_cache.rglob("*.wav"))
     assert len(cached) == 1
-    cached[0].write_bytes(b"broken wav")
-    second, cached_duration = audio._load_audio_segment(source)
-    assert second is not None and first is not None
-    assert cached_duration == duration
-    assert second.raw_data == first.raw_data
-    assert AudioSegment.from_wav(cached[0]).raw_data == first.raw_data
-
-
-def test_truncated_decoded_cache_is_rebuilt(isolated_cache):
-    source = FIXTURES / "audio_canton.mp3"
-    first, duration = audio._load_audio_segment(source)
-    cached, = isolated_cache.rglob("*.wav")
+    cached, = cached
     payload = cached.read_bytes()
-    cached.write_bytes(payload[:len(payload) // 2])
-    second, cached_duration = audio._load_audio_segment(source)
-    assert second is not None
-    assert cached_duration == duration
-    assert second.raw_data == first.raw_data
+
+    for damaged in (b"broken wav", payload[:len(payload) // 2]):
+        cached.write_bytes(damaged)
+        second, cached_duration = audio._load_audio_segment(source)
+        assert second is not None
+        assert cached_duration == duration
+        assert second.raw_data == first.raw_data
+        assert AudioSegment.from_wav(cached).raw_data == first.raw_data
 
 
 def test_unwritable_decode_cache_does_not_hide_valid_audio(tmp_path, monkeypatch):

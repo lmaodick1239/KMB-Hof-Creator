@@ -86,11 +86,14 @@ def test_no_record_preserves_original_view_and_model_defaults(tmp_path):
     assert review.review_manifest(view) == {}
 
 
-def test_manual_values_replace_populated_automatic_values_exactly():
+def test_manual_values_replace_automatic_values_and_restore_only_the_target_override(tmp_path):
     view = route()
     record = review.RouteReview(view.selection,
         {"full_fare": "0", review.stop_key(view, 1): "4.85"})
-    result = apply(view, record, feed(source()))
+    path = tmp_path / "review.json"
+    review.save_reviews(path, review.ReviewDocument("book", (record,)))
+    saved = review.load_reviews(path).routes[0]
+    result = apply(view, saved, feed(source()))
     effective = result.fare_review
     assert effective.applied and not effective.stale
     assert effective.full_fare == "0"
@@ -101,6 +104,11 @@ def test_manual_values_replace_populated_automatic_values_exactly():
                                     review.stop_key(view, 1): "manual"}
     assert result.selection is view.selection and result.sequences is view.sequences
     assert result.stops is view.stops
+    restored = replace(saved, fares={review.stop_key(view, 1): "4.85"})
+    effective = apply(view, restored, feed(source())).fare_review
+    assert effective.full_fare == "12.30"
+    assert effective.provenance["full_fare"] == "automatic"
+    assert effective.boarding_fares[("b", 2)] == "4.85"
 
 
 def test_opposite_directions_and_variants_keep_distinct_corrections():
@@ -124,14 +132,28 @@ def test_repeated_stop_ids_have_distinct_occurrence_corrections():
     assert effective.boarding_fares[("a", 3)] == "3"
 
 
-def test_explicit_unknown_remains_present_and_suppresses_the_automatic_value():
+def test_explicit_unknown_suppresses_automatic_values_and_manifest_retains_manual_context():
     view = route()
     record = review.RouteReview(view.selection,
-        {"full_fare": None, review.stop_key(view, 1): None})
+        {"full_fare": None, review.stop_key(view, 1): None},
+        note="Historic service", reference="Archive", valid_from="2020", valid_to="2021")
     effective = apply(view, record, feed(source())).fare_review
     assert effective.applied and effective.full_fare is None
     assert ("b", 2) in effective.boarding_fares and effective.boarding_fares[("b", 2)] is None
     assert effective.provenance[review.stop_key(view, 1)] == "manual"
+    record = replace(record, fares={"full_fare": None, review.stop_key(view, 1): "0"})
+    manifest = review.review_manifest(apply(view, record, feed(source())))
+    assert manifest["workbook_sha256"] == "book"
+    assert manifest["automatic"]["full_fare"] == "12.30"
+    assert manifest["effective"]["full_fare"] is None
+    assert manifest["effective"]["boarding_fares"][review.stop_key(view, 1)] == "0"
+    assert manifest["provenance"]["full_fare"] == "manual"
+    assert manifest["review"]["note"] == "Historic service"
+    assert manifest["review"]["reference"] == "Archive"
+    assert manifest["review"]["valid_from"] == "2020"
+    assert manifest["review"]["valid_to"] == "2021"
+    assert manifest["applied"] and not manifest["stale"]
+    json.dumps(manifest, allow_nan=False)
 
 
 def test_notes_only_and_stale_records_do_not_apply_or_refresh_boundaries():
@@ -145,17 +167,25 @@ def test_notes_only_and_stale_records_do_not_apply_or_refresh_boundaries():
         assert result.fare_review.review is record
 
 
-def test_explicit_source_changes_fares_and_effective_bound_without_renaming_selection():
+def test_explicit_source_preserves_selection_and_raw_snapshot_before_manual_overrides():
     view = route(bound="town")
     selected = source(route_id="31P", bound="I", fares=("16.9", "7.4"))
     record = review.RouteReview(view.selection, source_key=review.entry_key(selected))
-    effective_view = apply(view, record, feed(source(), selected))
+    data = feed(source(), selected)
+    effective_view = apply(view, record, data)
     effective = effective_view.fare_review
     assert effective_view.selection == view.selection
     assert effective.full_fare == "16.9" and effective.bound == "I"
     assert effective.source_key == review.entry_key(selected)
     assert effective.boarding_fares == {("a", 1): "16.9", ("b", 2): "7.4"}
     assert effective.provenance[review.stop_key(view, 1)] == "source"
+    manual = replace(record, fares={"full_fare": "1", review.stop_key(view, 1): "0"},
+                     note="Source then manual")
+    manifest = review.review_manifest(apply(view, manual, data))
+    assert manifest["source"]["full_fare"] == "16.9"
+    assert manifest["source"]["boarding_fares"][review.stop_key(view, 1)] == "7.4"
+    assert manifest["effective"]["full_fare"] == "1"
+    assert manifest["effective"]["boarding_fares"][review.stop_key(view, 1)] == "0"
 
 
 def test_explicit_source_authorizes_full_fare_when_stops_cannot_be_matched():
@@ -247,19 +277,7 @@ def test_selected_source_partial_alignment_preserves_equivalent_platform_ownersh
     assert apply(view, unknown, data).fare_review.occurrence_fares == {review.stop_key(view, 0): None}
 
 
-def test_explicit_complete_indices_resolve_identity_even_without_fuzzy_support():
-    view = route()
-    selected = source(("x", "y", "p", "q"), ("22", "12", "5"), route_id="31P")
-    record = review.RouteReview(view.selection, source_key=review.entry_key(selected),
-        stop_indices={review.stop_key(view, 0): 0, review.stop_key(view, 1): 2,
-                      review.stop_key(view, 2): 3})
-    effective = apply(view, record, feed(selected)).fare_review
-    assert effective.full_fare == "22"
-    assert effective.boarding_fares == {("a", 1): "22", ("b", 2): "5"}
-    assert effective.omitted_terminal_keys == frozenset({("z", 3)})
-
-
-def test_partial_mapping_overrides_fuzzy_choices_without_requiring_every_stop():
+def test_partial_then_complete_indices_resolve_identity_without_fuzzy_support():
     view = route()
     selected = source(("x", "y", "p", "q"), ("22", "12", "5"), route_id="31P")
     record = review.RouteReview(view.selection, source_key=review.entry_key(selected),
@@ -267,6 +285,12 @@ def test_partial_mapping_overrides_fuzzy_choices_without_requiring_every_stop():
     effective = apply(view, record, feed(selected)).fare_review
     assert effective.full_fare == "22"
     assert effective.boarding_fares[("b", 2)] == "5"
+    complete = replace(record, stop_indices={review.stop_key(view, 0): 0,
+        review.stop_key(view, 1): 2, review.stop_key(view, 2): 3})
+    effective = apply(view, complete, feed(selected)).fare_review
+    assert effective.full_fare == "22"
+    assert effective.boarding_fares == {("a", 1): "22", ("b", 2): "5"}
+    assert effective.omitted_terminal_keys == frozenset({("z", 3)})
 
 
 def test_supplied_index_overrides_an_existing_automatic_stop_choice():
@@ -314,7 +338,7 @@ def test_missing_terminal_stays_absent_unless_human_supplies_it():
     assert not effective.omitted_terminal_keys
 
 
-def test_manual_fares_need_no_feed_and_government_automatic_values_are_retained():
+def test_manual_fares_retain_government_values_and_distinct_automatic_source_snapshot():
     view = route()
     government = FareDataset((RouteFareRecord("31M", full_fare="15.2", route_seq=1,
         section_fares=(FareRecord("31M", 1, 1, 2, 3, "5.2"),)),))
@@ -322,6 +346,11 @@ def test_manual_fares_need_no_feed_and_government_automatic_values_are_retained(
     effective = apply(view, record, government=government).fare_review
     assert effective.full_fare == "14.1" and effective.automatic_full_fare == "15.2"
     assert effective.boarding_fares[("b", 2)] == "5.2"
+    manifest = review.review_manifest(apply(view, record, feed(source()), government))
+    assert manifest["automatic"]["full_fare"] == "15.2"
+    assert manifest["source"]["full_fare"] == "12.30"
+    assert manifest["source"]["boarding_fares"] == {
+        review.stop_key(view, 0): "12.30", review.stop_key(view, 1): "5.5"}
 
 
 def test_repeated_section_markers_refresh_their_following_ordinary_stop():
@@ -416,24 +445,6 @@ def test_wrong_stop_target_is_rejected_even_when_original_fare_was_missing():
         apply(view, record)
 
 
-def test_manifest_records_automatic_effective_source_and_manual_context():
-    view = route()
-    record = review.RouteReview(view.selection, {"full_fare": None, review.stop_key(view, 1): "0"},
-        note="Historic service", reference="Archive", valid_from="2020", valid_to="2021")
-    manifest = review.review_manifest(apply(view, record, feed(source())))
-    assert manifest["workbook_sha256"] == "book"
-    assert manifest["automatic"]["full_fare"] == "12.30"
-    assert manifest["effective"]["full_fare"] is None
-    assert manifest["effective"]["boarding_fares"][review.stop_key(view, 1)] == "0"
-    assert manifest["provenance"]["full_fare"] == "manual"
-    assert manifest["review"]["note"] == "Historic service"
-    assert manifest["review"]["reference"] == "Archive"
-    assert manifest["review"]["valid_from"] == "2020"
-    assert manifest["review"]["valid_to"] == "2021"
-    assert manifest["applied"] and not manifest["stale"]
-    json.dumps(manifest, allow_nan=False)
-
-
 def test_atomic_save_failure_keeps_original_and_cleans_temporary_file(tmp_path, monkeypatch):
     view = route()
     path = tmp_path / "review.json"
@@ -475,19 +486,6 @@ def test_inverted_mapping_in_an_unused_record_is_rejected_during_load(tmp_path):
         review.load_reviews(path)
 
 
-def test_source_snapshot_keeps_raw_source_fares_before_manual_override():
-    view = route()
-    selected = source(fares=("16.9", "7.4"))
-    record = review.RouteReview(view.selection, {"full_fare": "1", review.stop_key(view, 1): "0"},
-        review.entry_key(selected), note="Source then manual")
-    effective_view = apply(view, record, feed(selected))
-    manifest = review.review_manifest(effective_view)
-    assert manifest["source"]["full_fare"] == "16.9"
-    assert manifest["source"]["boarding_fares"][review.stop_key(view, 1)] == "7.4"
-    assert manifest["effective"]["full_fare"] == "1"
-    assert manifest["effective"]["boarding_fares"][review.stop_key(view, 1)] == "0"
-
-
 def test_workbook_change_retains_unmatched_old_target_without_reattaching_it():
     view = route()
     record = review.RouteReview(view.selection, {'stop:[1,20,"old-b"]': "3"})
@@ -495,30 +493,6 @@ def test_workbook_change_retains_unmatched_old_target_without_reattaching_it():
     assert effective.stale and not effective.applied
     assert effective.review.fares == {'stop:[1,20,"old-b"]': "3"}
     assert ("b", 2) not in effective.boarding_fares
-
-
-def test_source_snapshot_is_available_for_automatic_source_under_manual_full_fare():
-    view = route()
-    government = FareDataset((RouteFareRecord("31M", full_fare="15.2", route_seq=1),))
-    result = apply(view, review.RouteReview(view.selection, {"full_fare": "1"}),
-                   feed(source()), government)
-    manifest = review.review_manifest(result)
-    assert manifest["automatic"]["full_fare"] == "15.2"
-    assert manifest["source"]["full_fare"] == "12.30"
-    assert manifest["source"]["boarding_fares"] == {
-        review.stop_key(view, 0): "12.30", review.stop_key(view, 1): "5.5"}
-
-
-def test_restore_automatic_removes_only_the_target_override(tmp_path):
-    view = route()
-    record = review.RouteReview(view.selection, {"full_fare": "1", review.stop_key(view, 1): "0"})
-    path = tmp_path / "review.json"
-    review.save_reviews(path, review.ReviewDocument("book", (record,)))
-    restored = replace(review.load_reviews(path).routes[0], fares={review.stop_key(view, 1): "0"})
-    effective = apply(view, restored, feed(source())).fare_review
-    assert effective.full_fare == "12.30"
-    assert effective.provenance["full_fare"] == "automatic"
-    assert effective.boarding_fares[("b", 2)] == "0"
 
 
 @pytest.mark.parametrize("index", [-1, 3, True, "0"])

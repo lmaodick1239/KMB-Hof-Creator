@@ -87,10 +87,17 @@ def test_generation_uses_reviewed_full_section_zero_and_provenance(tmp_path, sin
     assert preview.section_boundaries[0].fare_amount == "$0"
 
 
-def test_paired_direction_overrides_are_independent_and_legacy_cannot_fill_unknown(tmp_path):
+def test_paired_direction_fares_remain_independent_then_unknown_blocks_legacy_fallback(tmp_path):
     outbound, inbound = view(), view("I")
-    doc = ReviewDocument("book", (RouteReview(outbound.selection, {"full_fare": "0"}),
-                                    RouteReview(inbound.selection, {"full_fare": None})))
+    doc = ReviewDocument("book", (RouteReview(outbound.selection, {"full_fare": "9"}),
+                                    RouteReview(inbound.selection, {"full_fare": "11"})))
+    report = run_generation_multi((inbound, outbound), government(), options(tmp_path, doc), {"sha256": "book"})
+    prices, hofs, manifest = output(report)
+    assert prices == [(9.0, 11.0)]
+    assert all((hof.ddu[0].Outbound_price, hof.ddu[0].Inbound_price) == (9, 11) for hof in hofs)
+    assert {row["bound"]: row["full_fare"] for row in manifest["routes"]} == {"O": "9", "I": "11"}
+    doc = replace(doc, routes=(replace(doc.routes[0], fares={"full_fare": "0"}),
+                               replace(doc.routes[1], fares={"full_fare": None})))
     report = run_generation_multi((inbound, outbound), government(), options(tmp_path, doc,
         {"full_fare@31M_normal_I_O": "99"}), {"sha256": "book"})
     prices, hofs, manifest = output(report)
@@ -135,12 +142,21 @@ def test_duplicate_original_pairs_remain_independently_editable_in_real_outputs(
 
 
 @pytest.mark.parametrize("single", [True, False])
-def test_source_then_manual_fares_use_original_service_and_keep_source_metadata(tmp_path, single):
+def test_unmapped_source_stays_unresolved_until_mapped_then_manual_fares_keep_service_metadata(tmp_path, single):
     raw = view()
     data = supplemental()
-    record = RouteReview(raw.selection, {stop_key(raw, 1): "4.85"}, entry_key(data.entries[0]),
-                         {stop_key(raw, i): i for i in range(3)})
+    record = RouteReview(raw.selection, source_key=entry_key(data.entries[0]))
     run = run_generation if single else run_generation_multi
+    report = run(raw if single else (raw,), government(), options(tmp_path,
+        ReviewDocument("book", (record,))), {"sha256": "book"}, data)
+    prices, hofs, manifest = output(report)
+    assert prices == [(16.0, -1.0)]
+    assert all(not any(stop._raw_Outbound_sectionfare == 5 for stop in hof.stopreporter) for hof in hofs)
+    row = manifest if single else manifest["routes"][0]
+    assert not row["resolved_section_fares"]
+    assert row["unresolved_section_fares"][0]["stop_key"] == 'stop:[1,2,"b"]'
+    record = replace(record, fares={stop_key(raw, 1): "4.85"},
+                     stop_indices={stop_key(raw, i): i for i in range(3)})
     report = run(raw if single else (raw,), government(), options(tmp_path,
         ReviewDocument("book", (record,))), {"sha256": "book"}, data)
     prices, hofs, manifest = output(report)
@@ -208,23 +224,22 @@ def test_source_terminal_omission_is_distinct_from_explicit_unknown(tmp_path, si
         assert any(stop._raw_Outbound_sectionfare == 0 for stop in hof.stopreporter) == (terminal_override == "0")
 
 
-def test_opposite_directions_retain_distinct_positive_full_fares(tmp_path):
-    outbound, inbound = view(), view("I")
-    doc = ReviewDocument("book", (RouteReview(outbound.selection, {"full_fare": "9"}),
-                                    RouteReview(inbound.selection, {"full_fare": "11"})))
-    report = run_generation_multi((inbound, outbound), government(), options(tmp_path, doc), {"sha256": "book"})
-    prices, hofs, manifest = output(report)
-    assert prices == [(9.0, 11.0)]
-    assert all((hof.ddu[0].Outbound_price, hof.ddu[0].Inbound_price) == (9, 11) for hof in hofs)
-    assert {row["bound"]: row["full_fare"] for row in manifest["routes"]} == {"O": "9", "I": "11"}
-
-
 @pytest.mark.parametrize("single", [True, False])
-def test_direct_human_fares_need_no_available_source(tmp_path, single):
+def test_missing_service_notes_stay_unresolved_until_direct_human_fares_are_supplied(tmp_path, single):
     raw = view()
-    doc = ReviewDocument("book", (RouteReview(raw.selection,
-        {"full_fare": "4.85", stop_key(raw, 1): "0"}, note="Historic service"),))
+    record = RouteReview(raw.selection, note="Historical, cancelled")
     run = run_generation if single else run_generation_multi
+    report = run(raw if single else (raw,), FareDataset(),
+                 options(tmp_path, ReviewDocument("book", (record,))), {"sha256": "book"})
+    prices, _, manifest = output(report)
+    row = manifest if single else manifest["routes"][0]
+    assert prices == [(-1.0, -1.0)]
+    assert not row["human_review"]["applied"]
+    assert row["full_fare"] == ""
+    assert row["unresolved_section_fares"]
+    assert any("full_fare" in warning for item in report.items for warning in item.warnings)
+    doc = ReviewDocument("book", (replace(record,
+        fares={"full_fare": "4.85", stop_key(raw, 1): "0"}, note="Historic service"),))
     report = run(raw if single else (raw,), FareDataset(), options(tmp_path, doc), {"sha256": "book"})
     prices, hofs, manifest = output(report)
     assert prices == [(4.85, -1.0)]
@@ -233,30 +248,6 @@ def test_direct_human_fares_need_no_available_source(tmp_path, single):
     assert row["human_review"]["automatic"]["full_fare"] is None
     assert row["human_review"]["provenance"]["full_fare"] == "manual"
     assert row["resolved_section_fares"][0]["price"] == "0"
-
-
-def test_unmapped_source_boarding_price_never_uses_original_government_fare(tmp_path):
-    raw = view()
-    data = supplemental()
-    doc = ReviewDocument("book", (RouteReview(raw.selection, source_key=entry_key(data.entries[0])),))
-    report = run_generation(raw, government(), options(tmp_path, doc), {"sha256": "book"}, data)
-    prices, hofs, manifest = output(report)
-    assert prices == [(16.0, -1.0)]
-    assert all(not any(stop._raw_Outbound_sectionfare == 5 for stop in hof.stopreporter) for hof in hofs)
-    assert not manifest["resolved_section_fares"]
-    assert manifest["unresolved_section_fares"][0]["stop_key"] == 'stop:[1,2,"b"]'
-
-
-def test_notes_about_missing_service_leave_fare_unresolved(tmp_path):
-    raw = view()
-    doc = ReviewDocument("book", (RouteReview(raw.selection, note="Historical, cancelled"),))
-    report = run_generation(raw, FareDataset(), options(tmp_path, doc), {"sha256": "book"})
-    prices, _, manifest = output(report)
-    assert prices == [(-1.0, -1.0)]
-    assert not manifest["human_review"]["applied"]
-    assert manifest["full_fare"] == ""
-    assert manifest["unresolved_section_fares"]
-    assert any("full_fare" in warning for item in report.items for warning in item.warnings)
 
 
 @pytest.mark.parametrize("single", [True, False])

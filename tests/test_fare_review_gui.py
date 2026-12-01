@@ -5,7 +5,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.kmb_hof import human_review as review
 from app.kmb_hof.models import (FareDataset, GenerationOptions, RouteFareList, RouteFareListEntry,
@@ -41,7 +41,8 @@ def enter(dialog, row, value):
 
 
 def test_edit_filled_save_reopen_and_effective_core_values(tmp_path):
-    dialog = editor(tmp_path)
+    raw = route()
+    dialog = editor(tmp_path, (raw,))
     assert dialog.table.rowCount() == 4
     assert dialog.table.item(0, 1).text() == "10"
     enter(dialog, 0, "9")
@@ -56,16 +57,7 @@ def test_edit_filled_save_reopen_and_effective_core_values(tmp_path):
     assert reopened.table.cellWidget(0, 3).text() == "9"
     assert reopened.table.item(2, 4).text() == "4.85"
     assert reopened.table.item(0, 1).text() == "10"
-    assert route().fare_review is None
-
-
-def test_cancel_does_not_persist_or_mutate_original_document(tmp_path):
-    document = review.ReviewDocument("book", (review.RouteReview(route().selection, {"full_fare": "8"}),))
-    dialog = editor(tmp_path, document=document)
-    enter(dialog, 0, "3")
-    dialog.reject()
-    assert not (tmp_path / "human-review.json").exists()
-    assert document.routes[0].fares["full_fare"] == "8"
+    assert raw.fare_review is None
 
 
 def test_zero_unknown_restore_automatic_remain_distinct(tmp_path):
@@ -111,19 +103,6 @@ def test_historical_values_need_no_source_and_notes_do_not_resolve(tmp_path):
     assert dialog.save_changes()
     assert dialog.reviewed_views[0].fare_review.full_fare == "6"
     assert dialog.table.item(2, 4).text() == "0"
-
-
-def test_exact_source_and_stop_choices_change_values_not_export_identity(tmp_path):
-    dialog = editor(tmp_path)
-    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(review.entry_key(sources().entries[1])))
-    mapping = dialog.table.cellWidget(2, 6)
-    mapping.setCurrentIndex(mapping.findData(1))
-    assert dialog.save_changes()
-    saved = review.load_reviews(tmp_path / "human-review.json").routes[0]
-    assert saved.source_key == review.entry_key(sources().entries[1])
-    assert saved.stop_indices == {'stop:[1,2,"b"]': 1}
-    assert dialog.reviewed_views[0].selection == RouteSelection("31M", "O", "normal")
-    assert dialog.table.item(0, 4).text() == "16"
 
 
 def test_corrected_source_populates_matched_sections_despite_unmatched_stop(tmp_path):
@@ -182,32 +161,6 @@ def test_stale_save_rebinds_only_edited_selection(tmp_path):
     assert loaded.routes[1].workbook_sha256 == "old"
 
 
-def test_save_and_regenerate_saves_before_request(tmp_path):
-    dialog = editor(tmp_path)
-    enter(dialog, 0, "8")
-    dialog.regenerate_button.click()
-    assert dialog.regenerate_requested
-    assert dialog.result() == dialog.DialogCode.Accepted
-    assert review.load_reviews(tmp_path / "human-review.json").routes[0].fares["full_fare"] == "8"
-
-
-def test_main_window_review_button_and_document_reach_worker(tmp_path, monkeypatch):
-    from app.gui.main_window import MainWindow
-    window = MainWindow()
-    window.project_root = window.audio_root = window.asset_root = tmp_path
-    window.workbook_metadata = {"sha256": "book"}
-    window.selected_route_views = [route()]
-    window._load_generation_panel()
-    assert window.pushButton_human_review is not None
-    window.human_review = review.ReviewDocument("book", (review.RouteReview(route().selection, {"full_fare": "8"}),))
-    workers = []
-    monkeypatch.setattr(window.thread_pool, "start", workers.append)
-    window._on_generate_clicked()
-    assert len(workers) == 1
-    assert workers[0].options.human_review.routes[0].fares["full_fare"] == "8"
-    window.close()
-
-
 def test_corrupt_project_review_is_preserved_and_reported(tmp_path, monkeypatch):
     from app.gui.main_window import MainWindow
     path = tmp_path / "human-review.json"
@@ -220,6 +173,11 @@ def test_corrupt_project_review_is_preserved_and_reported(tmp_path, monkeypatch)
     assert errors and "human-review.json" in errors[0]
     assert path.read_text() == "{"
     assert window.human_review is None
+    saved = review.ReviewDocument("book", (review.RouteReview(route().selection, {"full_fare": "8"}),))
+    window.human_review = saved
+    assert not window._load_human_reviews()
+    assert window.human_review is saved
+    assert path.read_text() == "{"
     window.close()
 
 
@@ -242,10 +200,12 @@ def test_typing_value_and_switching_routes_cancel_preserves_saved_maps(tmp_path)
     assert not (tmp_path / "human-review.json").exists()
 
 
-def test_worker_preliminary_build_uses_reviewed_values(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True], ids=["human-review", "legacy-hof-values"])
+def test_worker_preliminary_build_uses_reviewed_values(tmp_path, legacy):
     from app.gui.workers import GenerationWorker
     document = review.ReviewDocument("book", (review.RouteReview(route().selection, {"full_fare": "8"}),))
-    options = GenerationOptions("Hanover", frozenset({"hof"}), tmp_path, tmp_path, tmp_path, human_review=document)
+    correction = {"reviewed_hof_values": {"full_fare": "7"}} if legacy else {"human_review": document}
+    options = GenerationOptions("Hanover", frozenset({"hof"}), tmp_path, tmp_path, tmp_path, **correction)
     worker = GenerationWorker(route(), FareDataset(()), options, {"sha256": "book"}, build_hof=True)
     finished, errors = [], []
     worker.signals.finished.connect(finished.append)
@@ -254,20 +214,8 @@ def test_worker_preliminary_build_uses_reviewed_values(tmp_path):
     assert not errors
     assert len(finished) == 1
     assert "full_fare" not in {f.field_name for f in finished[0].unresolved_hof.unresolved}
-    assert finished[0].route_view.fare_review.full_fare == "8"
-
-
-def test_legacy_full_fare_rerun_uses_existing_worker_values(tmp_path):
-    from app.gui.workers import GenerationWorker
-    options = GenerationOptions("Hanover", frozenset({"hof"}), tmp_path, tmp_path, tmp_path,
-                                reviewed_hof_values={"full_fare": "7"})
-    worker = GenerationWorker(route(), FareDataset(()), options, {}, build_hof=True)
-    finished, errors = [], []
-    worker.signals.finished.connect(finished.append)
-    worker.signals.error.connect(errors.append)
-    worker.run()
-    assert not errors
-    assert "full_fare" not in {f.field_name for f in finished[0].unresolved_hof.unresolved}
+    if not legacy:
+        assert finished[0].route_view.fare_review.full_fare == "8"
 
 
 @pytest.mark.parametrize("reviewed_field, fares", [("full_fare", {"full_fare": None}),
@@ -349,11 +297,15 @@ def test_main_window_real_editor_save_regenerate_reaches_hof_and_manifest(tmp_pa
         enter(dialog, 0, "9")
         enter(dialog, 2, "4.85")
         dialog.regenerate_button.click()
+        assert dialog.regenerate_requested
+        assert dialog.result() == dialog.DialogCode.Accepted
+        assert review.load_reviews(tmp_path / "human-review.json").routes[0].fares["full_fare"] == "9"
         return dialog.result()
     monkeypatch.setattr(FareReviewDialog, "exec", edit_and_regenerate)
     monkeypatch.setattr(UnresolvedReviewDialog, "exec", lambda self: 0)
     window.pushButton_human_review.click()
     assert len(workers) == 1
+    assert workers[0].options.human_review.routes[0].fares["full_fare"] == "9"
     assert window.current_route_view.section_boundaries[0].fare_amount == "$4.85"
     assert "Effective full fare: 9" in window.textEdit_route_preview.toPlainText()
     finished, errors = [], []
@@ -378,30 +330,12 @@ def test_main_window_real_editor_save_regenerate_reaches_hof_and_manifest(tmp_pa
     window.close()
 
 
-def test_corrupt_reload_retains_existing_in_memory_document(tmp_path, monkeypatch):
-    from app.gui.main_window import MainWindow
-    window = MainWindow()
-    window.project_root = tmp_path
-    saved = review.ReviewDocument("book", (review.RouteReview(route().selection, {"full_fare": "8"}),))
-    window.human_review = saved
-    (tmp_path / "human-review.json").write_text("{")
-    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
-    assert not window._load_human_reviews()
-    assert window.human_review is saved
-    window.close()
-
-
-def test_unchanged_stale_save_does_not_rebind_any_selection(tmp_path):
-    saved = review.ReviewDocument("old", (review.RouteReview(route().selection, {"full_fare": "8"}),))
-    dialog = editor(tmp_path, document=saved)
-    assert dialog.save_changes()
-    assert review.load_reviews(tmp_path / "human-review.json") == saved
-
-
 def test_reconfirm_binds_only_current_selection_without_changing_amount(tmp_path):
     views = (route(), route("I"))
     saved = review.ReviewDocument("old", tuple(review.RouteReview(v.selection, {"full_fare": "8"}) for v in views))
     dialog = editor(tmp_path, views, saved)
+    assert dialog.save_changes()
+    assert review.load_reviews(tmp_path / "human-review.json") == saved
     dialog.reconfirm_button.click()
     assert dialog.save_changes()
     effective = review.apply_reviews(views, dialog.document, "book", None, sources())
@@ -426,8 +360,13 @@ def test_source_search_requires_explicit_matching_entry_and_names_occurrences(tm
     assert "LAM TIN STATION" in tooltip and "藍田站" in tooltip
     assert "7" in tooltip and tooltip.endswith("ID: b")
     assert combo.findData(0) != combo.findData(None)
+    combo.setCurrentIndex(combo.findData(1))
     assert dialog.save_changes()
-    assert dialog.document.routes[0].source_key == review.entry_key(data.entries[1])
+    saved = review.load_reviews(tmp_path / "human-review.json").routes[0]
+    assert saved.source_key == review.entry_key(data.entries[1])
+    assert saved.stop_indices == {'stop:[1,2,"b"]': 1}
+    assert dialog.reviewed_views[0].selection == RouteSelection("31M", "O", "normal")
+    assert dialog.table.item(0, 4).text() == "16"
 
 
 def test_unmatched_source_search_cannot_save_old_source(tmp_path):

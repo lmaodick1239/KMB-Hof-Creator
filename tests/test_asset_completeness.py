@@ -78,8 +78,28 @@ def _check(staged, families=ALL_FAMILIES, **kw):
     return check_asset_completeness(_route_view(), families, staging, project, **kw)
 
 
-def test_passes_when_every_file_exists(staged):
+def test_completeness_tracks_missing_files_without_duplicating_prior_failures(staged):
+    staging, _ = staged
     assert _check(staged) == []
+    audio = staging / EXPECTED["Sound"][0]
+    led = staging / EXPECTED["mon"][0]
+    audio.unlink()
+    led.unlink()
+    assert len(_check(staged)) == 2
+
+    # Claiming success cannot hide a missing file; a reported failure hides only its own path.
+    claimed = SimpleNamespace(status="complete", output_paths=(audio,))
+    assert sorted(Path(r.warnings[0]).name for r in _check(staged, reported=[claimed])) == [
+        "_Origin.bmp", "_Origin.wav",
+    ]
+    failed = SimpleNamespace(status="failed", output_paths=(audio,))
+    assert [Path(r.warnings[0]).name for r in _check(staged, reported=[failed])] == ["_Origin.bmp"]
+
+    audio.write_bytes(b"x")
+    assert _check(staged, families=frozenset({"audio", "led6"})) == []
+    (staging / EXPECTED["3_stop_mon"][0]).unlink()
+    assert _check(staged, assets_ok=False) == []
+    assert [r.warnings[0].split(" file")[0] for r in _check(staged, trip_ok=False)] == ["Missing mon"]
 
 
 @pytest.mark.parametrize(
@@ -112,27 +132,6 @@ def test_missing_file_fails_naming_subject_family_and_published_path(staged, fam
     assert subject in message
     assert str(project / rel) in message  # reported where the runtime will read it, not in staging
     assert str(staging) not in message
-
-
-def test_all_missing_files_are_reported_individually(staged):
-    staging, _ = staged
-    for rel in (EXPECTED["Sound"][0], EXPECTED["mon"][3]):
-        (staging / rel).unlink()
-    assert len(_check(staged)) == 2
-
-
-def test_disabled_families_are_not_checked(staged):
-    staging, _ = staged
-    (staging / EXPECTED["mon"][0]).unlink()
-    assert _check(staged, families=frozenset({"audio", "led6"})) == []
-
-
-def test_failed_preflight_and_blocked_trip_are_not_double_reported(staged):
-    staging, _ = staged
-    (staging / EXPECTED["mon"][0]).unlink()
-    (staging / EXPECTED["3_stop_mon"][0]).unlink()
-    assert _check(staged, assets_ok=False) == []
-    assert [r.warnings[0].split(" file")[0] for r in _check(staged, trip_ok=False)] == ["Missing mon"]
 
 
 def test_blank_chinese_name_is_a_missing_led_file_not_a_silent_skip(tmp_path):
@@ -264,25 +263,6 @@ def test_real_generators_then_check_cover_led_8w_welcome_and_trip_families(tmp_p
     assert sorted(Path(r.warnings[0]).name for r in missing) == ["!Mid Gate_2.bmp", "_Origin.png"]
 
 
-def test_failed_item_naming_a_file_is_not_reported_twice(staged):
-    staging, project = staged
-    gone = staging / EXPECTED["Sound"][0]
-    gone.unlink()
-    other = staging / EXPECTED["mon"][0]
-    other.unlink()
-    failed = SimpleNamespace(status="failed", output_paths=(gone,))
-    results = _check(staged, reported=[failed])
-    assert [Path(r.warnings[0]).name for r in results] == ["_Origin.bmp"]  # a different path is still reported
-
-
-def test_item_claiming_complete_without_the_file_is_still_reported(staged):
-    staging, _ = staged
-    gone = staging / EXPECTED["Sound"][0]
-    gone.unlink()
-    liar = SimpleNamespace(status="complete", output_paths=(gone,))
-    assert len(_check(staged, reported=[liar])) == 1
-
-
 @pytest.mark.parametrize("name_tc", ["", "~"], ids=["empty", "tilde-only"])
 def test_blank_led_page_one_yields_one_failure_per_identity_not_two(tmp_path, monkeypatch, name_tc):
     monkeypatch.setattr(generation, "check_font_assets", lambda _: SimpleNamespace())
@@ -301,13 +281,10 @@ def test_blank_led_page_one_yields_one_failure_per_identity_not_two(tmp_path, mo
     assert all("No page 1 text" in w for i in report.items for w in i.warnings)
 
 
-@pytest.mark.parametrize(
-    "served, pages", [(0, 1), (1, 1), (41, 1), (42, 2), (82, 2), (83, 3), (100, 3), (101, 1)]
-)
-def test_long_page_count_rule(served, pages):
+def test_legacy_scalar_page_count_boundaries():
     from app.kmb_hof.textures.dpip_long import long_page_count
 
-    assert long_page_count(served) == pages
+    assert [long_page_count(n) for n in (0, 1, 41, 42, 82, 83, 100, 101)] == [1, 1, 1, 2, 2, 3, 3, 1]
 
 
 def test_over_100_stops_expects_only_the_page_the_generator_fails_on(tmp_path):
