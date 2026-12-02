@@ -674,6 +674,7 @@ def _run_audio_family(
                 mandarin_file=stop.audio_pth,
                 audio_root=audio_root,
                 target_path=target_path,
+                is_blank=stop.stop_id.startswith("BLANK"),
             )
             
             results.append(
@@ -1472,7 +1473,8 @@ def _render_stop_asset(family, stop, runtime_name, stem, fonts, templates, audio
     target = runtime_asset_path(asset_family, stem, root)
     if family == "audio":
         result = assemble_audio(cantonese_file=stop.audio_tc, english_file=stop.audio_en,
-                                mandarin_file=stop.audio_pth, audio_root=audio_root, target_path=target)
+                                mandarin_file=stop.audio_pth, audio_root=audio_root, target_path=target,
+                                is_blank=stop.stop_id.startswith("BLANK"))
         return [GenerationItemResult(family, f"{stop.stop_id}:{runtime_name}", result.status,
                                      (result.output_path,), result.warnings)]
     if family in ("led8", "led6"):
@@ -1519,7 +1521,8 @@ def _collect_family(family, runner, route_view, args, kwargs):
                 source = next((binding.audio_source for binding in _ASSET_BINDINGS.get()
                                if binding.runtime_name == name and binding.audio_source is not None), stop)
                 render_stop = replace(stop, audio_tc=source.audio_tc, audio_en=source.audio_en, audio_pth=source.audio_pth)
-                inputs = (render_stop.audio_tc, render_stop.audio_en, render_stop.audio_pth)
+                inputs = (render_stop.audio_tc, render_stop.audio_en, render_stop.audio_pth,
+                          render_stop.stop_id.startswith("BLANK"))
                 pages = [1]
             elif family in {"led8", "led6"}:
                 lead, text = _led_pages(stop.name_tc, family == "led6")

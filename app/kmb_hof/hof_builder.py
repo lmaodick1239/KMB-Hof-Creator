@@ -339,7 +339,7 @@ def _audio_seconds(
     unresolved: list[UnresolvedField],
     audio_timings: dict[str, AudioTiming] | None = None,
 ) -> tuple[int, int, int]:
-    """Match exported WAV slots, preserving zero for unavailable languages."""
+    """Keep the legacy HOF timing designation independent of WAV padding."""
     from math import ceil
     from .audio import _padded_language_duration_ms
 

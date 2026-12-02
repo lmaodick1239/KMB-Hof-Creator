@@ -123,18 +123,18 @@ def test_complete_assembly_creates_output_and_preserves_source_timing(tmp_path):
     output_seg = AudioSegment.from_wav(str(result.output_path))
     assert output_seg is not None
     assert len(output_seg) > 0
-    # 1000ms lead + 3000ms CHI + 1000ms ENG lead + 4000ms ENG
-    # + 1000ms PTH lead + 1800ms PTH; CHI/ENG include rounding and a gap.
-    assert 11700 < len(output_seg) < 11900
+    # 1000ms CAN lead + 2000ms CAN slot + 1000ms ENG lead + 4000ms ENG slot
+    # + 1000ms PTH lead + 1800ms PTH.
+    assert 10700 < len(output_seg) < 10900
 
 
 @pytest.mark.parametrize(
-    ("canton_ms", "canton_slot_ms"),
-    [(0, 1000), (400, 2000), (1500, 3000), (1999, 3000),
-     (2000, 3000), (2001, 4000)],
+    ("canton_ms", "english_start"),
+    [(0, 2000), (400, 3000), (1500, 4000), (1999, 4000),
+     (2000, 4000), (2001, 5000)],
 )
-def test_language_padding_preserves_rounding_and_one_second_gap(
-    tmp_path, canton_ms, canton_slot_ms
+def test_cantonese_rounds_up_and_english_to_mandarin_spacing_is_preserved(
+    tmp_path, canton_ms, english_start
 ):
     from pydub.generators import Sine
 
@@ -147,7 +147,6 @@ def test_language_padding_preserves_rounding_and_one_second_gap(
         target_path=tmp_path / "combined.wav",
     )
     audio = AudioSegment.from_wav(str(result.output_path))
-    english_start = 2000 + canton_slot_ms
     mandarin_start = english_start + 5000
 
     assert len(audio) == mandarin_start + 1800
@@ -164,16 +163,16 @@ def test_language_padding_preserves_rounding_and_one_second_gap(
 
 
 @pytest.mark.parametrize(
-    ("english_file", "expected_ms", "status", "missing_files"),
+    ("english_file", "status", "missing_files"),
     [
-        ("empty.wav", 8800, "complete", ()),
-        ("", 7800, "complete", ()),
-        ("missing.wav", 7800, "partial", ("missing.wav",)),
-        ("corrupt.wav", 7800, "partial", ("corrupt.wav",)),
+        ("empty.wav", "complete", ()),
+        ("", "complete", ()),
+        ("missing.wav", "partial", ("missing.wav",)),
+        ("corrupt.wav", "partial", ("corrupt.wav",)),
     ],
 )
-def test_english_head_padding_depends_on_clip_availability(
-    tmp_path, english_file, expected_ms, status, missing_files
+def test_nonblank_english_lead_is_independent_of_clip_availability(
+    tmp_path, english_file, status, missing_files
 ):
     from pydub.generators import Sine
 
@@ -188,9 +187,9 @@ def test_english_head_padding_depends_on_clip_availability(
     )
     audio = AudioSegment.from_wav(str(result.output_path))
 
-    assert len(audio) == expected_ms
-    assert audio[2501:expected_ms - 1801].rms == 0
-    assert audio[expected_ms - 1800:expected_ms - 1700].rms > 0
+    assert len(audio) == 7800
+    assert audio[2501:5999].rms == 0
+    assert audio[6000:6100].rms > 0
     assert result.english_duration_sec == 0.0
     assert result.status == status
     assert result.missing_files == missing_files

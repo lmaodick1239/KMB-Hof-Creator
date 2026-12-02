@@ -1653,11 +1653,7 @@ def _audio_view(stops, control_stops=()):
         ((None, None, None), (0, 0, 0)),
     ],
 )
-def test_hof_seconds_include_exported_silence(tmp_path, durations_ms, expected):
-    import math
-    import wave
-    from app.kmb_hof.audio import assemble_audio
-
+def test_hof_keeps_legacy_language_timing_designations(tmp_path, durations_ms, expected):
     filenames = []
     for language, duration in zip(("tc", "en", "pth"), durations_ms):
         filename = f"{language}.wav" if duration is not None else ""
@@ -1668,13 +1664,7 @@ def test_hof_seconds_include_exported_silence(tmp_path, durations_ms, expected):
                       audio_en=filenames[1], audio_pth=filenames[2])
     result = build_hof_from_route(_audio_view((stop,)), audio_root=tmp_path)
     record = next(r for r in result.hof.stopreporter if r.name == "Timing")
-    actual = (record.ChiSeconds, record.EngSeconds, record.ManSeconds)
-    assert actual == expected
-    if any(filenames):
-        audio = assemble_audio(*filenames, tmp_path, target_path=tmp_path / "combined.wav")
-        with wave.open(str(audio.output_path)) as wav:
-            duration_sec = wav.getnframes() / wav.getframerate()
-        assert sum(actual) == math.ceil(duration_sec)
+    assert (record.ChiSeconds, record.EngSeconds, record.ManSeconds) == expected
 
 
 def test_invalid_audio_degrades_only_its_field(tmp_path):

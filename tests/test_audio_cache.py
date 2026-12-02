@@ -239,5 +239,5 @@ def test_assembly_reuses_timing_reads_and_preserves_output(tmp_path, monkeypatch
     assert result.english_duration_sec == pytest.approx(2.3, abs=0.05)
     assert result.mandarin_duration_sec == pytest.approx(1.8, abs=0.05)
     combined = AudioSegment.from_wav(result.output_path)
-    assert len(combined) == 11800
+    assert len(combined) == 10800
     assert result.output_path.read_bytes() == uncached.output_path.read_bytes()

@@ -108,6 +108,24 @@ def test_equal_length_audio_sources_share_hof_name_and_one_export(tmp_path):
     assert "_CENTRAL2" not in text
 
 
+def test_blank_annotation_wav_skips_cantonese_and_english_leads(tmp_path):
+    for name, duration in (("tc.wav", 1500), ("en.wav", 2300), ("pth.wav", 1800)):
+        clip(tmp_path / "audio", name, duration)
+    stop = StopRecord("S1", name_en="CENTRAL", audio_tc="tc.wav", audio_en="en.wav",
+                      audio_pth="pth.wav", autoskip=True)
+    blank = replace(stop, stop_id="BLANK00001", name_en="CONTROL")
+    route = view(stops=(stop,))
+    route = replace(route, control_stops=(blank,), sequences=route.sequences + (
+        SequenceRecord("101", "O", "1", 999, blank.stop_id, record_kind="annotation"),
+    ))
+    report = generation.run_generation(route, FareDataset(), options(tmp_path, {"audio", "hof"}), {})
+    outputs = {item.item_key: item.output_paths[0] for item in report.items
+               if item.family == "audio" and item.status == "complete"}
+    for key, duration in (("S1:_CENTRAL", 10.8), ("BLANK00001:_CONTROL", 8.8)):
+        with wave.open(str(outputs[key]), "rb") as audio:
+            assert audio.getnframes() / audio.getframerate() == pytest.approx(duration, abs=0.001)
+
+
 def test_runtime_audio_length_variants_get_matching_files(tmp_path):
     clip(tmp_path / "audio", "short.wav", 250)
     clip(tmp_path / "audio", "long.wav", 2250)
