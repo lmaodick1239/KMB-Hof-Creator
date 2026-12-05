@@ -20,7 +20,7 @@ A desktop GUI application for generating **Hanover** and **Gorba** HOF (IBIS) fi
 - **OS**: Windows 10+ or Linux (Ubuntu 20.04+, Debian 11+, Fedora 35+, or equivalent)
 - **Python**: 3.11 or later (Python 3.13+ installs `audioop-lts` automatically via `requirements.txt`)
 - **FFmpeg** *(optional, required for audio generation)*:
-  - **Windows**: `winget install FFmpeg.FFmpeg` or download from [ffmpeg.org](https://ffmpeg.org/download.html)
+  - **Windows**: `winget install -e --id Gyan.FFmpeg` or download from [ffmpeg.org](https://ffmpeg.org/download.html)
   - **Linux**: `sudo apt install ffmpeg` (Ubuntu/Debian) or `sudo dnf install ffmpeg` (Fedora)
   - Verify with `ffmpeg -version`. If FFmpeg is unavailable, HOF and texture generation still work.
 
