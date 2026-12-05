@@ -1,428 +1,320 @@
 # KMB HOF Creator
 
-A GUI application for generating Hanover and Gorba HOF (IBIS) files for KMB bus routes, with integrated texture generation, audio processing, and fare data integration.
+A desktop GUI application for generating **Hanover** and **Gorba** HOF (IBIS) files for KMB bus routes in OMSI 2, along with matching **GX7767** display textures, multi-language stop announcement audio, fare resolution, and a JSON generation manifest.
+
+---
 
 ## Features
 
-- **Route Management**: Load KMB route data from Excel workbook or cached copies
-- **HOF Generation**: Create Hanover or Gorba format HOF files with automatic ERIC encoding. Generated bus stops share an entry when their Chinese and English display inputs, all three language timings, autoskip/display markers, comments, and fares for every shared direction match. Different stop IDs and audio filenames do not force new entries; merged entries use the first recording for audio export. Outbound and inbound occurrences can share one entry with separate directional fares. Distinct variants receive numeric name suffixes starting at `2`, before a trailing `!` (for example, `Central2!`); route references follow the resolved names and IDs while displayed text stays unchanged. This also applies across routes accumulated in one generated HOF. These generated-stop naming rules are not applied when importing an existing HOF. Chinese names use `name_pth` when it is longer than `name_tc`; ties retain `name_tc`.
-- **Fare Integration**: Automatic fare resolution from GeoJSON sources with section-level pricing. The DDU header carries the full fare (section 1); only subsequent fare changes carry dollar-prefixed ordinary-stop fields. Repeated fares and autoskip records do not add sections. A final alighting stop omitted from an N-1 fare array has no onward fare and does not create an unresolved section.
-- **Texture Generation**: Generate 9 different display textures (DPIP Basic, DPIP Long, LED)
-- **Asset Planning**: Resolve HOF runtime names before collecting all selected routes' audio and texture jobs. Matching family inputs render once and supply every consuming route and filename, including numeric variants for section fares or audio timing. Conflicting output paths are reported before rendering, including collisions with extra pages. Two workers execute at a time with at most two pending jobs; image resources close between items and pages. Each physical output publishes once while the manifest retains per-route outcomes. Identical trip inputs can share a trip key; different trip inputs retain the existing conflict report.
-- **Audio Processing**: WAVs play Cantonese, English, then Mandarin. Cantonese and English each have a one-second lead-in for stop IDs without the `BLANK` prefix. Cantonese is padded to a whole second. English is padded to a whole second plus one additional second, and available Mandarin audio keeps its one-second lead-in. HOF language durations retain their legacy values and use zero/`NS` for unavailable languages. Stop audio is exported only for autoskip identities. Welcome and thank-you announcements use their HOF trip identities (`~<trip key>.wav` and `#<trip key>.wav`).
-- **Control Records (998/999)**: Section and annotation records use only autoskip HOF identities. Section (`_SECT`) records default both fare fields to `SectionFare`; explicit numeric fare overrides take precedence. LED8, LED6, and DPIP 8-word textures follow the same paging rules as ordinary stops, including `@`, `|`, `>`, and the six-word-only `~` separator.
-- **Welcome Screens**: Welcome textures prefer the exact W announcement record over the starting stop, retaining the existing trip identity for filenames. Generated English thank-you records display `THANK YOU@FOR TRAVELLING`.
-- **DDU Ordering**: Multi-route exports group by service variant in first-selected order. Opposite directions pair only within the same route and variant; unpaired variants remain separate, with destination strings unchanged. Normal service retains the public route identifier. Specials append a positive suffix to the complete identifier: `E321`, `E32A1`, `40X1`, or `249X1`; further specials receive `2`, `3`, and so on in deterministic variant order. This also applies when a special is generated alone. Existing route labels reserve their names, so collisions advance the suffix. The manifest records the output label as `hof_route`; fare lookup, asset trip identities and workbook routes remain original. Numeric trip lookup codes are kept separate where needed for exact single-precision lookup and survive HOF/database reloads. A vehicle's own fixed-width display may still limit how much of a long label it shows.
-- **Human Review Editor**: Edit full fares, individual boarding/section fares, fare-source services and stop mappings; saved project corrections can replace missing or incorrect automatic values.
-- **Comprehensive Manifest**: JSON output tracking every generated item with status and metadata
-- **Generation Progress**: Preparation and job collection show indeterminate progress. Once the asset plan is ready, the bar counts completed unique jobs (shared inputs count once), resolved path conflicts, validation, and publication for single- and multi-route runs. Queued families do not advance it. Workers preserve the actual total, and the bar reaches 100% only after the manifest is written.
+- **HOF & Database Generation**: Exports v1 (human-readable), v2 (tab-separated), and SQLite (`.db`) HOF files with ERIC encoding and GX-compatible `[infosystem_busstop_list]` blocks.
+- **Multi-Route Queue**: Queue multiple routes, bounds, and service variants for a single combined export with automatic direction pairing and DDU route labeling.
+- **Display Textures (9 Families)**: Generates LED (8-word, 6-word, paper sign) and DPIP (8-word, 3-stop, 5-stop, Long Route, Long Color, Long Dot, Long Stop List) textures in the `GX7767Electronics/GX7767_GPSHoilun/` layout.
+- **Multi-Language Audio**: Assembles Cantonese → English → Mandarin announcement WAVs with automatic caching and concurrent clip preparation.
+- **Fare Resolution & Human Review**: Automatically fetches full fares and aligned section fares, with a built-in **Human Review** editor for overrides, fare-source remapping, and historical prices saved in `human-review.json`.
+- **Asset Planning & Manifest**: Deduplicates shared assets across queued routes, checks for path conflicts before rendering, tracks progress accurately, and writes a complete `manifest.json` report.
+
+---
 
 ## Requirements
 
-### System Requirements
+- **OS**: Windows 10+ or Linux (Ubuntu 20.04+, Debian 11+, Fedora 35+, or equivalent)
+- **Python**: 3.11 or later (Python 3.13+ installs `audioop-lts` automatically via `requirements.txt`)
+- **FFmpeg** *(optional, required for audio generation)*:
+  - **Windows**: `winget install FFmpeg.FFmpeg` or download from [ffmpeg.org](https://ffmpeg.org/download.html)
+  - **Linux**: `sudo apt install ffmpeg` (Ubuntu/Debian) or `sudo dnf install ffmpeg` (Fedora)
+  - Verify with `ffmpeg -version`. If FFmpeg is unavailable, HOF and texture generation still work.
 
-- **Operating System**: Windows 10+ or Linux (Ubuntu 20.04+, Debian 11+, Fedora 35+, or equivalent)
-- **Python**: 3.11 or later (for source installation)
-- **Memory**: 4GB RAM minimum, 8GB recommended
-- **Disk Space**: 500MB for application + generated outputs
+Core Python dependencies (see [`requirements.txt`](requirements.txt)): `PySide6`, `Pillow`, `openpyxl`, `pydub`, `mutagen`, `requests`.
 
-### Python Dependencies
-
-See `requirements.txt` for the complete list. Key dependencies:
-
-- **PySide6** (>=6.5.0): Qt-based GUI framework
-- **Pillow** (>=10.0.0): Image processing for texture generation
-- **openpyxl** (>=3.1.0): Excel workbook parsing
-- **pydub** (>=0.25.1): Audio processing
-- **mutagen** (>=1.47.0): Audio metadata handling
-- **requests** (>=2.31.0): HTTP requests for workbook/fare data fetching
-
-### Optional Dependencies
-
-- **FFmpeg**: Required for audio normalization and format conversion
-  - Windows: Download from [ffmpeg.org](https://ffmpeg.org/download.html) or use `winget install FFmpeg.FFmpeg`
-  - Linux: Install via package manager: `sudo apt install ffmpeg` (Ubuntu/Debian) or `sudo dnf install ffmpeg` (Fedora)
-  - Verify installation: `ffmpeg -version`
-  - **Note**: The application will detect FFmpeg availability and gracefully degrade if not present
+---
 
 ## Installation
 
-**Note**: Pre-built binaries are not currently available. Native platform builds and clean-install smoke tests are required before release packages can be published. See [Building from Source](#building-from-source) below.
+> **Note:** Pre-built release binaries are not currently published. Run from source or build a standalone package locally.
 
 ### Run from Source
 
-#### All Platforms
+```bash
+git clone https://github.com/lmaodick1239/KMB-Hof-Creator.git
+cd KMB-Hof-Creator
+```
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/lmaodick1239/KMB-Hof-Creator.git
-   cd KMB-Hof-Creator
-   ```
+Create and activate a virtual environment:
 
-2. **Create and activate virtual environment**:
-   
-   **Windows (PowerShell)**:
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-   
-   **Linux/macOS**:
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
+```powershell
+# Windows (PowerShell)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
 
-3. **Install dependencies**:
-   ```bash
-   pip install --upgrade pip
-   pip install -r requirements.txt
-   ```
+```bash
+# Linux
+python3 -m venv .venv
+source .venv/bin/activate
+```
 
-4. **Run the application**:
-   ```bash
-   python -m app
-   ```
+Install dependencies and launch the app:
 
-## Building from Source
+```bash
+pip install --upgrade pip
+pip install -r requirements.txt
+python -m app
+```
 
-### Windows Build
+### Build a Standalone Executable
 
-1. Ensure Python 3.11+ is installed
-2. Open PowerShell in project directory
-3. Run build script:
-   ```powershell
-   .\build_windows.ps1
-   ```
-4. Output will be in `dist/KMB-Hof-Creator/`
-5. Create release package:
-   ```powershell
-   Compress-Archive -Path dist\KMB-Hof-Creator -DestinationPath KMB-Hof-Creator-Windows.zip
-   ```
+The build scripts create a `.venv` if needed, install dependencies, and bundle the app with PyInstaller (`KMB-Hof-Creator.spec`) into `dist/KMB-Hof-Creator/`:
 
-### Linux Build
+```powershell
+# Windows (PowerShell)
+.\build_windows.ps1
+```
 
-1. Ensure Python 3.11+ is installed
-2. Open terminal in project directory
-3. Run build script:
-   ```bash
-   ./build_linux.sh
-   ```
-4. Output will be in `dist/KMB-Hof-Creator/`
-5. Create release package:
-   ```bash
-   tar -czf KMB-Hof-Creator-Linux.tar.gz -C dist KMB-Hof-Creator
-   ```
+```bash
+# Linux
+./build_linux.sh
+```
+
+---
 
 ## Usage
 
-### Workbook Management
+### 1. Start a Project
 
-The application requires a KMB route/stop workbook in Excel format:
+1. Launch the app (`python -m app`).
+2. On the welcome screen, choose the display system (**Hanover** or **Gorba**) and click **New Project**.
+   *(Import Map, Open Database, and Open HOF are currently placeholders and not yet implemented.)*
+3. Pick a **Project Folder**. The app creates and uses:
+   - `<ProjectFolder>/audio/` — local source audio files (if used)
+   - `<ProjectFolder>/assets/` — font and template files required for texture generation
+4. Enter the Google Sheets workbook ID or URL when prompted (the default ID is prefilled). The workbook and fare feeds are fetched automatically with local cache fallback; if fare feeds cannot be reached, you can still proceed and enter fares locally.
 
-- **Fetch Online**: Automatically download the latest workbook (requires workbook ID/URL)
-- **Use Cached**: Load previously fetched workbook from cache
-- **Load Local**: Select a local Excel file
+### 2. Select & Queue Routes
 
-**Cache Behavior**: 
-- Cached workbooks are stored in the system's temporary directory
-- Cache is automatically validated and refreshed when stale
-- Manual refresh available via "Fetch Workbook" button
+1. Search and select a route in the route list.
+2. Choose the **Bound** and **Route Type** (service variant) and inspect the stop preview.
+3. Click **Add to List** to build a multi-route generation queue, or leave the queue empty to generate the currently selected service.
 
-### Route Selection
+### 3. Review Fares (Optional)
 
-1. **Select Route**: Choose from loaded routes (e.g., "101", "81C", "N270")
-2. **Select Bound**: Choose direction (I - Inbound, O - Outbound, S - Special)
-3. **Select Terminus**: Choose destination terminus
+Click **Human Review** beside the generation queue to inspect automatic vs. effective fares for queued services (or the currently selected service):
 
-### Output Configuration
+- Override the full fare for a specific direction and variant.
+- Override boarding/section fares for exact stop occurrences (including repeated stop names).
+- Remap a service to a different fare-source route and stop occurrences (for example, pointing a `31M` express variant to `31P` without renaming the exported route).
+- Enter historical fares when no live feed route matches, with optional notes and service-period text.
 
-1. **HOF Type**: Select Hanover or Gorba format
-2. **Output Folder**: Choose destination for generated files
-3. **Output Families**: Select which outputs to generate:
-   - **HOF File**: Main IBIS data file
-   - **Textures**: Display images (DPIP Basic, DPIP Long, LED)
-   - **Audio**: Multi-language announcements (requires source audio files)
-   - **Manifest**: JSON summary of all outputs
+Decisions are stored per project in `<ProjectFolder>/human-review.json` without modifying the workbook or cached feeds. Each fare field distinguishes three states: **Automatic**, **Entered value** (`0` is a valid fare), and **Unknown** (suppresses a known-wrong automatic value). If the workbook or fare source changes later, affected saved decisions are flagged as stale until reviewed again.
 
-### Generation
+### 4. Choose Output Families & Generate
 
-1. Click **Generate** to start
-2. Progress tracked in status window
-3. Review unresolved fields if prompted
-4. Check manifest JSON for detailed results
+1. Check the output families to generate:
+   - **HOF** (v1, v2, SQLite `.db`)
+   - **Audio** (announcement `.wav` files)
+   - **Textures**: LED 8-word, LED 6-word, DPIP 8-word, DPIP 3-stop, DPIP 5-stop, DPIP Long Route, DPIP Long Color, DPIP Long Dot, DPIP Long Stop List
+2. Click **Generate**.
+   - Preparation shows indeterminate progress; once the asset plan is built, the bar tracks unique jobs, conflict resolution, validation, and publication, reaching 100% after `manifest.json` is written.
+   - If any non-fare HOF fields are unresolved, the **Review Unresolved** dialog prompts you to fill them in.
+   - Inspect `<ProjectFolder>/manifest.json` for per-route outcomes, fare provenance, and any warnings or errors.
 
-Large 3-stop and 5-stop DPIP PNGs use fast lossless compression. Their pixels are unchanged, but the files can be larger than with standard PNG compression.
+---
 
-### Sound Cache
+## Required Assets for Texture Generation
 
-Audio caching is automatic. HOF generation prepares each unique sound once, with up to four clips processed concurrently, and reuses the resulting timings. Downloaded source files persist across application restarts, and decoded clips are stored as lossless PCM WAVs shared by HOF timing checks and announcement generation. Repeated runs avoid downloading and decoding unchanged clips; source WAVs use their existing fast read path. Replacing or editing a local source invalidates its decoded cache. Cache writes are atomic, and an unavailable decoded cache falls back to reading the source normally.
+Licensed fonts and display templates are **not** included in this repository or in packaged builds. Before enabling texture output families, place the required files inside your project's asset folder (`<ProjectFolder>/assets/`):
 
-Default cache locations:
+### Fonts (`<ProjectFolder>/assets/fonts/`)
 
-- **Windows**: `%LOCALAPPDATA%/kmb-hof-creator/audio`
-- **Linux**: `$XDG_CACHE_HOME/kmb-hof-creator/audio`, or `~/.cache/kmb-hof-creator/audio` when unset
-- **Override**: Set `KMB_HOF_AUDIO_CACHE` to a writable directory before launching the application.
+| File | Purpose |
+| --- | --- |
+| `MicrosoftJhengHei-Bold.ttf` | Chinese text rendering (Microsoft JhengHei Bold) |
+| `NewKailun_MingLiU.ttf` | Traditional Chinese rendering (New Kailun MingLiU) |
 
-The cache contains `downloads` and `decoded` subdirectories and is separate from exported assets. It grows as new sounds are used; there is no automatic expiry. Close the application and delete the cache directory to reclaim space or fetch updated audio served at the same URL. It will be recreated on the next run. FFmpeg is still required for audio generation.
+> Obtain licensed copies separately. Files must be readable by Pillow (`PIL.ImageFont`).
 
-### Fare Data
+### Templates (`<ProjectFolder>/assets/templates/`)
 
-- **Automatic Full Fare**: Approved JSON_BUS GeoJSON supplies route full fare automatically. The supplemental route feed can resolve destination aliases using the actual terminal stop when stop IDs use different namespaces. Fare alignment includes origin and terminal stops represented by W/G announcement rows, so their absence from the ordinary-stop list does not discard section fares. Other stop-count mismatches remain unresolved.
-- **Section Fares**: A safely aligned supplemental feed, a separately configured FARE source, or an explicit human correction can supply section amounts. The government GeoJSON source alone does **not** supply section FARE records.
-- **Unresolved Section Fares**: Missing or ambiguous amounts remain visible in the manifest. An explanation or a note about a cancelled service does not supply a price.
-- **Manual Review**: Human corrections take precedence over automatic values for their exact direction, variant and stop occurrence, including when an automatic value was already populated.
+| Category | Required Files |
+| --- | --- |
+| **LED** | `pixel.png` |
+| **DPIP Basic** | `rail.png`, `blank_3stop.png`, `base_5stop.png`, `end_5stop.png` |
+| **DPIP Long** | `longRoute_Base.png`, `longColor_Base.png`, `longDot.png`, `longStop_Head.png`, `longStop_Stop.png`, `longStop_Pass.png`, `longStop_End.png`, `longStop_Row.png` |
 
-### Human Review
+If any required font or template is missing when textures are enabled, texture generation fails at preflight and reports the missing paths in `manifest.json`, while HOF and audio generation continue.
 
-Open **Human review** beside the generation queue to inspect the queued services, or the currently selected service when the queue is empty. The editor shows automatic and effective values and lets you enter corrections directly:
+---
 
-- Set a full fare for one direction and variant.
-- Set boarding/section amounts for exact stop occurrences, including repeated stop names.
-- Choose a different fare-source service and exact source-stop occurrences when background knowledge identifies the correct mapping. For example, a 31M express variant can use 31P as its fare source without renaming its exported service.
-- Enter historical prices even when no current source route matches. Optional notes, references and service-period text document the decision.
+## Output Structure
 
-**Automatic**, **an entered value**, and **unknown** are distinct states. Zero is a real fare. Restoring automatic removes the override; setting unknown suppresses an automatic amount the reviewer knows is wrong. Correcting a section boundary updates the fare of its following ordinary stop, rather than creating a conflicting second price for the same occurrence.
+Generated files are written into your selected `<ProjectFolder>`:
 
-Corrections are saved in `human-review.json` in the project folder and reused on later runs. They are scoped to the workbook and exact service/occurrence; a changed workbook or selected source makes affected saved decisions stale until deliberately reviewed again. Editing one service does not rebind other stale reviews. Cached feeds and the original workbook are not rewritten.
-
-Save corrections to retain them without exporting, or save and regenerate through the background worker. HOF/DDU prices, section-boundary preview and manifest use the same effective corrections. The manifest retains automatic/source values, effective values and human provenance. A saved explanation alone leaves a missing fare unresolved. The existing unresolved-HOF-field dialog remains available for other missing fields.
-
-### Output Structure
-
-Generated outputs follow this structure:
-
-```
-<OutputFolder>/
+```text
+<ProjectFolder>/
 ├── hof/
-│   ├── <Route>_<Bound>_<Type>_hof_v1.hof    # Human-readable HOF format
-│   ├── <Route>_<Bound>_<Type>_hof_v2.hof    # Tab-separated HOF format  
-│   └── <Route>_<Bound>_<Type>_hof.db        # SQLite HOF database
-├── GX7767Electronics/GX7767_GPSHoilun/
-│   ├── Sound/
-│   │   └── <RuntimeName>.wav                # Audio files (from workbook name_en)
-│   ├── Paper_Sign/
-│   │   └── <RuntimeName>.png                # LED paper signs
-│   ├── mon/                                 # LED 8-word displays
-│   │   └── <RuntimeName>.bmp
-│   ├── 6mon/                                # LED 6-word displays
-│   │   └── <RuntimeName>.bmp
+│   ├── <Route>_<Bound>_<Type>_hof_v1.hof        # Human-readable HOF
+│   ├── <Route>_<Bound>_<Type>_hof_v2.hof        # Tab-separated HOF
+│   └── <Route>_<Bound>_<Type>_hof.db            # SQLite HOF database
+├── GX7767Electronics/GX7767_GPSHoilun/          # Matches GPShoilun.osc paths
+│   ├── Sound/<RuntimeName>.wav
+│   ├── Paper_Sign/<RuntimeName>.png
+│   ├── mon/<RuntimeName>.bmp                    # LED 8-word
+│   ├── 6mon/<RuntimeName>.bmp                   # LED 6-word
 │   └── DPIP_data_Microsoft_JhengHei/
-│       ├── 8_words_chi/                     # DPIP 8-word displays
-│       │   └── <RuntimeName>.png
-│       ├── 3_stop_mon/<RuntimeName>/        # DPIP 3-stop pages
-│       │   ├── 01.png
-│       │   └── 02.png
-│       ├── LONG_route/                      # DPIP long route displays
-│       │   └── <RuntimeName>.png
-│       ├── LONG_5_stop/<RuntimeName>/       # DPIP 5-stop pages
-│       │   ├── 01.png
-│       │   └── 02.png
-│       ├── LONG_base_color/
-│       │   └── <RuntimeName>.png
-│       ├── LONG_stop_list/
-│       │   └── <RuntimeName>.png
-│       └── LONG_dot/
-│           └── <RuntimeName>.png
-├── human-review.json                        # Saved project corrections, when used
-└── manifest.json                            # Complete generation report
+│       ├── 8_words_chi/<RuntimeName>.png
+│       ├── 3_stop_mon/<RuntimeName>/01.png ...
+│       ├── LONG_route/<RuntimeName>.png
+│       ├── LONG_5_stop/<RuntimeName>/01.png ...
+│       ├── LONG_base_color/<RuntimeName>.png
+│       ├── LONG_stop_list/<RuntimeName>.png
+│       └── LONG_dot/<RuntimeName>.png
+├── human-review.json                            # Saved project fare overrides (when used)
+└── manifest.json                                # Complete generation report
 ```
 
-**HOF infosystem lists**: v1 and v2 exports follow GX's paired direction blocks and dotted terminator. Each `[infosystem_busstop_list]` length counts the RTID/route header plus every current stop entry, including a literal `blank` entry when present; separator empty lines are not counted. Counts are derived at export time so list edits cannot leave a stale length.
+**Runtime naming**:
+- Ordinary stops: workbook `name_en` (e.g., `Central Ferry Pier`)
+- Welcome announcements: `~<trip_key>` (e.g., `~31_SL`)
+- Thank-you announcements: `#<trip_key>` (e.g., `#31_SL`)
 
-**Runtime Naming**: 
-- Ordinary stops use `name_en` from workbook (e.g., "Central Ferry Pier")
-- Welcome messages use `~<route>_<terminus-code>` (e.g., "~31_SL")
-- Thank-you messages use `#<route>_<terminus-code>` (e.g., "#31_SL")
+---
 
-**OMSI Integration**: The `GX7767Electronics/GX7767_GPSHoilun/` structure matches the paths expected by the GX7767 electronics scripts (`GPShoilun.osc`). Old generic `led8/` and `dpip_3stop/` folders are not generated.
+## Caching
 
-**Fare matching**: Supplemental route fares use official KMB bilingual stop metadata, fetched with a bounded timeout and a validated last-known-good cache in `~/.cache/kmb-hof-creator/` (or the supplied cache directory). Exact stop IDs take precedence. When workbook IDs differ, normalized English/Traditional Chinese names are aligned in route order with stdlib `SequenceMatcher`; every stop must match, with a 0.74 pair floor, 0.90 route score, and 0.08 margin over alternative alignments. This distinguishes normal/via-stop variants and endpoint aliases without choosing the first feed variant. Only consecutive equivalent platforms are grouped; their later platform supplies the fare, unless an exact workbook platform ID identifies an earlier platform. Source zero fares and missing terminal fares remain unchanged. HOF fares, full-fare selection, manifest sections, and route boundary fares share this resolution. Ambiguous automatic matches remain unresolved; metadata outages retain safe unambiguous legacy endpoint/count matching. The Human review editor can supply explicit values or exact source/occurrence choices without loosening global matching rules.
+- **Audio Cache**: Downloaded source clips and decoded lossless PCM WAVs are cached automatically across runs (up to 4 clips prepared concurrently). Local file edits invalidate the decoded cache automatically.
+  - **Windows**: `%LOCALAPPDATA%\kmb-hof-creator\audio`
+  - **Linux**: `$XDG_CACHE_HOME/kmb-hof-creator/audio` (default `~/.cache/kmb-hof-creator/audio`)
+  - **Override**: Set `KMB_HOF_AUDIO_CACHE` before launching the app.
+  - Contains `downloads/` and `decoded/`. There is no automatic expiry; close the app and delete the folder to reclaim disk space or re-fetch updated audio at the same URL.
+- **Workbook & Fare Metadata Cache**: Cached locally (under `~/.cache/kmb-hof-creator/` and the system temp directory) so repeated runs and temporary outages fall back to the last validated copy.
 
-For local verification of all 13 workbook variants (681, 680, 968, 263, 249X), set `KMB_FARE_WORKBOOK` and run `python -m pytest tests/test_cached_fare_integration.py`. Optionally set `KMB_FARE_FEED` to raw public route-fare JSON and `KMB_STOP_METADATA` to official API JSON or an ID-keyed metadata object for offline verification. Audio fields are blanked during this check; the workbook stays local.
+---
 
-## Templates and Fonts
+## Technical Reference
 
-**Important**: Texture generation requires licensed font and template assets that are **NOT included** in this repository or packaged builds. You must provide these files before enabling texture output families.
+<details>
+<summary><strong>HOF Stop Deduplication &amp; Naming Rules</strong></summary>
 
-### Required Fonts
+- Generated bus stops share a single HOF entry when their Chinese/English display inputs, all three language timings, autoskip/display markers, comments, and fares for every shared direction match.
+- Different stop IDs or audio filenames do not force new entries; merged entries export audio from the first recording. Outbound and inbound occurrences can share one entry with separate directional fares.
+- Distinct variants get numeric suffixes starting at `2`, placed before a trailing `!` (e.g., `Central2!`); route references follow the resolved names/IDs while displayed text stays unchanged. These rules apply across routes accumulated in one generated HOF, but not when importing an existing HOF.
+- Chinese names use `name_pth` when it is longer than `name_tc`; ties keep `name_tc`.
+- `[infosystem_busstop_list]` lengths are computed at export time (RTID/route header + every current stop entry, including literal `blank`, excluding empty separator lines) with GX paired direction blocks and dotted terminators.
 
-Texture generators require two specific font files in `app/kmb_hof/fonts/`:
+</details>
 
-- **MicrosoftJhengHei-Bold.ttf** - Microsoft JhengHei Bold for Chinese text rendering
-- **NewKailun_MingLiU.ttf** - New Kailun MingLiU for traditional Chinese characters
+<details>
+<summary><strong>DDU Route Ordering, Pairing &amp; Special Suffixes</strong></summary>
 
-**Installation**:
-1. Obtain licensed copies of these fonts
-2. Create directory: `mkdir -p app/kmb_hof/fonts`
-3. Copy font files to `app/kmb_hof/fonts/`
-4. Verify: Files must be readable by Pillow's ImageFont
+- Multi-route exports group by service variant in first-selected order. Opposite directions pair only within the same route and variant; unpaired variants remain separate with destination strings unchanged.
+- Normal services keep their public route identifier. Special variants append a positive numeric suffix (`1`, `2`, `3`, …) to the full identifier in deterministic order (e.g., `E321`, `E32A1`, `40X1`, `249X1`), even when generated alone. Collisions with existing route labels advance the suffix.
+- The manifest records the output label as `hof_route`, while fare lookup, asset trip identities, and workbook routes keep the original identifier. Numeric trip lookup codes remain separate for exact single-precision lookup and survive HOF/database reloads.
 
-**Licensing**: These fonts are proprietary and **must be licensed separately**. The application does not include or redistribute these fonts. Consult the font vendors for licensing terms.
+</details>
 
-**Preflight Failure**: If fonts are missing when texture families are enabled, generation will fail at preflight with status "failed" and clear error messages in the manifest. HOF and audio generation (if enabled) will continue.
+<details>
+<summary><strong>Fare Matching &amp; Section Rules</strong></summary>
 
-### Required Templates
+- Approved `JSON_BUS` GeoJSON supplies full fares automatically (section 1 in the DDU header). Only subsequent fare changes add dollar-prefixed ordinary-stop fields; repeated fares and autoskip records do not create new sections, and a final alighting stop omitted from an `N-1` fare array does not create an unresolved section.
+- Section fares come from the supplemental route feed, a configured FARE source, or Human Review overrides (the government GeoJSON alone does not provide section fares).
+- Supplemental matching uses official KMB bilingual stop metadata. Exact stop IDs take precedence; otherwise normalized English/Traditional Chinese names are aligned in route order (`SequenceMatcher`, 0.74 pair floor, 0.90 route score, 0.08 margin over alternatives), including origin/terminal `W`/`G` rows. Consecutive equivalent platforms group on the later platform unless an exact workbook ID matches an earlier one. Ambiguous matches stay unresolved rather than guessing.
 
-Texture generators require template image files in `app/kmb_hof/templates/`:
+</details>
 
-- **pixel.png** - LED pixel template
-- **rail.png** - DPIP rail overlay
-- **blank_3stop.png** - 3-stop blank DPIP template
-- **base_5stop.png** - 5-stop base DPIP template  
-- **end_5stop.png** - 5-stop end DPIP template
+<details>
+<summary><strong>Audio Timing, Control Records (998/999) &amp; Welcome/Thank-You Screens</strong></summary>
 
-**Installation**:
-1. Obtain or create compatible template images
-2. Create directory: `mkdir -p app/kmb_hof/templates`
-3. Place template PNG/BMP files in `app/kmb_hof/templates/`
+- **Audio assembly**: Clips play Cantonese → English → Mandarin. Stop IDs without the `BLANK` prefix get a 1-second lead-in for Cantonese and English. Cantonese is padded to a whole second; English is padded to a whole second plus 1 extra second; available Mandarin keeps its 1-second lead-in. HOF language durations keep legacy values (`0`/`NS` when unavailable). Stop audio is exported only for autoskip identities; welcome/thank-you announcements use `~<trip key>.wav` and `#<trip key>.wav`.
+- **Control records (998/999)**: Section (`_SECT`) and annotation records use autoskip HOF identities. `_SECT` records default both fare fields to `SectionFare` unless overridden numerically. LED8, LED6, and DPIP 8-word textures use ordinary stop paging rules (`@`, `|`, `>`, and 6-word-only `~`).
+- **Welcome & thank-you**: Welcome textures prefer the exact `W` announcement record over the starting stop while keeping the trip identity filename. Generated English thank-you records display `THANK YOU@FOR TRAVELLING`.
+- **Asset planning & PNG speed**: Runtime names resolve before collecting jobs across all selected routes so matching family inputs render once and supply every consuming route. Path conflicts (including multi-page collisions) are reported before rendering. Two workers run at a time with bounded pending jobs, and large 3-stop/5-stop DPIP PNGs use fast lossless compression (identical pixels, slightly larger files).
 
-**Licensing**: Template licensing depends on source. If you create custom templates, you control the license. If using third-party templates, ensure you have appropriate usage rights.
+</details>
 
-**Preflight Failure**: If templates are missing when texture families are enabled, generation will fail at preflight with status "failed". The manifest will clearly report missing assets.
+---
 
 ## Testing
 
-### Run All Tests
+Run the full test suite:
 
 ```bash
 python -m pytest
 ```
 
-### Run Specific Test Suite
+Targeted suites:
 
 ```bash
-# Unit tests
-python -m pytest tests/test_*.py
-
-# Integration tests
-python -m pytest tests/test_integration_*.py
-
-# GUI smoke tests (standalone, no pytest)
+# GUI smoke test (standalone)
 python tests/smoke_test_gui.py
+
+# Local verification of cached fare integration (set KMB_FARE_WORKBOOK to a local .xlsx)
+KMB_FARE_WORKBOOK=/path/to/workbook.xlsx python -m pytest tests/test_cached_fare_integration.py
+# Optional offline overrides: KMB_FARE_FEED and KMB_STOP_METADATA
 ```
 
-### Test Categories
+### OMSI DDU Script Contract & Patch
 
-- **Unit Tests**: Individual component testing (HOF, fare data, audio, textures)
-- **Integration Tests**: End-to-end workflow testing
-- **Generator Golden Tests**: Output validation against reference samples
-- **GUI Smoke Tests**: UI component loading and instantiation
-- **Package Tests**: Verify resource resolution in packaged builds
-
-## Troubleshooting
-
-### Common Issues
-
-**"No module named 'PySide6'"**
-- Ensure virtual environment is activated
-- Run: `pip install -r requirements.txt`
-
-**"UI file not found"**
-- Verify all `.ui` files are in project root (source) or distribution root (packaged)
-- Re-run build script to regenerate package
-
-**"FFmpeg not found"**
-- Audio generation requires FFmpeg
-- Install FFmpeg (see Optional Dependencies section)
-- Application will continue without audio if FFmpeg unavailable
-
-**"Workbook fetch failed"**
-- Check internet connection
-- Verify workbook URL/ID is correct
-- Try using a local workbook file instead
-
-**"Unresolved fare data"**
-- Some routes may have incomplete fare data in the GeoJSON source
-- Review and manually correct in the Unresolved Fields dialog
-- Manifest will clearly report which fares were unresolved
-
-**"Texture generation failed"**
-- Verify Pillow is installed: `pip show Pillow`
-- Check that system fonts are available
-- Review manifest for specific error details
-
-### Debug Mode
-
-For verbose output, run from terminal/command prompt:
+To test generated HOFs against a local `ddu_pos.osc` using the bounded interpreter in `tests/omsi_ddu.py`:
 
 ```bash
-# Windows
-dist\KMB-Hof-Creator\KMB-Hof-Creator.exe
-
-# Linux
-dist/KMB-Hof-Creator/KMB-Hof-Creator
+python -m pytest -q tests/test_ddu_runtime_contract.py
 ```
 
-Error messages and stack traces will be printed to the console.
+The vehicle script must detect section fares in the selected direction and reset BCP fare digits before each parse. Those two fixes are in [`patches/ddu_pos.patch`](patches/ddu_pos.patch); apply once to an unpatched copy:
 
-## Development
-
-### Project Structure
-
-```
-KMB-Hof-Creator/
-├── app/                           # Application package
-│   ├── gui/                       # GUI components (MainWindow, dialogs, workers)
-│   ├── kmb_hof/                   # Core logic
-│   │   ├── assets/                # Data files (termini.json)
-│   │   ├── textures/              # Texture generators
-│   │   ├── audio.py               # Audio processing
-│   │   ├── fare_data.py           # Fare resolution
-│   │   ├── generation.py          # Main generation coordinator
-│   │   ├── hof_builder.py         # HOF file construction
-│   │   ├── models.py              # Data models
-│   │   ├── route_data.py          # Route/stop data handling
-│   │   ├── stop_names.py          # Stop name encoding
-│   │   ├── termini.py             # Terminus management
-│   │   └── workbook.py            # Excel workbook parsing
-│   └── __main__.py                # Application entry point
-├── tests/                         # Test suite
-├── *.ui                           # Qt Designer UI forms
-├── HOF.py                         # Legacy HOF utilities
-├── requirements.txt               # Python dependencies
-├── KMB-Hof-Creator.spec           # PyInstaller build spec
-├── build_windows.ps1              # Windows build script
-├── build_linux.sh                 # Linux build script
-└── README.md                      # This file
+```bash
+git apply --unidiff-zero --ignore-space-change --directory=gitignorefolder patches/ddu_pos.patch
 ```
 
-### Adding Features
-
-1. Implement feature in appropriate module under `app/`
-2. Add tests in `tests/`
-3. Update UI forms if needed (`.ui` files)
-4. Update `KMB-Hof-Creator.spec` if new data files are required
-5. Run full test suite: `python -m pytest`
-6. Test packaged build on target platform
-
-### Code Style
-
-- Follow PEP 8 conventions
-- Use type hints for function signatures
-- Document public APIs with docstrings
-- Keep GUI logic separate from business logic
-
-## License
-
-This project is licensed under the MIT License. See LICENSE file for details.
-
-## Contributing
-
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Add tests for new functionality
-4. Ensure all tests pass
-5. Submit a pull request
-
-## Support
-
-For issues, questions, or feature requests, please open an issue on GitHub.
+*(For an installed OMSI vehicle, replace `gitignorefolder` with the vehicle's script directory.)*
 
 ---
 
-**Note**: This application generates IBIS-compatible HOF files for KMB bus routes. Ensure you have the necessary permissions and data sources before use.
+## Project Structure
 
-For the local vehicle script, run `pytest -q tests/test_ddu_runtime_contract.py`. The bounded interpreter in `tests/omsi_ddu.py` executes `gitignorefolder/ddu_pos.osc` against generated HOF objects; it does not run the OMSI engine. The local script must detect section fares in the selected direction and reset BCP fare digits before each parse. Those two fixes are preserved in [patches/ddu_pos.patch](patches/ddu_pos.patch); apply it once with `git apply --unidiff-zero --ignore-space-change --directory=gitignorefolder patches/ddu_pos.patch` to an unpatched local copy. For an installed vehicle, use its script directory instead of `gitignorefolder`. The full vehicle script and generated project outputs remain ignored.
+```text
+KMB-Hof-Creator/
+├── app/
+│   ├── __main__.py                 # Entry point (`python -m app`)
+│   ├── gui/                        # MainWindow, workers, review & add dialogs
+│   └── kmb_hof/                    # Core pipeline
+│       ├── assets/termini.json     # Terminus definitions
+│       ├── textures/               # LED, DPIP Basic, and DPIP Long generators
+│       ├── asset_jobs.py           # Asset job planning & conflict detection
+│       ├── audio.py                # Audio caching & WAV assembly
+│       ├── export_plan.py          # Multi-route pairing & DDU export planning
+│       ├── fare_data.py            # GeoJSON & supplemental fare resolution
+│       ├── generation.py           # End-to-end generation coordinator
+│       ├── hof_builder.py          # HOF construction & deduplication
+│       ├── human_review.py         # human-review.json storage & resolution
+│       ├── models.py               # Data models
+│       ├── naming.py               # Runtime & asset naming rules
+│       ├── route_data.py           # Route/variant lookup
+│       ├── stop_names.py           # ERIC / display name encoding
+│       ├── termini.py              # Terminus utilities
+│       └── workbook.py             # Excel workbook fetch, cache & parser
+├── patches/ddu_pos.patch           # Optional fixes for local OMSI ddu_pos.osc
+├── tests/                          # Unit, integration, contract & GUI tests
+├── *.ui                            # Qt Designer UI forms
+├── HOF.py                          # HOF v1/v2/SQLite parser & writer
+├── KMB-Hof-Creator.spec            # PyInstaller spec
+├── build_linux.sh                  # Linux PyInstaller build script
+├── build_windows.ps1               # Windows PyInstaller build script
+└── requirements.txt                # Python dependencies
+```
+
+---
+
+## Troubleshooting
+
+- **`No module named 'PySide6'`**: Activate `.venv` and run `pip install -r requirements.txt`.
+- **UI file not found**: Ensure all `*.ui` files are present in the repository root (or distribution root for packaged builds).
+- **FFmpeg not found**: Install FFmpeg and verify `ffmpeg -version` works in your terminal. HOF and textures still generate without it.
+- **Texture generation fails at preflight**: Check `manifest.json` for missing font or template paths under `<ProjectFolder>/assets/fonts/` and `<ProjectFolder>/assets/templates/`.
+- **Unresolved fares**: Open **Human Review** to inspect automatic vs. effective values and supply overrides or a different fare-source route.
+- **Verbose logs**: Launch from a terminal (`python -m app` or `dist/KMB-Hof-Creator/KMB-Hof-Creator`) to view console output and tracebacks.
+
+---
+
+## License
+
+This project is licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [`LICENSE`](LICENSE) for details.
